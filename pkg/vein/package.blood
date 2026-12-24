@@ -13,6 +13,14 @@ Package {
                 "c/vein_wl_protocols.gen.c",
                 "c/vein_wl_core.c",
                 "c/vein_wl_test_client.c",
+                "c/vein_loop.c",
+                "c/vein_session_udev.c",
+                "c/vein_input.c",
+                "c/vein_drm_gbm.c",
+                "c/vein_gles.c",
+                "c/vein_vulkan.c",
+                "c/vein_nested.c",
+                "c/vein_xwayland.c",
             ]
             c_flags: ["-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter"]
             libs: [
@@ -34,13 +42,28 @@ Package {
                 "xcb-render",
                 "xcb-res",
                 "m",
+                "dl",
             ]
         }
     }
     batches: [
         Batch {
             name: "vein"
-            include: ["pkg/vein/*.blood", "pkg/vein/proto/*.blood", "pkg/vein/wl/*.blood"]
+            include: [
+                "pkg/vein/*.blood",
+                "pkg/vein/proto/*.blood",
+                "pkg/vein/wl/*.blood",
+                "pkg/vein/util/*.blood",
+                "pkg/vein/loop/*.blood",
+                "pkg/vein/compositor/*.blood",
+                "pkg/vein/dmabuf/*.blood",
+                "pkg/vein/backend/*.blood",
+                "pkg/vein/seat/*.blood",
+                "pkg/vein/render/*.blood",
+                "pkg/vein/desktop/*.blood",
+                "pkg/vein/handlers/*.blood",
+                "pkg/vein/xwayland/*.blood",
+            ]
             exclude: ["pkg/vein/*_tests.blood"]
         }
         Batch {

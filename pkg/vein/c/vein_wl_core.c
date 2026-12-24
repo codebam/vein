@@ -244,16 +244,41 @@ static uint64_t alloc_obj_slot(uint32_t disp_idx, uint64_t client_id, uint32_t i
     return 0;
 }
 
-static uint64_t lookup_obj_for_resource(struct wl_resource *res) {
+static uint64_t lookup_obj_for_resource(uint32_t disp_idx, struct wl_resource *res) {
     if (!res) return 0;
-    void *ud = wl_resource_get_user_data(res);
-    uint64_t h = (uint64_t)(uintptr_t)ud;
-    ObjSlot *os = get_obj(h);
-    if (os && os->wl == res) return h;
+    struct wl_listener *l = wl_resource_get_destroy_listener(res, on_obj_destroy);
+    if (l) {
+        ObjSlot *os = wl_container_of(l, os, destroy_listener);
+        if (os->in_use && os->wl == res) {
+            return make_handle(os->gen, (uint32_t)(os - g_objs));
+        }
+    }
+    // Adopt externally created resources (e.g. libwayland-server wl_shm_buffer wl_buffer)
+    // without overwriting their dispatcher or user_data!
+    struct wl_client *wl_cli = wl_resource_get_client(res);
+    ClientSlot *cs = find_or_register_client(disp_idx, wl_cli);
+    if (!cs) return 0;
+    uint64_t client_id = make_handle(cs->gen, (uint32_t)(cs - g_clients));
+    int32_t found = vein_wl_find_iface(wl_resource_get_class(res));
+    uint32_t iface_idx = found >= 0 ? (uint32_t)found : 0u;
+    for (uint32_t i = 0; i < MAX_OBJS; i++) {
+        if (!g_objs[i].in_use) {
+            g_objs[i].in_use = 1;
+            if (g_objs[i].gen == 0) g_objs[i].gen = 1;
+            g_objs[i].wl = res;
+            g_objs[i].disp_idx = disp_idx;
+            g_objs[i].client_id = client_id;
+            g_objs[i].iface_idx = iface_idx;
+            g_objs[i].suppress_destroy_ev = 0;
+            g_objs[i].destroy_listener.notify = on_obj_destroy;
+            wl_resource_add_destroy_listener(res, &g_objs[i].destroy_listener);
+            return make_handle(g_objs[i].gen, i);
+        }
+    }
     return 0;
 }
 
-static void parse_sig_args(const char *sig, const union wl_argument *wl_args, VeinWlEvent *ev,
+static void parse_sig_args(uint32_t disp_idx, const char *sig, const union wl_argument *wl_args, VeinWlEvent *ev,
                            uint8_t *payload, uint32_t *payload_len, size_t payload_cap) {
     const char *p = sig;
     while (*p >= '0' && *p <= '9') p++;
@@ -296,7 +321,7 @@ static void parse_sig_args(const char *sig, const union wl_argument *wl_args, Ve
             }
             case 'o':
                 a->kind = VEIN_ARG_OBJ;
-                a->obj_id = lookup_obj_for_resource((struct wl_resource *)wl_args[wi].o);
+                a->obj_id = lookup_obj_for_resource(disp_idx, (struct wl_resource *)wl_args[wi].o);
                 break;
             case 'n':
                 a->kind = VEIN_ARG_NEW_ID;
@@ -332,9 +357,11 @@ static int vein_wl_dispatcher(const void *impl, void *target, uint32_t opcode,
                               const struct wl_message *message, union wl_argument *args) {
     (void)impl;
     struct wl_resource *res = (struct wl_resource *)target;
-    uint64_t oid = lookup_obj_for_resource(res);
-    ObjSlot *os = get_obj(oid);
-    if (!os) return 0;
+    struct wl_listener *dl = res ? wl_resource_get_destroy_listener(res, on_obj_destroy) : NULL;
+    if (!dl) return 0;
+    ObjSlot *os = wl_container_of(dl, os, destroy_listener);
+    if (!os->in_use || os->wl != res) return 0;
+    uint64_t oid = make_handle(os->gen, (uint32_t)(os - g_objs));
 
     uint32_t disp_idx = os->disp_idx;
     if (disp_idx >= MAX_DISPLAYS || !g_disps[disp_idx].in_use) return 0;
@@ -354,9 +381,10 @@ static int vein_wl_dispatcher(const void *impl, void *target, uint32_t opcode,
     ev.client_id = os->client_id;
     ev.obj_id = oid;
 
-    uint8_t payload[8192];
+    uint8_t *payload = (uint8_t *)malloc(MAX_PAYLOAD);
     uint32_t payload_len = 0;
-    parse_sig_args(message->signature, args, &ev, payload, &payload_len, sizeof(payload));
+    if (!payload) return -1;
+    parse_sig_args(disp_idx, message->signature, args, &ev, payload, &payload_len, MAX_PAYLOAD);
 
     // Immediate new_id creation inside dispatcher so batched client requests resolve!
     if (meta->new_id_arg_index >= 0 && (uint32_t)meta->new_id_arg_index < ev.arg_count) {
@@ -380,6 +408,7 @@ static int vein_wl_dispatcher(const void *impl, void *target, uint32_t opcode,
     }
 
     push_event(d, &ev, payload, payload_len);
+    free(payload);
 
     if (meta->is_destructor) {
         wl_resource_destroy(res);
@@ -389,8 +418,17 @@ static int vein_wl_dispatcher(const void *impl, void *target, uint32_t opcode,
 
 static bool vein_global_filter(const struct wl_client *client, const struct wl_global *global, void *data) {
     (void)data;
-    const GlobalSlot *gs = (const GlobalSlot *)wl_global_get_user_data(global);
-    if (!gs || !gs->in_use) return false;
+    const struct wl_interface *iface = wl_global_get_interface(global);
+    if (iface && iface->name && strcmp(iface->name, "wl_shm") == 0) {
+        return true;
+    }
+    uintptr_t p = (uintptr_t)wl_global_get_user_data(global);
+    uintptr_t base = (uintptr_t)g_globals;
+    if (p < base || p >= base + sizeof(g_globals)) {
+        return false;
+    }
+    const GlobalSlot *gs = (const GlobalSlot *)p;
+    if (!gs->in_use) return false;
     uint32_t caps = VEIN_CLIENT_CAP_DEFAULT;
     for (uint32_t i = 0; i < MAX_CLIENTS; i++) {
         if (g_clients[i].in_use && g_clients[i].wl == client) {
@@ -751,18 +789,17 @@ int32_t vein_wl_shm_copy_buffer(uint64_t buffer_obj_id, uint8_t *dst, size_t dst
     out_meta->offset = 0;
     out_meta->data_len = (uint32_t)total;
 
-    struct sigaction sa = {0}, old_sa = {0};
-    sa.sa_handler = vein_shm_sigbus_handler;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGBUS, &sa, &old_sa);
-
     wl_shm_buffer_begin_access(shm);
     void *data = wl_shm_buffer_get_data(shm);
     if (!data) {
         wl_shm_buffer_end_access(shm);
-        sigaction(SIGBUS, &old_sa, NULL);
         return -5;
     }
+
+    struct sigaction sa = {0}, old_sa = {0};
+    sa.sa_handler = vein_shm_sigbus_handler;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGBUS, &sa, &old_sa);
 
     int faulted = 0;
     g_shm_active = 1;
@@ -772,8 +809,8 @@ int32_t vein_wl_shm_copy_buffer(uint64_t buffer_obj_id, uint8_t *dst, size_t dst
         faulted = 1;
     }
     g_shm_active = 0;
-    wl_shm_buffer_end_access(shm);
     sigaction(SIGBUS, &old_sa, NULL);
+    wl_shm_buffer_end_access(shm);
     return faulted ? -6 : 0;
 }
 

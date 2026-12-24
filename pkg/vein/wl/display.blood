@@ -66,10 +66,10 @@ pub fn Display.flush(d: Display) needs { vein.VeinSys } {
 
 pub fn Display.drain_events(d: Display) -> Vec<WlEvent> needs { vein.VeinSys } {
     let out: Vec<WlEvent> = []
-    let scratch: Vec<u8> = std.Vec.filled(8192u64, 0u8)
+    let scratch: Vec<u8> = std.Vec.filled(65536u64, 0u8)
     loop {
         let ev = RawEvent.zero()
-        let got = vein.VeinSys.wl_pop_event(d.handle, mut ev, mut scratch.slice_mut(0u64, 8192u64), std.ffi.CSize.from_u64(8192u64))
+        let got = vein.VeinSys.wl_pop_event(d.handle, mut ev, mut scratch.slice_mut(0u64, 65536u64), std.ffi.CSize.from_u64(65536u64))
         if got <= 0i32 { break }
         // Find max offset+len across args
         let max_end: u64 = 0u64
@@ -77,7 +77,7 @@ pub fn Display.drain_events(d: Display) -> Vec<WlEvent> needs { vein.VeinSys } {
             let a = ev.args[i]
             if a.kind == ARG_STR || a.kind == ARG_ARRAY {
                 let end = a.offset.to_u64() + a.len.to_u64()
-                if end > max_end && end <= 8192u64 {
+                if end > max_end && end <= 65536u64 {
                     max_end = end
                 }
             }
