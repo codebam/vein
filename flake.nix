@@ -31,18 +31,27 @@
           xwayland
         ];
 
+        veinCFlags = pkgs.runCommand "vein-c-flags" {
+          nativeBuildInputs = [ pkgs.pkg-config ];
+          buildInputs = cLibs;
+        } ''
+          mkdir -p $out
+          cflags=""
+          ldflags=""
+          for pkg in wayland-server libdrm gbm egl glesv2 vulkan libseat libudev libinput xkbcommon xcb xcb-icccm xcb-ewmh xcb-xfixes xcb-composite xcb-render xcb-res; do
+            c="$(pkg-config --cflags "$pkg" 2>/dev/null || true)"
+            l="$(pkg-config --libs-only-L "$pkg" 2>/dev/null || true)"
+            [ -n "$c" ] && cflags="$cflags $c"
+            [ -n "$l" ] && ldflags="$ldflags $l"
+          done
+          printf '%s' "$cflags" > $out/cflags
+          printf '%s' "$ldflags" > $out/ldflags
+        '';
+
         bloodCc = pkgs.writeShellScriptBin "blood-cc" ''
           set -euo pipefail
-          extra_cflags=""
-          extra_ldflags=""
-          if command -v pkg-config >/dev/null 2>&1; then
-            for pkg in wayland-server libdrm gbm egl glesv2 vulkan libseat libudev libinput xkbcommon xcb xcb-icccm xcb-ewmh xcb-xfixes xcb-composite xcb-render xcb-res; do
-              c="$(pkg-config --cflags "$pkg" 2>/dev/null || true)"
-              l="$(pkg-config --libs-only-L "$pkg" 2>/dev/null || true)"
-              [ -n "$c" ] && extra_cflags="$extra_cflags $c"
-              [ -n "$l" ] && extra_ldflags="$extra_ldflags $l"
-            done
-          fi
+          extra_cflags="$(cat ${veinCFlags}/cflags)"
+          extra_ldflags="$(cat ${veinCFlags}/ldflags)"
           is_probe=0
           is_compile_only=0
           for a in "$@"; do

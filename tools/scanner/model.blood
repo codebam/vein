@@ -1,0 +1,61 @@
+namespace vein.scanner
+
+@derive(Eq, Show, Copy)
+pub enum ArgKind {
+    Int
+    Uint
+    Fixed
+    Str
+    Object
+    NewId
+    Array
+    Fd
+}
+
+pub struct Arg {
+    pub name: str
+    pub kind: ArgKind
+    pub iface: Option<str>
+    pub allow_null: bool
+    pub enum_name: Option<str>
+}
+
+pub struct Message {
+    pub name: str
+    pub opcode: u32
+    pub is_destructor: bool
+    pub since: u32
+    pub args: Vec<Arg>
+}
+
+pub struct EnumEntry {
+    pub name: str
+    pub value: str
+    pub since: u32
+}
+
+pub struct EnumDef {
+    pub name: str
+    pub bitfield: bool
+    pub entries: Vec<EnumEntry>
+}
+
+pub struct Interface {
+    pub name: str
+    pub version: u32
+    pub requests: Vec<Message>
+    pub events: Vec<Message>
+    pub enums: Vec<EnumDef>
+}
+
+pub struct Protocol {
+    pub name: str
+    pub interfaces: Vec<Interface>
+}
+
+@derive(Eq, Show)
+pub enum ScanError {
+    Xml { msg: str }
+    Io { msg: str }
+    InvalidProtocol { msg: str }
+}

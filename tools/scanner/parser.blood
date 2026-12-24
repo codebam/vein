@@ -1,0 +1,170 @@
+namespace vein.scanner
+
+priv fn attr_str(t: xml.Token, buf: [u8], key: str) -> Option<str> fails { ScanError } {
+    if t.attr(buf, key) is .Some(a) {
+        let raw = a.value(buf)
+        let s = try {
+            std.text.from_utf8_slice(raw)?
+        } catch {
+            std.Malformed { .. } => fail ScanError.Xml { msg: "invalid utf-8 in xml attribute" },
+        }
+        return .Some(s)
+    }
+    .None
+}
+
+priv fn parse_u32_str(s: str) -> u32 fails { ScanError } {
+    let n = try {
+        std.num.parse_u64(s)?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail ScanError.InvalidProtocol { msg: "invalid integer: $s" },
+    }
+    if n > 4294967295u64 {
+        fail ScanError.InvalidProtocol { msg: "u32 overflow: $s" }
+    }
+    n.to_u32()
+}
+
+priv fn parse_arg_kind(s: str) -> ArgKind fails { ScanError } {
+    match s {
+        "int" => .Int,
+        "uint" => .Uint,
+        "fixed" => .Fixed,
+        "string" => .Str,
+        "object" => .Object,
+        "new_id" => .NewId,
+        "array" => .Array,
+        "fd" => .Fd,
+        _ => fail ScanError.InvalidProtocol { msg: "unknown arg type: $s" },
+    }
+}
+
+pub fn parse_protocol(xml_bytes: [u8]) -> Protocol fails { ScanError } {
+    let sc = xml.Scanner.new()
+    sc.push(xml_bytes)
+    sc.finish()
+
+    let proto_name: str = ""
+    let interfaces: Vec<Interface> = []
+    let cur_iface: Option<Interface> = .None
+    let cur_msg: Option<Message> = .None
+    let cur_enum: Option<EnumDef> = .None
+
+    loop {
+        let step = try {
+            sc.next()?
+        } catch {
+            e => fail ScanError.Xml { msg: "xml scan error" },
+        }
+        match step {
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag | .EmptyTag => {
+                        let empty = token.kind is .EmptyTag
+                        if token.named(buf, "protocol") {
+                            proto_name = attr_str(token, buf, "name")? ?? ""
+                        } else if token.named(buf, "interface") {
+                            let name = attr_str(token, buf, "name")? ?? fail ScanError.InvalidProtocol { msg: "interface missing name" }
+                            let ver_s = attr_str(token, buf, "version")? ?? "1"
+                            let version = parse_u32_str(ver_s)?
+                            let iface = Interface { name, version, requests: [], events: [], enums: [] }
+                            if empty {
+                                interfaces.push(move iface)
+                            } else {
+                                cur_iface = .Some(move iface)
+                            }
+                        } else if token.named(buf, "request") || token.named(buf, "event") {
+                            let is_req = token.named(buf, "request")
+                            let name = attr_str(token, buf, "name")? ?? fail ScanError.InvalidProtocol { msg: "message missing name" }
+                            let ty = attr_str(token, buf, "type")? ?? ""
+                            let since_s = attr_str(token, buf, "since")? ?? "1"
+                            let since = parse_u32_str(since_s)?
+                            let opcode: u32 = if cur_iface is .Some(ci) {
+                                if is_req { ci.requests.len().to_u32() } else { ci.events.len().to_u32() }
+                            } else { 0u32 }
+                            let msg = Message {
+                                name,
+                                opcode,
+                                is_destructor: ty == "destructor",
+                                since,
+                                args: [],
+                            }
+                            if empty {
+                                if std.mem.take(mut cur_iface) is .Some(ci) {
+                                    if is_req { ci.requests.push(move msg) } else { ci.events.push(move msg) }
+                                    cur_iface = .Some(move ci)
+                                }
+                            } else {
+                                cur_msg = .Some(move msg)
+                            }
+                        } else if token.named(buf, "arg") {
+                            let name = attr_str(token, buf, "name")? ?? fail ScanError.InvalidProtocol { msg: "arg missing name" }
+                            let ty = attr_str(token, buf, "type")? ?? fail ScanError.InvalidProtocol { msg: "arg missing type" }
+                            let kind = parse_arg_kind(ty)?
+                            let iface = attr_str(token, buf, "interface")?
+                            let allow_null = (attr_str(token, buf, "allow-null")? ?? "false") == "true"
+                            let enum_name = attr_str(token, buf, "enum")?
+                            let arg = Arg { name, kind, iface, allow_null, enum_name }
+                            if std.mem.take(mut cur_msg) is .Some(cm) {
+                                cm.args.push(move arg)
+                                cur_msg = .Some(move cm)
+                            }
+                        } else if token.named(buf, "enum") {
+                            let name = attr_str(token, buf, "name")? ?? fail ScanError.InvalidProtocol { msg: "enum missing name" }
+                            let bf = (attr_str(token, buf, "bitfield")? ?? "false") == "true"
+                            let ed = EnumDef { name, bitfield: bf, entries: [] }
+                            if empty {
+                                if std.mem.take(mut cur_iface) is .Some(ci) {
+                                    ci.enums.push(move ed)
+                                    cur_iface = .Some(move ci)
+                                }
+                            } else {
+                                cur_enum = .Some(move ed)
+                            }
+                        } else if token.named(buf, "entry") {
+                            let name = attr_str(token, buf, "name")? ?? fail ScanError.InvalidProtocol { msg: "entry missing name" }
+                            let value = attr_str(token, buf, "value")? ?? "0"
+                            let since_s = attr_str(token, buf, "since")? ?? "1"
+                            let since = parse_u32_str(since_s)?
+                            let entry = EnumEntry { name, value, since }
+                            if std.mem.take(mut cur_enum) is .Some(ce) {
+                                ce.entries.push(move entry)
+                                cur_enum = .Some(move ce)
+                            }
+                        }
+                    },
+                    .EndTag => {
+                        if token.named(buf, "request") || token.named(buf, "event") {
+                            let is_req = token.named(buf, "request")
+                            if std.mem.take(mut cur_msg) is .Some(m) {
+                                if std.mem.take(mut cur_iface) is .Some(ci) {
+                                    if is_req { ci.requests.push(move m) } else { ci.events.push(move m) }
+                                    cur_iface = .Some(move ci)
+                                }
+                            }
+                        } else if token.named(buf, "enum") {
+                            if std.mem.take(mut cur_enum) is .Some(e) {
+                                if std.mem.take(mut cur_iface) is .Some(ci) {
+                                    ci.enums.push(move e)
+                                    cur_iface = .Some(move ci)
+                                }
+                            }
+                        } else if token.named(buf, "interface") {
+                            if std.mem.take(mut cur_iface) is .Some(i) {
+                                interfaces.push(move i)
+                            }
+                        }
+                    },
+                    .Text | .Comment | .Cdata | .Pi | .Declaration => {},
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+
+    if proto_name == "" {
+        fail ScanError.InvalidProtocol { msg: "missing protocol name" }
+    }
+    Protocol { name: proto_name, interfaces }
+}

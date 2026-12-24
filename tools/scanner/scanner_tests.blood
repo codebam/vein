@@ -1,5 +1,62 @@
 namespace vein.scanner
 
-test "scanner bootstrap" {
-    assert 1u64 + 1u64 == 2u64
+test "parse protocol xml and emit c and blood" {
+    let sample = """
+<protocol name="test_proto">
+  <interface name="wl_test" version="3">
+    <enum name="error">
+      <entry name="bad" value="0"/>
+    </enum>
+    <request name="create_child" since="2">
+      <arg name="id" type="new_id" interface="wl_child"/>
+      <arg name="label" type="string" allow-null="true"/>
+    </request>
+    <request name="destroy" type="destructor"/>
+    <event name="ping">
+      <arg name="serial" type="uint"/>
+    </event>
+  </interface>
+  <interface name="wl_child" version="1">
+    <request name="release" type="destructor"/>
+  </interface>
+</protocol>
+"""
+    let bytes: [u8] = sample
+    let proto = parse_protocol(bytes)?
+    assert proto.name == "test_proto"
+    assert proto.interfaces.len() == 2u64
+    let iface = proto.interfaces[0]
+    assert iface.name == "wl_test"
+    assert iface.version == 3u32
+    assert iface.requests.len() == 2u64
+    assert iface.requests[0].since == 2u32
+    assert iface.requests[1].is_destructor
+    assert iface.events.len() == 1u64
+
+    let c_src = emit_c_source(proto.interfaces.view_of())
+    assert c_src.contains("\"2n?s\"")
+    assert c_src.contains("vein_iface_wl_child")
+    assert c_src.contains("{ 1, -1, -1, 0 }")
+
+    let b_src = emit_blood_protocols(proto.interfaces.view_of())
+    assert b_src.contains("pub const IFACE_WL_TEST: u32 = 0u32")
+    assert b_src.contains("pub const REQ_WL_TEST_CREATE_CHILD: u32 = 0u32")
+}
+
+test "wl_registry bind emits sun signature" {
+    let reg = """
+<protocol name="wayland">
+  <interface name="wl_registry" version="1">
+    <request name="bind">
+      <arg name="name" type="uint"/>
+      <arg name="id" type="new_id"/>
+    </request>
+  </interface>
+</protocol>
+"""
+    let bytes: [u8] = reg
+    let proto = parse_protocol(bytes)?
+    let c_src = emit_c_source(proto.interfaces.view_of())
+    assert c_src.contains("\"usun\"")
+    assert c_src.contains("{ 0, 1, -1, 1 }")
 }

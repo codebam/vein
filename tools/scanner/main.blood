@@ -1,6 +1,63 @@
 namespace vein.scanner
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    let _ = try { std.sys.Stdio.write_out("vein.scanner bootstrap\n")?; 0u8 } catch { std.sys.IoError { .. } => 1u8 }
-    0u8
+priv fn dedup_append(mut all_ifaces: Vec<Interface>, mut seen: Map<str, u64>, move proto: Protocol) {
+    for iface in move proto.interfaces {
+        if !seen.contains_str(iface.name) {
+            seen.insert(iface.name.clone(), all_ifaces.len())
+            all_ifaces.push(move iface)
+        }
+    }
+}
+
+pub fn generate_files(xml_paths: [str], c_header_path: str, c_source_path: str, blood_path: str) -> u64 needs { std.sys.Fs } fails { ScanError } {
+    let all_ifaces: Vec<Interface> = []
+    let seen: Map<str, u64> = Map.new()
+
+    for p in xml_paths {
+        let bytes = try {
+            std.sys.Fs.read(p)?
+        } catch {
+            std.sys.IoError { path, .. } => fail ScanError.Io { msg: "failed reading $path" },
+        }
+        let proto = parse_protocol(bytes.view_of())?
+        dedup_append(mut all_ifaces, mut seen, move proto)
+    }
+
+    let h = emit_c_header(all_ifaces.view_of())
+    let c = emit_c_source(all_ifaces.view_of())
+    let b = emit_blood_protocols(all_ifaces.view_of())
+
+    try {
+        std.sys.write_text(c_header_path, h)?
+        std.sys.write_text(c_source_path, c)?
+        std.sys.write_text(blood_path, b)?
+    } catch {
+        std.sys.IoError { path, .. } => fail ScanError.Io { msg: "failed writing $path" },
+    }
+    all_ifaces.len()
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 4u64 {
+        std.sys.Stdio.eprintln("usage: vein-scanner <out.h> <out.c> <out.blood> <proto1.xml> ...")
+        return 2u8
+    }
+    let out_h = args[0].clone()
+    let out_c = args[1].clone()
+    let out_b = args[2].clone()
+    let xmls: Vec<str> = []
+    for i in 3..args.len() {
+        xmls.push(args[i].clone())
+    }
+    try {
+        let count = generate_files(xmls.view_of(), out_h, out_c, out_b)?
+        let _ = try { std.sys.Stdio.write_out("vein.scanner: generated ${count} interfaces\n")?; 0u8 } catch { _ => 0u8 }
+        0u8
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("vein.scanner error: $e")
+            1u8
+        },
+    }
 }
