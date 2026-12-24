@@ -1,0 +1,6 @@
+namespace vein.scanner
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out("vein.scanner bootstrap\n")?; 0u8 } catch { std.sys.IoError { .. } => 1u8 }
+    0u8
+}

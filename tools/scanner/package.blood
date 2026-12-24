@@ -1,0 +1,14 @@
+Package {
+    name: "vein.scanner"
+    src: "."
+    entry: "vein.scanner.main"
+    caps: [.Fs, .Stdio, .Env]
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "xml", source: .Blood }
+    ]
+    batches: [
+        Batch { name: "vein.scanner", include: ["tools/scanner/*.blood"], exclude: ["tools/scanner/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["tools/scanner/*_tests.blood"] }
+    ]
+}

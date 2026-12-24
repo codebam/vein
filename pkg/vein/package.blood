@@ -1,0 +1,39 @@
+Package {
+    name: "vein"
+    src: "."
+    caps: [.Fs, .Process, .Env, .Clock, .Random, .Scheduler]
+    test_caps: [.Fs, .Process, .Env, .Clock, .Random, .Scheduler]
+    deps: []
+    ffi: Ffi {
+        symbols: ["vein_*"]
+        common: Link { include_dirs: ["c"] }
+        linux: Link {
+            c_sources: ["c/vein_probe.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+            libs: [
+                "wayland-server",
+                "drm",
+                "gbm",
+                "EGL",
+                "GLESv2",
+                "vulkan",
+                "seat",
+                "udev",
+                "input",
+                "xkbcommon",
+                "xcb",
+                "xcb-icccm",
+                "xcb-ewmh",
+                "xcb-xfixes",
+                "xcb-composite",
+                "xcb-render",
+                "xcb-res",
+                "m",
+            ]
+        }
+    }
+    batches: [
+        Batch { name: "vein", include: ["pkg/vein"], exclude: ["pkg/vein/*_tests.blood", "pkg/vein/**/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/vein/*_tests.blood"] }
+    ]
+}

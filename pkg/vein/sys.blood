@@ -1,0 +1,5 @@
+namespace vein
+
+pub shareable extern service VeinSys {
+    fn probe_abi() -> u64 = "vein_probe_abi"
+}

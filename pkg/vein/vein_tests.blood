@@ -1,0 +1,7 @@
+namespace vein
+
+test "c abi probe links linux desktop stack" {
+    provide { VeinSys } {
+        assert VeinSys.probe_abi() == 1u64
+    }
+}

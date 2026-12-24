@@ -1,0 +1,5 @@
+namespace vein.scanner
+
+test "scanner bootstrap" {
+    assert 1u64 + 1u64 == 2u64
+}

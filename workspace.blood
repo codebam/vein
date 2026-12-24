@@ -1,0 +1,5 @@
+/// Workspace for `vein` (Smithay-equivalent Wayland compositor library in Blood) and its protocol scanner.
+Workspace {
+    toolchain: "0.0.21"
+    members: ["pkg/vein", "tools/scanner"]
+}
