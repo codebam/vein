@@ -83,7 +83,7 @@ pub fn SubcompositorState.would_create_cycle(sc: SubcompositorState, child_id: u
     let cur = parent_id
     let depth: u64 = 0u64
     loop {
-        if depth > 64u64 { return true }
+        if depth >= 64u64 { return true }
         if cur == child_id { return true }
         let .Some(node) = sc.nodes.get_view(cur) else {
             return false
