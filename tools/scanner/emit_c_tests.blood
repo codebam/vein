@@ -1,0 +1,198 @@
+namespace vein.scanner
+
+test "emit_c_source rejects unresolved object and new_id interfaces" {
+    let obj_missing = """
+<protocol name="test">
+  <interface name="wl_a" version="1">
+    <request name="use_obj">
+      <arg name="obj" type="object" interface="missing_iface"/>
+    </request>
+  </interface>
+</protocol>
+"""
+    let obj_bytes: [u8] = obj_missing
+    let p1 = parse_protocol(obj_bytes)?
+    let obj_rejected = try {
+        let _ = emit_c_source(p1.interfaces.view_of())?
+        false
+    } catch {
+        ScanError.InvalidProtocol { .. } => true,
+        _ => ?,
+    }
+    assert obj_rejected
+
+    let nid_missing = """
+<protocol name="test">
+  <interface name="wl_a" version="1">
+    <request name="create">
+      <arg name="id" type="new_id" interface="missing_child"/>
+    </request>
+  </interface>
+</protocol>
+"""
+    let nid_bytes: [u8] = nid_missing
+    let p2 = parse_protocol(nid_bytes)?
+    let nid_rejected = try {
+        let _ = emit_c_source(p2.interfaces.view_of())?
+        false
+    } catch {
+        ScanError.InvalidProtocol { .. } => true,
+        _ => ?,
+    }
+    assert nid_rejected
+
+    let ev_missing = """
+<protocol name="test">
+  <interface name="wl_a" version="1">
+    <event name="notify">
+      <arg name="obj" type="object" interface="missing_event_iface"/>
+    </event>
+  </interface>
+</protocol>
+"""
+    let ev_bytes: [u8] = ev_missing
+    let p3 = parse_protocol(ev_bytes)?
+    let ev_rejected = try {
+        let _ = emit_c_source(p3.interfaces.view_of())?
+        false
+    } catch {
+        ScanError.InvalidProtocol { .. } => true,
+        _ => ?,
+    }
+    assert ev_rejected
+}
+
+test "emit_c_source still allows untyped object arg without interface" {
+    let xml = """
+<protocol name="test">
+  <interface name="wl_a" version="1">
+    <request name="use_obj">
+      <arg name="obj" type="object"/>
+    </request>
+  </interface>
+</protocol>
+"""
+    let bytes: [u8] = xml
+    let p = parse_protocol(bytes)?
+    let c = emit_c_source(p.interfaces.view_of())?
+    assert c.contains("\"o\"")
+    assert c.contains("    NULL,\n")
+}
+
+test "emit_c_source rejects duplicate new_id args in one request" {
+    let xml = """
+<protocol name="test">
+  <interface name="wl_a" version="1">
+    <request name="create_two">
+      <arg name="a" type="new_id" interface="wl_child"/>
+      <arg name="b" type="new_id" interface="wl_child"/>
+    </request>
+  </interface>
+  <interface name="wl_child" version="1"/>
+</protocol>
+"""
+    let bytes: [u8] = xml
+    let p = parse_protocol(bytes)?
+    let rejected = try {
+        let _ = emit_c_source(p.interfaces.view_of())?
+        false
+    } catch {
+        ScanError.InvalidProtocol { .. } => true,
+        _ => ?,
+    }
+    assert rejected
+}
+
+test "emit_c_source bounds-checks new_id arg index for int8_t" {
+    let prefix = "<protocol name=\"test\"><interface name=\"wl_a\" version=\"1\"><request name=\"create\">"
+    let suffix = "<arg name=\"id\" type=\"new_id\" interface=\"wl_child\"/></request></interface><interface name=\"wl_child\" version=\"1\"/></protocol>"
+
+    // 128 preceding args puts new_id at index 128, which overflows int8_t.
+    let too_many = prefix.clone()
+    for i in 0..128u64 {
+        too_many.push("<arg name=\"a${i}\" type=\"int\"/>")
+    }
+    too_many.push(suffix)
+    let too_many_bytes: [u8] = too_many
+    let p_over = parse_protocol(too_many_bytes)?
+    let rejected = try {
+        let _ = emit_c_source(p_over.interfaces.view_of())?
+        false
+    } catch {
+        ScanError.InvalidProtocol { .. } => true,
+        _ => ?,
+    }
+    assert rejected
+
+    // 127 preceding args puts new_id at index 127, the maximum int8_t value.
+    let at_max = prefix.clone()
+    for i in 0..127u64 {
+        at_max.push("<arg name=\"a${i}\" type=\"int\"/>")
+    }
+    at_max.push(suffix)
+    let at_max_bytes: [u8] = at_max
+    let p_max = parse_protocol(at_max_bytes)?
+    let c_max = emit_c_source(p_max.interfaces.view_of())?
+    assert c_max.contains("{ 0, 127, 1, 0 }")
+}
+
+test "emit_c_source rejects allow-null on array args" {
+    let xml = """
+<protocol name="test">
+  <interface name="wl_a" version="1">
+    <request name="take">
+      <arg name="data" type="array" allow-null="true"/>
+    </request>
+  </interface>
+</protocol>
+"""
+    let bytes: [u8] = xml
+    let p = parse_protocol(bytes)?
+    let rejected = try {
+        let _ = emit_c_source(p.interfaces.view_of())?
+        false
+    } catch {
+        ScanError.InvalidProtocol { .. } => true,
+        _ => ?,
+    }
+    assert rejected
+}
+
+test "emit_c_source rejects trailing args after untyped new_id" {
+    let bad = """
+<protocol name="test">
+  <interface name="wl_registry" version="1">
+    <request name="bind">
+      <arg name="id" type="new_id"/>
+      <arg name="extra" type="uint"/>
+    </request>
+  </interface>
+</protocol>
+"""
+    let bad_bytes: [u8] = bad
+    let p_bad = parse_protocol(bad_bytes)?
+    let rejected = try {
+        let _ = emit_c_source(p_bad.interfaces.view_of())?
+        false
+    } catch {
+        ScanError.InvalidProtocol { .. } => true,
+        _ => ?,
+    }
+    assert rejected
+
+    let ok = """
+<protocol name="wayland">
+  <interface name="wl_registry" version="1">
+    <request name="bind">
+      <arg name="name" type="uint"/>
+      <arg name="id" type="new_id"/>
+    </request>
+  </interface>
+</protocol>
+"""
+    let ok_bytes: [u8] = ok
+    let p_ok = parse_protocol(ok_bytes)?
+    let c_ok = emit_c_source(p_ok.interfaces.view_of())?
+    assert c_ok.contains("\"usun\"")
+    assert c_ok.contains("{ 0, 1, -1, 1 }")
+}
