@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #ifndef EGL_PLATFORM_SURFACELESS_MESA
 #define EGL_PLATFORM_SURFACELESS_MESA 0x31DD
@@ -589,7 +590,8 @@ static uint64_t finish_ctx_init(GlesCtx *c, uint32_t slot_idx) {
         }
     }
     if (ext_has(egl_exts, "EGL_MESA_image_dma_buf_export") &&
-        c->p_eglCreateImageKHR && c->p_eglExportDMABUFImageQueryMESA && c->p_eglExportDMABUFImageMESA) {
+        c->p_eglCreateImageKHR && c->p_eglDestroyImageKHR &&
+        c->p_eglExportDMABUFImageQueryMESA && c->p_eglExportDMABUFImageMESA) {
         c->has_dmabuf_export = 1;
     }
 
@@ -1203,21 +1205,28 @@ int32_t vein_gles_export_dmabuf(uint64_t ctx_id, uint64_t fbo_id, int32_t *out_f
 
     int fourcc = 0, num_planes = 0;
     EGLuint64KHR mod = DRM_FORMAT_MOD_INVALID;
-    if (!c->p_eglExportDMABUFImageQueryMESA(c->dpy, img, &fourcc, &num_planes, &mod) || num_planes < 1) {
-        c->p_eglDestroyImageKHR(c->dpy, img);
+    if (!c->p_eglExportDMABUFImageQueryMESA(c->dpy, img, &fourcc, &num_planes, &mod) || num_planes != 1) {
+        if (c->p_eglDestroyImageKHR) c->p_eglDestroyImageKHR(c->dpy, img);
         return -1;
     }
 
-    int fd = -1;
-    EGLint stride = 0, offset = 0;
-    if (!c->p_eglExportDMABUFImageMESA(c->dpy, img, &fd, &stride, &offset) || fd < 0) {
-        c->p_eglDestroyImageKHR(c->dpy, img);
+    int fds[4] = {-1, -1, -1, -1};
+    EGLint strides[4] = {0, 0, 0, 0};
+    EGLint offsets[4] = {0, 0, 0, 0};
+    if (!c->p_eglExportDMABUFImageMESA(c->dpy, img, fds, strides, offsets) || fds[0] < 0) {
+        for (int i = 0; i < 4; i++) {
+            if (fds[i] >= 0) close(fds[i]);
+        }
+        if (c->p_eglDestroyImageKHR) c->p_eglDestroyImageKHR(c->dpy, img);
         return -1;
     }
 
-    c->p_eglDestroyImageKHR(c->dpy, img);
-    *out_fd = fd;
-    *out_stride = (uint32_t)stride;
+    if (c->p_eglDestroyImageKHR) c->p_eglDestroyImageKHR(c->dpy, img);
+    for (int i = 1; i < 4; i++) {
+        if (fds[i] >= 0) close(fds[i]);
+    }
+    *out_fd = fds[0];
+    *out_stride = (uint32_t)strides[0];
     *out_fourcc = (uint32_t)fourcc;
     *out_modifier = (uint64_t)mod;
     return 0;
