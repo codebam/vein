@@ -44,7 +44,7 @@ pub fn XwaylandProcess.spawn(
     disp: vein.wl.Display,
     cfg: XwaylandConfig,
     timeout_ms: i32,
-) -> XwaylandProcess needs { vein.VeinSys, VeinXwaylandSys } fails { XwaylandError } {
+) -> XwaylandProcess needs { vein.VeinSys, VeinXwaylandSys, std.sys.Env } fails { XwaylandError } {
     let wm_parent: i32 = -1i32
     let wm_child: i32 = -1i32
     if VeinXwaylandSys.socketpair(mut wm_parent, mut wm_child) < 0i32 {
@@ -69,7 +69,11 @@ pub fn XwaylandProcess.spawn(
         fail .PipeFailed
     }
 
-    let ei = cfg.use_ei_portal && probe_ei_portal()
+    let has_dbus = match std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") {
+        .Some(addr) => !addr.is_empty(),
+        .None => false,
+    }
+    let ei = cfg.use_ei_portal && has_dbus && probe_ei_portal()
     let pid: i32 = 0i32
     let spawn_rc: i32 = -1i32
     provide { std.mem.Arena } {
@@ -105,6 +109,8 @@ pub fn XwaylandProcess.spawn(
         VeinXwaylandSys.close_fd(wl_parent)
         VeinXwaylandSys.close_fd(disp_read)
         let _ = VeinXwaylandSys.kill(pid, 15i32)
+        let status: i32 = 0i32
+        let _ = VeinXwaylandSys.waitpid(pid, 0i32, mut status)
         fail .ClientAttachFailed
     }
 
@@ -114,9 +120,12 @@ pub fn XwaylandProcess.spawn(
     if n <= 0i32 {
         VeinXwaylandSys.close_fd(wm_parent)
         let _ = VeinXwaylandSys.kill(pid, 15i32)
+        let status: i32 = 0i32
+        let _ = VeinXwaylandSys.waitpid(pid, 0i32, mut status)
+        vein.VeinSys.wl_client_destroy(client_id)
         fail .DisplayFdFailed
     }
-    let len = std.num.max(n.to_i64(), 0i64).to_u64()
+    let len = std.num.min(std.num.max(n.to_i64(), 0i64).to_u64(), 32u64)
     let display_num = std.text.from_utf8_slice(dbuf.view_of()[0..len]) ?? "0"
 
     XwaylandProcess {
@@ -138,7 +147,18 @@ pub fn XwaylandProcess.terminate(mut p: XwaylandProcess) needs { VeinXwaylandSys
     if p.pid > 0i32 {
         let _ = VeinXwaylandSys.kill(p.pid, 15i32)
         let status: i32 = 0i32
-        let _ = VeinXwaylandSys.waitpid(p.pid, 0i32, mut status)
+        let reaped = for _ in 0..20 {
+            let r = VeinXwaylandSys.waitpid(p.pid, 1i32, mut status)
+            if r != 0i32 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !reaped {
+            let _ = VeinXwaylandSys.kill(p.pid, 9i32)
+            let _ = VeinXwaylandSys.waitpid(p.pid, 1i32, mut status)
+        }
         p.pid = 0i32
     }
     if p.wm_fd >= 0i32 {
