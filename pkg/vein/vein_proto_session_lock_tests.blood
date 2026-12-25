@@ -1,0 +1,475 @@
+namespace vein
+
+priv fn mk_sl_ev(
+    kind: u32,
+    client_id: u64,
+    obj_id: u64,
+    new_obj_id: u64,
+    iface_idx: u32,
+    opcode: u32,
+    args: [wl.RawArg],
+) -> wl.WlEvent {
+    let raw = wl.RawEvent.zero()
+    raw.kind = kind
+    raw.iface_idx = iface_idx
+    raw.opcode = opcode
+    raw.client_id = client_id
+    raw.obj_id = obj_id
+    raw.new_obj_id = new_obj_id
+    raw.arg_count = args.len().to_u32()
+    for i in 0..args.len() {
+        raw.args[i] = args[i]
+    }
+    wl.WlEvent { raw, payload: [] }
+}
+
+priv fn mk_lock_req(client_id: u64, mgr_obj: u64, lock_obj: u64) -> wl.WlEvent {
+    mk_sl_ev(
+        wl.EV_REQUEST, client_id, mgr_obj, lock_obj,
+        proto.IFACE_EXT_SESSION_LOCK_MANAGER_V1,
+        proto.REQ_EXT_SESSION_LOCK_MANAGER_V1_LOCK,
+        [],
+    )
+}
+
+priv fn mk_get_lock_surface_req(client_id: u64, lock_obj: u64, new_obj: u64, surf_id: u64, out_id: u64) -> wl.WlEvent {
+    mk_sl_ev(
+        wl.EV_REQUEST, client_id, lock_obj, new_obj,
+        proto.IFACE_EXT_SESSION_LOCK_V1,
+        proto.REQ_EXT_SESSION_LOCK_V1_GET_LOCK_SURFACE,
+        [wl.RawArg.empty(), wl.RawArg.obj(surf_id), wl.RawArg.obj(out_id)],
+    )
+}
+
+priv fn mk_ack_req(client_id: u64, ls_obj: u64, serial: u32) -> wl.WlEvent {
+    mk_sl_ev(
+        wl.EV_REQUEST, client_id, ls_obj, 0u64,
+        proto.IFACE_EXT_SESSION_LOCK_SURFACE_V1,
+        proto.REQ_EXT_SESSION_LOCK_SURFACE_V1_ACK_CONFIGURE,
+        [wl.RawArg.uint(serial)],
+    )
+}
+
+priv fn mk_disconnect(client_id: u64) -> wl.WlEvent {
+    mk_sl_ev(wl.EV_CLIENT_DISCONNECT, client_id, 0u64, 0u64, 0u32, 0u32, [])
+}
+
+priv fn mk_space_out(out_id: u64) -> desktop.Space {
+    let space = desktop.Space.new()
+    let out = desktop.Output.new(out_id, "DP-1", "Test", "Monitor", "001", 0i32, 0i32, 1920i32, 1080i32, 60000i32)
+    space.add_output(move out)
+    space
+}
+
+test "session lock lock, refuse when drawing, and supersede undrawing transitions" {
+    provide { VeinSys } {
+        let space = mk_space_out(1u64)
+        let sl = handlers.SessionLockState.new()
+        assert !sl.locked
+        assert !sl.is_drawing()
+
+        // Initial lock granted immediately even before drawing.
+        assert sl.handle_event(mk_lock_req(7u64, 10u64, 20u64), mut space)
+        assert sl.locked
+        assert !sl.builtin_locked
+        assert sl.active_lock_obj == 20u64
+        assert sl.active_lock_client_id == 7u64
+        assert !sl.is_drawing()
+
+        // Undrawing lock is superseded by a new lock: old gets refused and surfaces become stale.
+        assert sl.handle_event(mk_get_lock_surface_req(7u64, 20u64, 200u64, 100u64, 1u64), mut space)
+        assert sl.surfaces.len() == 1u64
+        assert !sl.is_drawing()
+
+        assert sl.handle_event(mk_lock_req(8u64, 10u64, 21u64), mut space)
+        assert sl.locked
+        assert sl.active_lock_obj == 21u64
+        assert sl.active_lock_client_id == 8u64
+        assert sl.is_refused_lock(20u64)
+        assert sl.surfaces.is_empty()
+        assert sl.stale_surfaces.len() == 1u64
+        assert sl.stale_surfaces[0].stale
+        assert sl.is_any_lock_surface_id(100u64)
+        assert !sl.is_active_lock_surface_id(100u64)
+
+        // Refused lock's get_lock_surface creates an unconfigured stale surface, not an active one.
+        assert sl.handle_event(mk_get_lock_surface_req(7u64, 20u64, 201u64, 101u64, 1u64), mut space)
+        assert sl.stale_surfaces.len() == 2u64
+        assert sl.stale_surfaces[1].stale
+        assert sl.stale_surfaces[1].width == 0u32
+        assert sl.surfaces.is_empty()
+
+        // New active lock surface acks and commits -> now drawing, so later locks are refused.
+        assert sl.handle_event(mk_get_lock_surface_req(8u64, 21u64, 210u64, 110u64, 1u64), mut space)
+        assert sl.surfaces.len() == 1u64
+        let serial = sl.surfaces[0].last_serial
+        assert serial != 0u32
+        assert sl.handle_event(mk_ack_req(8u64, 210u64, serial), mut space)
+        assert sl.surfaces[0].acked
+        let (ok_apply, is_active) = sl.validate_commit(110u64, true, false, sl.surfaces[0].width, sl.surfaces[0].height)
+        assert ok_apply
+        assert is_active
+        assert sl.is_drawing()
+        assert sl.is_active_lock_surface_id(110u64)
+
+        assert sl.handle_event(mk_lock_req(9u64, 10u64, 22u64), mut space)
+        assert sl.is_refused_lock(22u64)
+        assert sl.active_lock_obj == 21u64
+
+        // Builtin supersede is refused while external lock is drawing.
+        assert !sl.supersede_for_builtin()
+        assert !sl.builtin_locked
+        assert sl.active_lock_obj == 21u64
+    }
+}
+
+test "session lock builtin supersede and unlock_from_builtin" {
+    provide { VeinSys } {
+        let space = mk_space_out(1u64)
+        let sl = handlers.SessionLockState.new()
+        assert sl.handle_event(mk_lock_req(7u64, 10u64, 20u64), mut space)
+        assert sl.supersede_for_builtin()
+        assert sl.locked
+        assert sl.builtin_locked
+        assert !sl.is_drawing()
+        assert sl.active_lock_obj == 0u64
+        assert sl.is_refused_lock(20u64)
+
+        sl.unlock_from_builtin()
+        assert !sl.locked
+        assert !sl.builtin_locked
+    }
+}
+
+test "session lock validate_commit enforces ack, null buffer, and dimensions" {
+    provide { VeinSys } {
+        let space = mk_space_out(1u64)
+        let sl = handlers.SessionLockState.new()
+        assert sl.handle_event(mk_lock_req(7u64, 10u64, 20u64), mut space)
+        assert sl.handle_event(mk_get_lock_surface_req(7u64, 20u64, 200u64, 100u64, 1u64), mut space)
+        let w = sl.surfaces[0].width
+        let h = sl.surfaces[0].height
+        let serial = sl.surfaces[0].last_serial
+
+        // COMMIT_BEFORE_FIRST_ACK
+        let (c1, a1) = sl.validate_commit(100u64, true, false, w, h)
+        assert !c1 && !a1
+        assert !sl.surfaces[0].has_buffer
+
+        // Wrong ack serial is rejected (INVALID_SERIAL), still unacked.
+        assert sl.handle_event(mk_ack_req(7u64, 200u64, serial + 99u32), mut space)
+        assert !sl.surfaces[0].acked
+        assert sl.handle_event(mk_ack_req(7u64, 200u64, serial), mut space)
+        assert sl.surfaces[0].acked
+
+        // NULL_BUFFER: explicit null attach, and implicit missing buffer when never drawn.
+        let (n1, na1) = sl.validate_commit(100u64, false, true, 0u32, 0u32)
+        assert !n1 && !na1
+        let (n2, na2) = sl.validate_commit(100u64, false, false, 0u32, 0u32)
+        assert !n2 && !na2
+        assert !sl.surfaces[0].has_buffer
+
+        // DIMENSIONS_MISMATCH on width or height.
+        let (d1, da1) = sl.validate_commit(100u64, true, false, w + 1u32, h)
+        assert !d1 && !da1
+        let (d2, da2) = sl.validate_commit(100u64, true, false, w, h - 1u32)
+        assert !d2 && !da2
+
+        // Legal commit succeeds and sets has_buffer; re-commit without attach then allowed.
+        let (ok1, act1) = sl.validate_commit(100u64, true, false, w, h)
+        assert ok1 && act1
+        assert sl.surfaces[0].has_buffer
+        let (ok2, act2) = sl.validate_commit(100u64, false, false, 0u32, 0u32)
+        assert ok2 && act2
+    }
+}
+
+test "session lock stale surface commit and ack rules" {
+    provide { VeinSys } {
+        let space = mk_space_out(1u64)
+        let sl = handlers.SessionLockState.new()
+        assert sl.handle_event(mk_lock_req(7u64, 10u64, 20u64), mut space)
+        assert sl.handle_event(mk_get_lock_surface_req(7u64, 20u64, 200u64, 100u64, 1u64), mut space)
+        let serial = sl.surfaces[0].last_serial
+        let w = sl.surfaces[0].width
+        let h = sl.surfaces[0].height
+        assert sl.handle_event(mk_ack_req(7u64, 200u64, serial), mut space)
+        let (ok0, act0) = sl.validate_commit(100u64, true, false, w, h)
+        assert ok0 && act0
+
+        // Supersede undrawing? Lock is drawing now, so force stale via non-drawing fresh state or supersede_for_builtin on undrawing lock.
+        let sl2 = handlers.SessionLockState.new()
+        assert sl2.handle_event(mk_lock_req(7u64, 10u64, 20u64), mut space)
+        assert sl2.handle_event(mk_get_lock_surface_req(7u64, 20u64, 200u64, 100u64, 1u64), mut space)
+        let s2_serial = sl2.surfaces[0].last_serial
+        assert sl2.handle_event(mk_ack_req(7u64, 200u64, s2_serial), mut space)
+        assert sl2.supersede_for_builtin()
+        assert sl2.stale_surfaces.len() == 1u64
+        let ls = sl2.stale_surfaces[0]
+        assert ls.stale
+        assert ls.width == w
+
+        // Stale surface with known non-zero dimensions accepts matching legal draw but is not active.
+        let (ok_st, act_st) = sl2.validate_commit(100u64, true, false, w, h)
+        assert ok_st
+        assert !act_st
+        assert !sl2.is_drawing()
+
+        // Mismatching dimensions on sized stale surface are refused.
+        let (bad_st, bad_act) = sl2.validate_commit(100u64, true, false, w + 2u32, h)
+        assert !bad_st && !bad_act
+
+        // Refused lock stale surface has last_serial == 0: ack_configure always INVALID_SERIAL.
+        let sl3 = handlers.SessionLockState.new()
+        assert sl3.handle_event(mk_lock_req(7u64, 10u64, 20u64), mut space)
+        assert !sl3.is_refused_lock(0u64)
+        sl3.refused_locks.push(30u64)
+        assert sl3.handle_event(mk_get_lock_surface_req(7u64, 30u64, 300u64, 130u64, 1u64), mut space)
+        assert sl3.stale_surfaces.len() == 1u64
+        assert sl3.handle_event(mk_ack_req(7u64, 300u64, 1u32), mut space)
+        assert !sl3.stale_surfaces[0].acked
+
+        // Surface destroy removes from stale_surfaces.
+        let surf_destroy = mk_sl_ev(
+            wl.EV_REQUEST, 7u64, 300u64, 0u64,
+            proto.IFACE_EXT_SESSION_LOCK_SURFACE_V1,
+            proto.REQ_EXT_SESSION_LOCK_SURFACE_V1_DESTROY,
+            [],
+        )
+        assert sl3.handle_event(surf_destroy, mut space)
+        assert sl3.stale_surfaces.is_empty()
+    }
+}
+
+test "session lock invalid_destroy and invalid_unlock guards" {
+    provide { VeinSys } {
+        let space = mk_space_out(1u64)
+        let sl = handlers.SessionLockState.new()
+        assert sl.handle_event(mk_lock_req(7u64, 10u64, 20u64), mut space)
+
+        // DESTROY on active locked object -> INVALID_DESTROY, stays locked.
+        let ev_destroy = mk_sl_ev(
+            wl.EV_REQUEST, 7u64, 20u64, 0u64,
+            proto.IFACE_EXT_SESSION_LOCK_V1,
+            proto.REQ_EXT_SESSION_LOCK_V1_DESTROY,
+            [],
+        )
+        assert sl.handle_event(ev_destroy, mut space)
+        assert sl.locked
+        assert sl.active_lock_obj == 20u64
+
+        // UNLOCK_AND_DESTROY on non-active object -> INVALID_UNLOCK, does not unlock.
+        let ev_bad_unlock = mk_sl_ev(
+            wl.EV_REQUEST, 8u64, 99u64, 0u64,
+            proto.IFACE_EXT_SESSION_LOCK_V1,
+            proto.REQ_EXT_SESSION_LOCK_V1_UNLOCK_AND_DESTROY,
+            [],
+        )
+        assert sl.handle_event(ev_bad_unlock, mut space)
+        assert sl.locked
+        assert sl.active_lock_obj == 20u64
+
+        // UNLOCK_AND_DESTROY on builtin lock is INVALID_UNLOCK for external object.
+        sl.builtin_locked = true
+        assert sl.handle_event(ev_bad_unlock, mut space)
+        sl.builtin_locked = false
+
+        // Valid unlock from active lock clears state.
+        let ev_unlock = mk_sl_ev(
+            wl.EV_REQUEST, 7u64, 20u64, 0u64,
+            proto.IFACE_EXT_SESSION_LOCK_V1,
+            proto.REQ_EXT_SESSION_LOCK_V1_UNLOCK_AND_DESTROY,
+            [],
+        )
+        assert sl.handle_event(ev_unlock, mut space)
+        assert !sl.locked
+        assert sl.active_lock_obj == 0u64
+        assert sl.active_lock_client_id == 0u64
+        assert sl.surfaces.is_empty()
+
+        // UNLOCK_AND_DESTROY while not locked is invalid; DESTROY when not locked succeeds.
+        assert sl.handle_event(ev_unlock, mut space)
+        assert sl.handle_event(ev_destroy, mut space)
+    }
+}
+
+test "session lock handle_event enforces ERROR_ROLE and ERROR_ALREADY_CONSTRUCTED" {
+    provide { VeinSys } {
+        // 1. Explicit checks: role=true or buffer=true rejects without recording surface.
+        let space0 = mk_space_out(1u64)
+        let sl0 = handlers.SessionLockState.new()
+        assert sl0.handle_event(mk_lock_req(7u64, 10u64, 20u64), mut space0)
+        let ev_req = mk_get_lock_surface_req(7u64, 20u64, 200u64, 500u64, 1u64)
+        assert sl0.handle_event_with_checks(ev_req, mut space0, true, false)
+        assert sl0.surfaces.is_empty() && sl0.stale_surfaces.is_empty()
+        assert sl0.handle_event_with_checks(ev_req, mut space0, false, true)
+        assert sl0.surfaces.is_empty() && sl0.stale_surfaces.is_empty()
+        assert sl0.handle_event_with_checks(ev_req, mut space0, false, false)
+        assert sl0.surfaces.len() == 1u64
+
+        // 2. Real handle_event wiring: window surface in space has a role.
+        let space1 = mk_space_out(1u64)
+        let win = desktop.Window.new_wayland(1u64, 500u64)
+        win.mapped = true
+        space1.windows.push(move win)
+        let sl1 = handlers.SessionLockState.new()
+        assert sl1.handle_event(mk_lock_req(7u64, 10u64, 20u64), mut space1)
+        assert sl1.handle_event(mk_get_lock_surface_req(7u64, 20u64, 200u64, 500u64, 1u64), mut space1)
+        assert sl1.surfaces.is_empty() && sl1.stale_surfaces.is_empty()
+
+        // Layer surface role.
+        let space2 = mk_space_out(1u64)
+        let lsurf = desktop.LayerSurface.new(50u64, 501u64, 1u64, .Top, "bar")
+        space2.layer_maps[0].layers.push(move lsurf)
+        let sl2 = handlers.SessionLockState.new()
+        assert sl2.handle_event(mk_lock_req(7u64, 10u64, 20u64), mut space2)
+        assert sl2.handle_event(mk_get_lock_surface_req(7u64, 20u64, 201u64, 501u64, 1u64), mut space2)
+        assert sl2.surfaces.is_empty() && sl2.stale_surfaces.is_empty()
+
+        // Popup role.
+        let space3 = mk_space_out(1u64)
+        let pop = desktop.Popup {
+            id: 60u64,
+            surface_id: 502u64,
+            parent_surface_id: 0u64,
+            positioner: desktop.PositionerState.new(),
+            geometry: desktop.Rect.new(0i32, 0i32, 10i32, 10i32),
+            grabbed: false,
+            grab_serial: 0u32,
+            mapped: false,
+        }
+        space3.popups.popups.push(move pop)
+        let sl3 = handlers.SessionLockState.new()
+        assert sl3.handle_event(mk_lock_req(7u64, 10u64, 20u64), mut space3)
+        assert sl3.handle_event(mk_get_lock_surface_req(7u64, 20u64, 202u64, 502u64, 1u64), mut space3)
+        assert sl3.surfaces.is_empty() && sl3.stale_surfaces.is_empty()
+
+        // Already a lock surface -> already has lock role, not added a second time.
+        let space4 = mk_space_out(1u64)
+        let sl4 = handlers.SessionLockState.new()
+        assert sl4.handle_event(mk_lock_req(7u64, 10u64, 20u64), mut space4)
+        assert sl4.handle_event(mk_get_lock_surface_req(7u64, 20u64, 203u64, 503u64, 1u64), mut space4)
+        assert sl4.surfaces.len() == 1u64
+        assert sl4.handle_event(mk_get_lock_surface_req(7u64, 20u64, 204u64, 503u64, 1u64), mut space4)
+        assert sl4.surfaces.len() == 1u64
+    }
+}
+
+test "session lock handle_event tracks wl_surface buffer attach for ALREADY_CONSTRUCTED" {
+    provide { VeinSys } {
+        let space = mk_space_out(1u64)
+        let sl = handlers.SessionLockState.new()
+        assert sl.handle_event(mk_lock_req(7u64, 10u64, 20u64), mut space)
+
+        // Attach non-null buffer to wl_surface 600 before get_lock_surface.
+        let attach = mk_sl_ev(
+            wl.EV_REQUEST, 7u64, 600u64, 0u64,
+            proto.IFACE_WL_SURFACE, proto.REQ_WL_SURFACE_ATTACH,
+            [wl.RawArg.obj(700u64)],
+        )
+        assert !sl.handle_event(attach, mut space)
+        assert sl.buffered_surfaces.contains(600u64)
+
+        assert sl.handle_event(mk_get_lock_surface_req(7u64, 20u64, 200u64, 600u64, 1u64), mut space)
+        assert sl.surfaces.is_empty()
+        assert sl.stale_surfaces.is_empty()
+
+        // Null attach clears attached buffer -> surface is now allowed.
+        let null_attach = mk_sl_ev(
+            wl.EV_REQUEST, 7u64, 600u64, 0u64,
+            proto.IFACE_WL_SURFACE, proto.REQ_WL_SURFACE_ATTACH,
+            [wl.RawArg.obj(0u64)],
+        )
+        assert !sl.handle_event(null_attach, mut space)
+        assert !sl.buffered_surfaces.contains(600u64)
+        assert sl.handle_event(mk_get_lock_surface_req(7u64, 20u64, 201u64, 600u64, 1u64), mut space)
+        assert sl.surfaces.len() == 1u64
+
+        // EV_OBJ_DESTROY removes tracked buffer state.
+        let attach2 = mk_sl_ev(
+            wl.EV_REQUEST, 7u64, 601u64, 0u64,
+            proto.IFACE_WL_SURFACE, proto.REQ_WL_SURFACE_ATTACH,
+            [wl.RawArg.obj(701u64)],
+        )
+        assert !sl.handle_event(attach2, mut space)
+        assert sl.buffered_surfaces.contains(601u64)
+        let ev_destroy_obj = mk_sl_ev(wl.EV_OBJ_DESTROY, 7u64, 601u64, 0u64, 0u32, 0u32, [])
+        assert !sl.handle_event(ev_destroy_obj, mut space)
+        assert !sl.buffered_surfaces.contains(601u64)
+    }
+}
+
+test "session lock on_client_disconnect and EV_CLIENT_DISCONNECT cleanup" {
+    provide { VeinSys } {
+        let space = mk_space_out(1u64)
+        let sl = handlers.SessionLockState.new()
+        assert sl.handle_event(mk_lock_req(7u64, 10u64, 20u64), mut space)
+        assert sl.handle_event(mk_get_lock_surface_req(7u64, 20u64, 200u64, 100u64, 1u64), mut space)
+        sl.focused_client_id = 7u64
+        sl.focused_surface_id = 100u64
+
+        // Another client's disconnect does not tear down active lock.
+        assert !sl.handle_event(mk_disconnect(99u64), mut space)
+        assert sl.active_lock_obj == 20u64
+        assert sl.surfaces.len() == 1u64
+
+        // Locking client's disconnect drops lock surfaces and focus but keeps session locked.
+        assert !sl.handle_event(mk_disconnect(7u64), mut space)
+        assert sl.locked
+        assert sl.active_lock_obj == 0u64
+        assert sl.active_lock_client_id == 0u64
+        assert sl.surfaces.is_empty()
+        assert sl.focused_client_id == 0u64
+        assert sl.focused_surface_id == 0u64
+
+        // A new client can now lock again after the crashed locker.
+        assert sl.handle_event(mk_lock_req(8u64, 10u64, 21u64), mut space)
+        assert sl.active_lock_obj == 21u64
+        assert sl.active_lock_client_id == 8u64
+    }
+}
+
+test "ProtocolHandlers.dispatch broadcasts EV_CLIENT_DISCONNECT and EV_OBJ_DESTROY" {
+    provide { VeinSys } {
+        let h = handlers.ProtocolHandlers.new(false)
+        let space = mk_space_out(1u64)
+
+        // Handler #3 (session_lock) state for client 7.
+        assert h.dispatch(mk_lock_req(7u64, 10u64, 20u64), mut space)
+        assert h.dispatch(mk_get_lock_surface_req(7u64, 20u64, 200u64, 100u64, 1u64), mut space)
+        assert h.session_lock.surfaces.len() == 1u64
+
+        // Handler #9 (foreign_toplevel) and #10 (selection) per-client state.
+        h.foreign_toplevel.ext_lists.push(900u64)
+        h.foreign_toplevel.ext_lists.push(901u64)
+        h.foreign_toplevel.manager_clients.insert(900u64, 7u64)
+        h.foreign_toplevel.manager_clients.insert(901u64, 8u64)
+
+        h.selection.wl_devices.push(800u64)
+        h.selection.wl_devices.push(801u64)
+        h.selection.device_clients.insert(800u64, 7u64)
+        h.selection.device_clients.insert(801u64, 8u64)
+
+        // Broadcast EV_CLIENT_DISCONNECT must reach session_lock AND later handlers 9 & 10.
+        assert h.dispatch(mk_disconnect(7u64), mut space)
+        assert h.session_lock.active_lock_obj == 0u64
+        assert h.session_lock.surfaces.is_empty()
+        assert h.session_lock.locked
+        assert !h.foreign_toplevel.ext_lists.contains(900u64)
+        assert h.foreign_toplevel.ext_lists.contains(901u64)
+        assert !h.selection.wl_devices.contains(800u64)
+        assert h.selection.wl_devices.contains(801u64)
+
+        // Broadcast EV_OBJ_DESTROY reaches session_lock and returns true for broadcast.
+        let attach = mk_sl_ev(
+            wl.EV_REQUEST, 8u64, 602u64, 0u64,
+            proto.IFACE_WL_SURFACE, proto.REQ_WL_SURFACE_ATTACH,
+            [wl.RawArg.obj(702u64)],
+        )
+        let _ = h.dispatch(attach, mut space)
+        assert h.session_lock.buffered_surfaces.contains(602u64)
+        let ev_obj_destroy = mk_sl_ev(wl.EV_OBJ_DESTROY, 8u64, 602u64, 0u64, 0u32, 0u32, [])
+        assert h.dispatch(ev_obj_destroy, mut space)
+        assert !h.session_lock.buffered_surfaces.contains(602u64)
+    }
+}
