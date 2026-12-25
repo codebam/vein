@@ -1,12 +1,17 @@
 namespace vein.desktop
 
+/// Result of hit-testing a point in the compositor space.
 @derive(Copy, Eq, Show)
 pub enum HitElement {
+    /// A toplevel window surface was hit.
     WindowSurf { window_id: u64, surface_id: u64, local_x: i32, local_y: i32 }
+    /// A layer-shell surface was hit.
     LayerSurf { layer_id: u64, surface_id: u64, local_x: i32, local_y: i32 }
+    /// An xdg popup surface was hit.
     PopupSurf { popup_id: u64, surface_id: u64, local_x: i32, local_y: i32 }
 }
 
+/// Compositor desktop state: outputs, windows, layers, popups, and active focus.
 pub struct Space {
     pub outputs: Vec<Output>
     pub windows: Vec<Window>
@@ -15,6 +20,7 @@ pub struct Space {
     pub active_window_id: u64
 }
 
+/// Creates an empty Space with no outputs or windows.
 pub fn Space.new() -> Space {
     Space {
         outputs: [],
@@ -25,17 +31,23 @@ pub fn Space.new() -> Space {
     }
 }
 
+/// Adds an output and creates its matching layer map.
 pub fn Space.add_output(mut s: Space, move o: Output) {
     let oid = o.id
     s.outputs.push(move o)
     s.layer_maps.push(LayerMap.new(oid))
 }
 
+/// Removes an output, its layer map, and stale output references from windows.
 pub fn Space.remove_output(mut s: Space, output_id: u64) {
     s.outputs.retain { o => o.id != output_id }
     s.layer_maps.retain { lm => lm.output_id != output_id }
+    for i in 0..s.windows.len() {
+        s.windows[i].outputs.retain { oid => oid != output_id }
+    }
 }
 
+/// Looks up an output by id.
 pub fn Space.output_by_id(s: Space, output_id: u64) -> Option<view Output> {
     for o in s.outputs {
         if o.id == output_id {
@@ -45,6 +57,7 @@ pub fn Space.output_by_id(s: Space, output_id: u64) -> Option<view Output> {
     .None
 }
 
+/// Maps a window, replacing an existing entry, and optionally raises it.
 pub fn Space.map_window(mut s: Space, move win: Window, activate: bool) {
     let wid = win.id
     win.mapped = true
@@ -61,6 +74,7 @@ pub fn Space.map_window(mut s: Space, move win: Window, activate: bool) {
     }
 }
 
+/// Marks a window unmapped and clears active focus if it was active.
 pub fn Space.unmap_window(mut s: Space, window_id: u64) {
     for i in 0..s.windows.len() {
         if s.windows[i].id == window_id {
@@ -73,13 +87,33 @@ pub fn Space.unmap_window(mut s: Space, window_id: u64) {
     }
 }
 
+/// Removes a window, prunes its popups, and falls back to the topmost mapped window.
 pub fn Space.remove_window(mut s: Space, window_id: u64) {
+    let removed_surface = 0u64
+    for i in 0..s.windows.len() {
+        if s.windows[i].id == window_id {
+            removed_surface = s.windows[i].surface_id
+        }
+    }
     s.windows.retain { w => w.id != window_id }
+    if removed_surface != 0u64 {
+        s.popups.popups.retain { p => p.parent_surface_id != removed_surface }
+    }
     if s.active_window_id == window_id {
         s.active_window_id = 0u64
+        let n = s.windows.len()
+        for rev in 0..n {
+            let idx = n - 1u64 - rev
+            if s.windows[idx].mapped {
+                s.windows[idx].activated = true
+                s.active_window_id = s.windows[idx].id
+                break
+            }
+        }
     }
 }
 
+/// Raises a window to the top of the stack and makes it the active window.
 pub fn Space.raise_window(mut s: Space, window_id: u64) {
     let found_idx: Option<u64> = .None
     for i in 0..s.windows.len() {
@@ -100,6 +134,7 @@ pub fn Space.raise_window(mut s: Space, window_id: u64) {
     }
 }
 
+/// Arranges all layer maps and stores each output's resulting usable rectangle.
 pub fn Space.arrange_layers(mut s: Space) {
     for i in 0..s.outputs.len() {
         let oid = s.outputs[i].id
@@ -113,6 +148,7 @@ pub fn Space.arrange_layers(mut s: Space) {
     }
 }
 
+/// Returns the ids of all outputs whose logical rectangle intersects `r`.
 pub fn Space.outputs_for_rect(s: Space, r: Rect) -> Vec<u64> {
     let out: Vec<u64> = []
     for o in s.outputs {
@@ -123,6 +159,7 @@ pub fn Space.outputs_for_rect(s: Space, r: Rect) -> Vec<u64> {
     out
 }
 
+/// Returns the ids of all outputs intersecting the given window's geometry.
 pub fn Space.outputs_for_window(s: Space, window_id: u64) -> Vec<u64> {
     for w in s.windows {
         if w.id == window_id {
@@ -132,6 +169,7 @@ pub fn Space.outputs_for_window(s: Space, window_id: u64) -> Vec<u64> {
     []
 }
 
+/// Hit-tests a point in compositor Z order, returning popups, layers, or windows.
 pub fn Space.element_under(s: Space, px: i32, py: i32) -> Option<HitElement> {
     // 1. Popups on top
     let pn = s.popups.popups.len()

@@ -1,5 +1,6 @@
 namespace vein.desktop
 
+/// Axis-aligned rectangle in logical compositor coordinates.
 @derive(Copy, Eq, Show)
 pub struct Rect {
     pub x: i32
@@ -8,18 +9,22 @@ pub struct Rect {
     pub height: i32
 }
 
+/// Creates a rectangle from its origin and size.
 pub fn Rect.new(x: i32, y: i32, width: i32, height: i32) -> Rect {
     Rect { x, y, width, height }
 }
 
+/// Returns the exclusive right-edge coordinate of the rectangle.
 pub fn Rect.right(r: Rect) -> i32 {
     r.x + r.width
 }
 
+/// Returns the exclusive bottom-edge coordinate of the rectangle.
 pub fn Rect.bottom(r: Rect) -> i32 {
     r.y + r.height
 }
 
+/// Returns true when the point lies inside a non-empty rectangle.
 pub fn Rect.contains(r: Rect, px: i32, py: i32) -> bool {
     r.width > 0i32
         && r.height > 0i32
@@ -29,6 +34,7 @@ pub fn Rect.contains(r: Rect, px: i32, py: i32) -> bool {
         && py < r.y + r.height
 }
 
+/// Returns true when two non-empty rectangles overlap.
 pub fn Rect.intersects(a: Rect, b: Rect) -> bool {
     a.width > 0i32
         && a.height > 0i32
@@ -40,6 +46,7 @@ pub fn Rect.intersects(a: Rect, b: Rect) -> bool {
         && a.y + a.height > b.y
 }
 
+/// Returns the overlapping rectangle of `a` and `b`, or None when they do not intersect.
 pub fn Rect.intersection(a: Rect, b: Rect) -> Option<Rect> {
     if !a.intersects(b) {
         return .None
@@ -51,6 +58,7 @@ pub fn Rect.intersection(a: Rect, b: Rect) -> Option<Rect> {
     .Some(Rect { x: ix, y: iy, width: rx - ix, height: by - iy })
 }
 
+/// One display mode advertised by a physical output.
 @derive(Copy, Eq, Show)
 pub struct Mode {
     pub width: i32
@@ -59,10 +67,12 @@ pub struct Mode {
     pub preferred: bool
 }
 
+/// Creates a display mode from pixel dimensions and refresh rate.
 pub fn Mode.new(width: i32, height: i32, refresh_mhz: i32, preferred: bool) -> Mode {
     Mode { width, height, refresh_mhz, preferred }
 }
 
+/// State, geometry, capabilities, and bound Wayland resources for one output.
 pub struct Output {
     pub id: u64
     pub name: str
@@ -92,6 +102,7 @@ pub struct Output {
     pub xdg_outputs: Vec<u64>
 }
 
+/// Creates an enabled output with one preferred mode and default HDR/SDR metadata.
 pub fn Output.new(
     id: u64,
     name: str,
@@ -136,20 +147,24 @@ pub fn Output.new(
     }
 }
 
+/// Appends a supported display mode.
 pub fn Output.add_mode(mut o: Output, mode: Mode) {
     o.modes.push(mode)
 }
 
+/// Enables or disables HDR and updates the luminance metadata.
 pub fn Output.set_hdr(mut o: Output, enabled: bool, max_lum_cdm2: u32, ref_white_cdm2: u32) {
     o.hdr_enabled = enabled
     o.max_luminance_cdm2 = max_lum_cdm2
     o.ref_white_cdm2 = ref_white_cdm2
 }
 
+/// Enables or disables variable refresh rate for the output.
 pub fn Output.set_vrr(mut o: Output, enabled: bool) {
     o.vrr_enabled = enabled
 }
 
+/// Returns the current mode, falling back to 1920x1080@60 when no mode is selected.
 pub fn Output.physical_mode(o: Output) -> Mode {
     if o.modes.get_view(o.current_mode) is .Some(m) {
         return m.to_owned()
@@ -157,6 +172,7 @@ pub fn Output.physical_mode(o: Output) -> Mode {
     Mode.new(1920i32, 1080i32, 60000i32, true)
 }
 
+// Returns true for 90/270-degree and flipped 90/270-degree transforms.
 priv fn transform_swaps_axes(transform: u32) -> bool {
     transform == vein.proto.ENUM_WL_OUTPUT_TRANSFORM_90
         || transform == vein.proto.ENUM_WL_OUTPUT_TRANSFORM_270
@@ -164,6 +180,7 @@ priv fn transform_swaps_axes(transform: u32) -> bool {
         || transform == vein.proto.ENUM_WL_OUTPUT_TRANSFORM_FLIPPED_270
 }
 
+/// Computes the logical output size after transform and integer scale.
 pub fn Output.logical_size(o: Output) -> (i32, i32) {
     let m = o.physical_mode()
     let sc = if o.scale > 0i32 { o.scale } else { 1i32 }
@@ -174,16 +191,19 @@ pub fn Output.logical_size(o: Output) -> (i32, i32) {
     (lw, lh)
 }
 
+/// Returns the output's logical rectangle in the global layout.
 pub fn Output.logical_rect(o: Output) -> Rect {
     let (w, h) = o.logical_size()
     Rect.new(o.x, o.y, w, h)
 }
 
+/// Moves the output's logical origin to `(x, y)`.
 pub fn Output.set_position(mut o: Output, x: i32, y: i32) {
     o.x = x
     o.y = y
 }
 
+/// Sets a positive integer output scale and updates fractional-scale metadata.
 pub fn Output.set_scale(mut o: Output, scale: i32) {
     if scale > 0i32 {
         o.scale = scale
@@ -191,6 +211,7 @@ pub fn Output.set_scale(mut o: Output, scale: i32) {
     }
 }
 
+// Appends a string argument into `payload` and returns its wire descriptor.
 priv fn push_str_arg(mut payload: Vec<u8>, s: str) -> vein.wl.RawArg {
     let off = payload.len().to_u32()
     payload.push_str(s)
@@ -201,6 +222,7 @@ priv fn push_str_arg(mut payload: Vec<u8>, s: str) -> vein.wl.RawArg {
     a
 }
 
+// Emits wl_output geometry, modes, scale, name, description, and done events.
 priv fn send_wl_output_state(o: Output, obj_id: u64) needs { vein.VeinSys } {
     let ver = vein.VeinSys.wl_obj_version(obj_id)
     let payload: Vec<u8> = []
@@ -266,6 +288,7 @@ priv fn send_wl_output_state(o: Output, obj_id: u64) needs { vein.VeinSys } {
     }
 }
 
+// Emits zxdg_output_v1 logical state, optional names, and done according to version.
 priv fn send_xdg_output_state(o: Output, obj_id: u64, send_names: bool) needs { vein.VeinSys } {
     let ver = vein.VeinSys.wl_obj_version(obj_id)
     let (lw, lh) = o.logical_size()
@@ -294,15 +317,18 @@ priv fn send_xdg_output_state(o: Output, obj_id: u64, send_names: bool) needs { 
     }
 }
 
+/// Tracks a newly bound wl_output resource and sends its current state.
 pub fn Output.bind_wl_output(mut o: Output, obj_id: u64) needs { vein.VeinSys } {
     o.wl_outputs.push(obj_id)
     send_wl_output_state(o, obj_id)
 }
 
+/// Stops tracking a destroyed wl_output resource.
 pub fn Output.unbind_wl_output(mut o: Output, obj_id: u64) {
     o.wl_outputs.retain { x => x != obj_id }
 }
 
+/// Tracks a newly bound zxdg_output_v1 resource and sends its current state.
 pub fn Output.bind_xdg_output(mut o: Output, obj_id: u64) needs { vein.VeinSys } {
     o.xdg_outputs.push(obj_id)
     send_xdg_output_state(o, obj_id, true)
@@ -317,10 +343,12 @@ pub fn Output.bind_xdg_output(mut o: Output, obj_id: u64) needs { vein.VeinSys }
     }
 }
 
+/// Stops tracking a destroyed zxdg_output_v1 resource.
 pub fn Output.unbind_xdg_output(mut o: Output, obj_id: u64) {
     o.xdg_outputs.retain { x => x != obj_id }
 }
 
+/// Re-sends current state to all bound wl_output and zxdg_output resources.
 pub fn Output.emit_changes(o: Output) needs { vein.VeinSys } {
     for xdg_oid in o.xdg_outputs {
         send_xdg_output_state(o, xdg_oid, false)
