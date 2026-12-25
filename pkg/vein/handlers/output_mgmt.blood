@@ -6,26 +6,119 @@ namespace vein.handlers
 // zwlr_gamma_control_manager_v1 / zwlr_gamma_control_v1
 // wp_drm_lease_device_v1 / connector / request / lease
 
+pub struct OutputHeadRecord {
+    pub obj_id: u64
+    pub output_id: u64
+    pub manager_id: u64
+    pub client_id: u64
+}
+
+pub struct OutputModeRecord {
+    pub obj_id: u64
+    pub head_id: u64
+    pub output_id: u64
+    pub mode_index: u64
+    pub client_id: u64
+}
+
 pub struct OutputConfigRecord {
     pub obj_id: u64
     pub serial: u32
     pub used: bool
+    pub manager_id: u64
+    pub client_id: u64
+    pub configured_heads: Vec<u64>
+    pub disabled_heads: Vec<u64>
+}
+
+pub struct OutputConfigHeadRecord {
+    pub obj_id: u64
+    pub config_id: u64
+    pub head_id: u64
+    pub output_id: u64
+    pub client_id: u64
+    pub has_mode: bool
+    pub mode_index: u64
+    pub has_custom_mode: bool
+    pub custom_width: i32
+    pub custom_height: i32
+    pub custom_refresh: i32
+    pub has_position: bool
+    pub x: i32
+    pub y: i32
+    pub has_transform: bool
+    pub transform: u32
+    pub has_scale: bool
+    pub scale_raw: i32
+    pub has_adaptive_sync: bool
+    pub adaptive_sync: u32
+}
+
+pub fn OutputConfigHeadRecord.new(
+    obj_id: u64,
+    config_id: u64,
+    head_id: u64,
+    output_id: u64,
+    client_id: u64,
+) -> OutputConfigHeadRecord {
+    OutputConfigHeadRecord {
+        obj_id,
+        config_id,
+        head_id,
+        output_id,
+        client_id,
+        has_mode: false,
+        mode_index: 0u64,
+        has_custom_mode: false,
+        custom_width: 0i32,
+        custom_height: 0i32,
+        custom_refresh: 0i32,
+        has_position: false,
+        x: 0i32,
+        y: 0i32,
+        has_transform: false,
+        transform: vein.proto.ENUM_WL_OUTPUT_TRANSFORM_NORMAL,
+        has_scale: false,
+        scale_raw: 256i32,
+        has_adaptive_sync: false,
+        adaptive_sync: vein.proto.ENUM_ZWLR_OUTPUT_HEAD_V1_ADAPTIVE_SYNC_STATE_DISABLED,
+    }
 }
 
 pub struct OutputPowerRecord {
     pub obj_id: u64
     pub output_id: u64
     pub mode: u32
+    pub client_id: u64
+}
+
+pub struct FailedPowerRecord {
+    pub obj_id: u64
+    pub client_id: u64
 }
 
 pub struct GammaControlRecord {
     pub obj_id: u64
     pub output_id: u64
     pub gamma_size: u32
+    pub client_id: u64
+}
+
+pub struct DrmLeaseDeviceRecord {
+    pub obj_id: u64
+    pub client_id: u64
+}
+
+pub struct DrmLeaseConnectorRecord {
+    pub obj_id: u64
+    pub device_id: u64
+    pub client_id: u64
 }
 
 pub struct DrmLeaseRequestRecord {
     pub obj_id: u64
+    pub device_id: u64
+    pub client_id: u64
     pub connectors: Vec<u64>
 }
 
@@ -34,9 +127,16 @@ pub struct OutputMgmtState {
     pub headless: bool
     pub gamma_size: u32
     pub managers: Vec<u64>
+    pub manager_clients: Map<u64, u64>
+    pub heads: Vec<OutputHeadRecord>
+    pub modes: Vec<OutputModeRecord>
     pub configs: Vec<OutputConfigRecord>
+    pub config_heads: Vec<OutputConfigHeadRecord>
     pub powers: Vec<OutputPowerRecord>
+    pub failed_powers: Vec<FailedPowerRecord>
     pub gammas: Vec<GammaControlRecord>
+    pub lease_devices: Vec<DrmLeaseDeviceRecord>
+    pub lease_connectors: Vec<DrmLeaseConnectorRecord>
     pub lease_requests: Vec<DrmLeaseRequestRecord>
 }
 
@@ -46,9 +146,16 @@ pub fn OutputMgmtState.new(headless: bool) -> OutputMgmtState {
         headless,
         gamma_size: 256u32,
         managers: [],
+        manager_clients: Map.new(),
+        heads: [],
+        modes: [],
         configs: [],
+        config_heads: [],
         powers: [],
+        failed_powers: [],
         gammas: [],
+        lease_devices: [],
+        lease_connectors: [],
         lease_requests: [],
     }
 }
@@ -63,8 +170,85 @@ priv fn om_push_str(mut payload: Vec<u8>, s: str) -> vein.wl.RawArg {
     a
 }
 
+/// Total byte length of a wlr-gamma-control table: red, green and blue ramps
+/// of `gamma_size` 16-bit entries each.
+pub fn gamma_table_size_bytes(gamma_size: u32) -> u64 {
+    gamma_size.to_u64() * 6u64
+}
+
+/// A gamma control ramp must be non-empty and small enough to represent three
+/// de-interleaved 16-bit ramps per channel.
+pub fn gamma_table_size_valid(gamma_size: u32) -> bool {
+    gamma_size > 0u32 && gamma_size <= 65536u32
+}
+
+/// Validate a received gamma table file descriptor against the advertised
+/// ramp size. The descriptor is not consumed here; callers close it with
+/// `VeinSys.wl_close_fd` on both success and failure paths.
+pub fn gamma_table_fd_valid(fd: i32, gamma_size: u32) -> bool needs { std.os.Libc } {
+    if fd < 0i32 || !gamma_table_size_valid(gamma_size) {
+        return false
+    }
+    let st = std.sys.zero_stat()
+    let rc = try { std.os.Libc.fstat(fd, mut st)? } catch { _ => return false }
+    if rc != 0i32 {
+        return false
+    }
+    let sz = std.sys.stat_size(st)
+    sz >= 0i64 && sz.to_u64() == gamma_table_size_bytes(gamma_size)
+}
+
+pub fn wlr_output_transform_valid(v: i32) -> bool {
+    v >= 0i32 && v <= 7i32
+}
+
+pub fn wlr_output_scale_valid(raw: i32) -> bool {
+    raw > 0i32
+}
+
+pub fn wlr_output_custom_mode_valid(width: i32, height: i32, refresh: i32) -> bool {
+    width > 0i32 && height > 0i32 && refresh >= 0i32
+}
+
+pub fn wlr_output_adaptive_sync_valid(state: u32) -> bool {
+    state == vein.proto.ENUM_ZWLR_OUTPUT_HEAD_V1_ADAPTIVE_SYNC_STATE_DISABLED
+        || state == vein.proto.ENUM_ZWLR_OUTPUT_HEAD_V1_ADAPTIVE_SYNC_STATE_ENABLED
+}
+
+pub fn output_power_mode_valid(mode: u32) -> bool {
+    mode == vein.proto.ENUM_ZWLR_OUTPUT_POWER_V1_MODE_OFF
+        || mode == vein.proto.ENUM_ZWLR_OUTPUT_POWER_V1_MODE_ON
+}
+
+priv fn om_head_output_id(s: OutputMgmtState, head_obj: u64) -> u64 {
+    for h in s.heads {
+        if h.obj_id == head_obj {
+            return h.output_id
+        }
+    }
+    0u64
+}
+
+priv fn om_mode_belongs_to_head(s: OutputMgmtState, head_obj: u64, mode_obj: u64) -> bool {
+    for m in s.modes {
+        if m.obj_id == mode_obj && m.head_id == head_obj {
+            return true
+        }
+    }
+    false
+}
+
+priv fn om_mode_index_for(s: OutputMgmtState, head_obj: u64, mode_obj: u64) -> Option<u64> {
+    for m in s.modes {
+        if m.obj_id == mode_obj && m.head_id == head_obj {
+            return .Some(m.mode_index)
+        }
+    }
+    .None
+}
+
 pub fn OutputMgmtState.advertise_heads(
-    s: OutputMgmtState,
+    mut s: OutputMgmtState,
     mgr_obj: u64,
     client_id: u64,
     space: vein.desktop.Space,
@@ -72,6 +256,7 @@ pub fn OutputMgmtState.advertise_heads(
     for o in space.outputs {
         let head = vein.wl.create_server_resource(client_id, vein.proto.IFACE_ZWLR_OUTPUT_HEAD_V1, 4u32)
         if head == 0u64 { continue }
+        s.heads.push(OutputHeadRecord { obj_id: head, output_id: o.id, manager_id: mgr_obj, client_id })
         vein.wl.post_event(mgr_obj, vein.proto.EV_ZWLR_OUTPUT_MANAGER_V1_HEAD, [vein.wl.RawArg.obj(head)], [])
 
         let pn: Vec<u8> = []
@@ -116,6 +301,13 @@ pub fn OutputMgmtState.advertise_heads(
             let m = o.modes[i]
             let mo = vein.wl.create_server_resource(client_id, vein.proto.IFACE_ZWLR_OUTPUT_MODE_V1, 4u32)
             if mo == 0u64 { continue }
+            s.modes.push(OutputModeRecord {
+                obj_id: mo,
+                head_id: head,
+                output_id: o.id,
+                mode_index: i,
+                client_id,
+            })
             vein.wl.post_event(head, vein.proto.EV_ZWLR_OUTPUT_HEAD_V1_MODE, [vein.wl.RawArg.obj(mo)], [])
             vein.wl.post_event(
                 mo,
@@ -135,6 +327,137 @@ pub fn OutputMgmtState.advertise_heads(
     vein.wl.post_event(mgr_obj, vein.proto.EV_ZWLR_OUTPUT_MANAGER_V1_DONE, [vein.wl.RawArg.uint(s.config_serial)], [])
 }
 
+priv fn OutputMgmtState.apply_config_to_space(
+    s: OutputMgmtState,
+    config_obj: u64,
+    mut space: vein.desktop.Space,
+) needs { vein.VeinSys } {
+    // Disabled heads first.
+    for cfg in s.configs {
+        if cfg.obj_id == config_obj {
+            for head_obj in cfg.disabled_heads {
+                let oid = om_head_output_id(s, head_obj)
+                if oid == 0u64 { continue }
+                for j in 0..space.outputs.len() {
+                    if space.outputs[j].id == oid {
+                        space.outputs[j].enabled = false
+                        space.outputs[j].emit_changes()
+                    }
+                }
+            }
+        }
+    }
+
+    // Enabled/configured heads.
+    for ch in s.config_heads {
+        if ch.config_id != config_obj { continue }
+        for j in 0..space.outputs.len() {
+            if space.outputs[j].id != ch.output_id { continue }
+            space.outputs[j].enabled = true
+            if ch.has_mode {
+                space.outputs[j].current_mode = ch.mode_index
+            }
+            if ch.has_custom_mode {
+                let new_idx = space.outputs[j].modes.len()
+                space.outputs[j].modes.push(vein.desktop.Mode.new(
+                    ch.custom_width,
+                    ch.custom_height,
+                    ch.custom_refresh,
+                    false,
+                ))
+                space.outputs[j].current_mode = new_idx
+            }
+            if ch.has_position {
+                space.outputs[j].set_position(ch.x, ch.y)
+            }
+            if ch.has_transform {
+                space.outputs[j].transform = ch.transform
+            }
+            if ch.has_scale {
+                let whole = ch.scale_raw / 256i32
+                let sc = if whole < 1i32 { 1i32 } else { whole }
+                space.outputs[j].set_scale(sc)
+                if ch.scale_raw != sc * 256i32 {
+                    let f120 = (ch.scale_raw.to_u64() * 120u64) / 256u64
+                    space.outputs[j].fractional_scale_120 = f120.to_u32()
+                }
+            }
+            if ch.has_adaptive_sync {
+                space.outputs[j].vrr_enabled = ch.adaptive_sync
+                    == vein.proto.ENUM_ZWLR_OUTPUT_HEAD_V1_ADAPTIVE_SYNC_STATE_ENABLED
+            }
+            space.outputs[j].emit_changes()
+        }
+    }
+}
+
+pub fn OutputMgmtState.lease_connector_error(
+    s: OutputMgmtState,
+    request_obj: u64,
+    connector_obj: u64,
+) -> Option<u32> {
+    for lr in s.lease_requests {
+        if lr.obj_id == request_obj {
+            let known_device = 0u64
+            let known = false
+            for c in s.lease_connectors {
+                if c.obj_id == connector_obj {
+                    known_device = c.device_id
+                    known = true
+                }
+            }
+            if known && known_device != lr.device_id {
+                return .Some(vein.proto.ENUM_WP_DRM_LEASE_REQUEST_V1_ERROR_WRONG_DEVICE)
+            }
+            for existing in lr.connectors {
+                if existing == connector_obj {
+                    return .Some(vein.proto.ENUM_WP_DRM_LEASE_REQUEST_V1_ERROR_DUPLICATE_CONNECTOR)
+                }
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+pub fn OutputMgmtState.lease_submit_error(
+    s: OutputMgmtState,
+    request_obj: u64,
+) -> Option<u32> {
+    for lr in s.lease_requests {
+        if lr.obj_id == request_obj {
+            if lr.connectors.len() == 0u64 {
+                return .Some(vein.proto.ENUM_WP_DRM_LEASE_REQUEST_V1_ERROR_EMPTY_LEASE)
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+pub fn OutputMgmtState.on_client_disconnect(mut s: OutputMgmtState, client_id: u64) {
+    let keep_mgr: Vec<u64> = []
+    for id in s.managers {
+        let owner = s.manager_clients.get_cloned(id) ?? 0u64
+        if owner == client_id {
+            let _ = s.manager_clients.remove(id)
+        } else {
+            keep_mgr.push(id)
+        }
+    }
+    s.managers = keep_mgr
+    s.configs.retain { c => c.client_id != client_id }
+    s.config_heads.retain { h => h.client_id != client_id }
+    s.powers.retain { p => p.client_id != client_id }
+    s.failed_powers.retain { p => p.client_id != client_id }
+    s.gammas.retain { g => g.client_id != client_id }
+    s.lease_requests.retain { lr => lr.client_id != client_id }
+    s.lease_connectors.retain { c => c.client_id != client_id }
+    s.lease_devices.retain { d => d.client_id != client_id }
+    s.heads.retain { h => h.client_id != client_id }
+    s.modes.retain { m => m.client_id != client_id }
+}
+
 pub fn OutputMgmtState.handle_event(
     mut s: OutputMgmtState,
     ev: vein.wl.WlEvent,
@@ -142,12 +465,25 @@ pub fn OutputMgmtState.handle_event(
 ) -> bool needs { vein.VeinSys } {
     let r = ev.raw
 
+    if r.kind == vein.wl.EV_CLIENT_DISCONNECT {
+        s.on_client_disconnect(r.client_id)
+        return false
+    }
+
     if r.kind == vein.wl.EV_GLOBAL_BIND {
         if r.iface_idx == vein.proto.IFACE_ZWLR_OUTPUT_MANAGER_V1 {
             s.managers.push(r.obj_id)
+            s.manager_clients.insert(r.obj_id, r.client_id)
             s.advertise_heads(r.obj_id, r.client_id, space)
             return true
         } else if r.iface_idx == vein.proto.IFACE_WP_DRM_LEASE_DEVICE_V1 {
+            let known = false
+            for d in s.lease_devices {
+                if d.obj_id == r.obj_id { known = true }
+            }
+            if !known {
+                s.lease_devices.push(DrmLeaseDeviceRecord { obj_id: r.obj_id, client_id: r.client_id })
+            }
             vein.wl.post_event(r.obj_id, vein.proto.EV_WP_DRM_LEASE_DEVICE_V1_DONE, [], [])
             return true
         }
@@ -184,7 +520,15 @@ pub fn OutputMgmtState.handle_event(
 
     if r.iface_idx == vein.proto.IFACE_ZWLR_OUTPUT_MANAGER_V1 {
         if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_MANAGER_V1_CREATE_CONFIGURATION {
-            s.configs.push(OutputConfigRecord { obj_id: r.new_obj_id, serial: r.args[1].u, used: false })
+            s.configs.push(OutputConfigRecord {
+                obj_id: r.new_obj_id,
+                serial: r.args[1].u,
+                used: false,
+                manager_id: r.obj_id,
+                client_id: r.client_id,
+                configured_heads: [],
+                disabled_heads: [],
+            })
         } else if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_MANAGER_V1_STOP {
             vein.wl.post_event(r.obj_id, vein.proto.EV_ZWLR_OUTPUT_MANAGER_V1_FINISHED, [], [])
         }
@@ -193,36 +537,246 @@ pub fn OutputMgmtState.handle_event(
 
     if r.iface_idx == vein.proto.IFACE_ZWLR_OUTPUT_CONFIGURATION_V1 {
         for i in 0..s.configs.len() {
-            if s.configs[i].obj_id == r.obj_id {
-                if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_APPLY || r.opcode == vein.proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_TEST {
-                    if s.configs[i].used {
-                        vein.wl.post_error(
-                            r.obj_id,
-                            vein.proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_V1_ERROR_ALREADY_USED,
-                            "output configuration already used",
-                        )
-                        return true
-                    }
-                    s.configs[i].used = true
-                    if s.configs[i].serial != s.config_serial {
-                        vein.wl.post_event(r.obj_id, vein.proto.EV_ZWLR_OUTPUT_CONFIGURATION_V1_CANCELLED, [], [])
+            if s.configs[i].obj_id != r.obj_id { continue }
+
+            if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_DESTROY {
+                let cfg_id = s.configs[i].obj_id
+                let keep_heads: Vec<OutputConfigHeadRecord> = []
+                for ch in s.config_heads {
+                    if ch.config_id == cfg_id {
+                        vein.wl.destroy_resource(ch.obj_id)
                     } else {
-                        if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_APPLY {
-                            s.config_serial += 1u32
-                            vein.wl.post_event(r.obj_id, vein.proto.EV_ZWLR_OUTPUT_CONFIGURATION_V1_SUCCEEDED, [], [])
-                            for m in s.managers {
-                                vein.wl.post_event(m, vein.proto.EV_ZWLR_OUTPUT_MANAGER_V1_DONE, [vein.wl.RawArg.uint(s.config_serial)], [])
-                            }
-                        } else {
-                            vein.wl.post_event(r.obj_id, vein.proto.EV_ZWLR_OUTPUT_CONFIGURATION_V1_SUCCEEDED, [], [])
-                        }
+                        keep_heads.push(move ch)
                     }
-                } else if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_DESTROY {
-                    s.configs.retain { c => c.obj_id != r.obj_id }
-                    vein.wl.destroy_resource(r.obj_id)
+                }
+                s.config_heads = keep_heads
+                s.configs.retain { c => c.obj_id != cfg_id }
+                vein.wl.destroy_resource(r.obj_id)
+                return true
+            }
+
+            if s.configs[i].used {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_V1_ERROR_ALREADY_USED,
+                    "output configuration already used",
+                )
+                return true
+            }
+
+            if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_ENABLE_HEAD {
+                let head_obj = r.args[1].obj_id
+                let duplicate = false
+                for h in s.configs[i].configured_heads {
+                    if h == head_obj { duplicate = true }
+                }
+                if duplicate {
+                    vein.wl.post_error(
+                        r.obj_id,
+                        vein.proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_V1_ERROR_ALREADY_CONFIGURED_HEAD,
+                        "head has been configured twice",
+                    )
+                    return true
+                }
+                let oid = om_head_output_id(s, head_obj)
+                s.configs[i].configured_heads.push(head_obj)
+                s.config_heads.push(OutputConfigHeadRecord.new(
+                    r.new_obj_id,
+                    r.obj_id,
+                    head_obj,
+                    oid,
+                    r.client_id,
+                ))
+                return true
+            }
+
+            if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_DISABLE_HEAD {
+                let head_obj = r.args[0].obj_id
+                let duplicate = false
+                for h in s.configs[i].configured_heads {
+                    if h == head_obj { duplicate = true }
+                }
+                if duplicate {
+                    vein.wl.post_error(
+                        r.obj_id,
+                        vein.proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_V1_ERROR_ALREADY_CONFIGURED_HEAD,
+                        "head has been configured twice",
+                    )
+                    return true
+                }
+                s.configs[i].configured_heads.push(head_obj)
+                s.configs[i].disabled_heads.push(head_obj)
+                return true
+            }
+
+            if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_APPLY
+                || r.opcode == vein.proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_TEST
+            {
+                if s.configs[i].serial != s.config_serial {
+                    s.configs[i].used = true
+                    vein.wl.post_event(r.obj_id, vein.proto.EV_ZWLR_OUTPUT_CONFIGURATION_V1_CANCELLED, [], [])
+                    return true
+                }
+                s.configs[i].used = true
+                if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_APPLY {
+                    let cfg_obj = s.configs[i].obj_id
+                    s.apply_config_to_space(cfg_obj, mut space)
+                    s.config_serial += 1u32
+                    vein.wl.post_event(r.obj_id, vein.proto.EV_ZWLR_OUTPUT_CONFIGURATION_V1_SUCCEEDED, [], [])
+                    for m in s.managers {
+                        vein.wl.post_event(m, vein.proto.EV_ZWLR_OUTPUT_MANAGER_V1_DONE, [vein.wl.RawArg.uint(s.config_serial)], [])
+                    }
+                } else {
+                    vein.wl.post_event(r.obj_id, vein.proto.EV_ZWLR_OUTPUT_CONFIGURATION_V1_SUCCEEDED, [], [])
                 }
                 return true
             }
+            return true
+        }
+        return true
+    }
+
+    if r.iface_idx == vein.proto.IFACE_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1 {
+        for i in 0..s.config_heads.len() {
+            if s.config_heads[i].obj_id != r.obj_id { continue }
+            let head_obj = s.config_heads[i].head_id
+
+            if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_MODE {
+                if s.config_heads[i].has_mode || s.config_heads[i].has_custom_mode {
+                    vein.wl.post_error(
+                        r.obj_id,
+                        vein.proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_ALREADY_SET,
+                        "mode has already been set",
+                    )
+                    return true
+                }
+                let mode_obj = r.args[0].obj_id
+                if !om_mode_belongs_to_head(s, head_obj, mode_obj) {
+                    vein.wl.post_error(
+                        r.obj_id,
+                        vein.proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_INVALID_MODE,
+                        "mode doesn't belong to head",
+                    )
+                    return true
+                }
+                if om_mode_index_for(s, head_obj, mode_obj) is .Some(idx) {
+                    s.config_heads[i].has_mode = true
+                    s.config_heads[i].mode_index = idx
+                }
+                return true
+            }
+
+            if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_CUSTOM_MODE {
+                if s.config_heads[i].has_mode || s.config_heads[i].has_custom_mode {
+                    vein.wl.post_error(
+                        r.obj_id,
+                        vein.proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_ALREADY_SET,
+                        "mode has already been set",
+                    )
+                    return true
+                }
+                let w = r.args[0].i
+                let h = r.args[1].i
+                let refresh = r.args[2].i
+                if !wlr_output_custom_mode_valid(w, h, refresh) {
+                    vein.wl.post_error(
+                        r.obj_id,
+                        vein.proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_INVALID_CUSTOM_MODE,
+                        "invalid custom mode",
+                    )
+                    return true
+                }
+                s.config_heads[i].has_custom_mode = true
+                s.config_heads[i].custom_width = w
+                s.config_heads[i].custom_height = h
+                s.config_heads[i].custom_refresh = refresh
+                return true
+            }
+
+            if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_POSITION {
+                if s.config_heads[i].has_position {
+                    vein.wl.post_error(
+                        r.obj_id,
+                        vein.proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_ALREADY_SET,
+                        "position has already been set",
+                    )
+                    return true
+                }
+                s.config_heads[i].has_position = true
+                s.config_heads[i].x = r.args[0].i
+                s.config_heads[i].y = r.args[1].i
+                return true
+            }
+
+            if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_TRANSFORM {
+                if s.config_heads[i].has_transform {
+                    vein.wl.post_error(
+                        r.obj_id,
+                        vein.proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_ALREADY_SET,
+                        "transform has already been set",
+                    )
+                    return true
+                }
+                let tv = r.args[0].i
+                if !wlr_output_transform_valid(tv) {
+                    vein.wl.post_error(
+                        r.obj_id,
+                        vein.proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_INVALID_TRANSFORM,
+                        "transform value outside enum",
+                    )
+                    return true
+                }
+                s.config_heads[i].has_transform = true
+                s.config_heads[i].transform = tv.to_u32()
+                return true
+            }
+
+            if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_SCALE {
+                if s.config_heads[i].has_scale {
+                    vein.wl.post_error(
+                        r.obj_id,
+                        vein.proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_ALREADY_SET,
+                        "scale has already been set",
+                    )
+                    return true
+                }
+                let raw = r.args[0].fixed_raw
+                if !wlr_output_scale_valid(raw) {
+                    vein.wl.post_error(
+                        r.obj_id,
+                        vein.proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_INVALID_SCALE,
+                        "scale negative or zero",
+                    )
+                    return true
+                }
+                s.config_heads[i].has_scale = true
+                s.config_heads[i].scale_raw = raw
+                return true
+            }
+
+            if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_ADAPTIVE_SYNC {
+                if s.config_heads[i].has_adaptive_sync {
+                    vein.wl.post_error(
+                        r.obj_id,
+                        vein.proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_ALREADY_SET,
+                        "adaptive sync has already been set",
+                    )
+                    return true
+                }
+                let state = r.args[0].u
+                if !wlr_output_adaptive_sync_valid(state) {
+                    vein.wl.post_error(
+                        r.obj_id,
+                        vein.proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_INVALID_ADAPTIVE_SYNC_STATE,
+                        "invalid adaptive sync state",
+                    )
+                    return true
+                }
+                s.config_heads[i].has_adaptive_sync = true
+                s.config_heads[i].adaptive_sync = state
+                return true
+            }
+            return true
         }
         return true
     }
@@ -231,6 +785,7 @@ pub fn OutputMgmtState.handle_event(
         if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_POWER_MANAGER_V1_GET_OUTPUT_POWER {
             let out_id = r.args[1].obj_id
             if s.headless {
+                s.failed_powers.push(FailedPowerRecord { obj_id: r.new_obj_id, client_id: r.client_id })
                 vein.wl.post_event(r.new_obj_id, vein.proto.EV_ZWLR_OUTPUT_POWER_V1_FAILED, [], [])
                 return true
             }
@@ -238,6 +793,7 @@ pub fn OutputMgmtState.handle_event(
                 obj_id: r.new_obj_id,
                 output_id: out_id,
                 mode: vein.proto.ENUM_ZWLR_OUTPUT_POWER_V1_MODE_ON,
+                client_id: r.client_id,
             })
             vein.wl.post_event(
                 r.new_obj_id,
@@ -253,8 +809,16 @@ pub fn OutputMgmtState.handle_event(
 
     if r.iface_idx == vein.proto.IFACE_ZWLR_OUTPUT_POWER_V1 {
         if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_POWER_V1_SET_MODE {
+            // Failed headless power objects are inert: ignore SET_MODE.
+            let failed = false
+            for fp in s.failed_powers {
+                if fp.obj_id == r.obj_id { failed = true }
+            }
+            if failed {
+                return true
+            }
             let mode = r.args[0].u
-            if mode != vein.proto.ENUM_ZWLR_OUTPUT_POWER_V1_MODE_OFF && mode != vein.proto.ENUM_ZWLR_OUTPUT_POWER_V1_MODE_ON {
+            if !output_power_mode_valid(mode) {
                 vein.wl.post_error(r.obj_id, vein.proto.ENUM_ZWLR_OUTPUT_POWER_V1_ERROR_INVALID_MODE, "invalid power mode")
                 return true
             }
@@ -272,6 +836,7 @@ pub fn OutputMgmtState.handle_event(
             }
         } else if r.opcode == vein.proto.REQ_ZWLR_OUTPUT_POWER_V1_DESTROY {
             s.powers.retain { p => p.obj_id != r.obj_id }
+            s.failed_powers.retain { p => p.obj_id != r.obj_id }
             vein.wl.destroy_resource(r.obj_id)
         }
         return true
@@ -291,7 +856,12 @@ pub fn OutputMgmtState.handle_event(
                     return true
                 }
             }
-            s.gammas.push(GammaControlRecord { obj_id: r.new_obj_id, output_id: out_id, gamma_size: s.gamma_size })
+            s.gammas.push(GammaControlRecord {
+                obj_id: r.new_obj_id,
+                output_id: out_id,
+                gamma_size: s.gamma_size,
+                client_id: r.client_id,
+            })
             vein.wl.post_event(
                 r.new_obj_id,
                 vein.proto.EV_ZWLR_GAMMA_CONTROL_V1_GAMMA_SIZE,
@@ -305,7 +875,29 @@ pub fn OutputMgmtState.handle_event(
     }
 
     if r.iface_idx == vein.proto.IFACE_ZWLR_GAMMA_CONTROL_V1 {
-        if r.opcode == vein.proto.REQ_ZWLR_GAMMA_CONTROL_V1_DESTROY {
+        if r.opcode == vein.proto.REQ_ZWLR_GAMMA_CONTROL_V1_SET_GAMMA {
+            let fd = r.args[0].fd
+            let found = false
+            let gsz = 0u32
+            for g in s.gammas {
+                if g.obj_id == r.obj_id {
+                    found = true
+                    gsz = g.gamma_size
+                }
+            }
+            let valid = found && fd >= 0i32 && gamma_table_size_valid(gsz)
+            if fd >= 0i32 {
+                vein.VeinSys.wl_close_fd(fd)
+            }
+            if !valid {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_ZWLR_GAMMA_CONTROL_V1_ERROR_INVALID_GAMMA,
+                    "invalid gamma table",
+                )
+            }
+            return true
+        } else if r.opcode == vein.proto.REQ_ZWLR_GAMMA_CONTROL_V1_DESTROY {
             s.gammas.retain { g => g.obj_id != r.obj_id }
             vein.wl.destroy_resource(r.obj_id)
         }
@@ -314,44 +906,54 @@ pub fn OutputMgmtState.handle_event(
 
     if r.iface_idx == vein.proto.IFACE_WP_DRM_LEASE_DEVICE_V1 {
         if r.opcode == vein.proto.REQ_WP_DRM_LEASE_DEVICE_V1_CREATE_LEASE_REQUEST {
-            s.lease_requests.push(DrmLeaseRequestRecord { obj_id: r.new_obj_id, connectors: [] })
+            s.lease_requests.push(DrmLeaseRequestRecord {
+                obj_id: r.new_obj_id,
+                device_id: r.obj_id,
+                client_id: r.client_id,
+                connectors: [],
+            })
         } else if r.opcode == vein.proto.REQ_WP_DRM_LEASE_DEVICE_V1_RELEASE {
             vein.wl.post_event(r.obj_id, vein.proto.EV_WP_DRM_LEASE_DEVICE_V1_RELEASED, [], [])
         }
         return true
     }
 
+    if r.iface_idx == vein.proto.IFACE_WP_DRM_LEASE_CONNECTOR_V1 {
+        if r.opcode == vein.proto.REQ_WP_DRM_LEASE_CONNECTOR_V1_DESTROY {
+            s.lease_connectors.retain { c => c.obj_id != r.obj_id }
+            vein.wl.destroy_resource(r.obj_id)
+        }
+        return true
+    }
+
     if r.iface_idx == vein.proto.IFACE_WP_DRM_LEASE_REQUEST_V1 {
         for i in 0..s.lease_requests.len() {
-            if s.lease_requests[i].obj_id == r.obj_id {
-                if r.opcode == vein.proto.REQ_WP_DRM_LEASE_REQUEST_V1_REQUEST_CONNECTOR {
-                    let conn = r.args[0].obj_id
-                    for c in s.lease_requests[i].connectors {
-                        if c == conn {
-                            vein.wl.post_error(
-                                r.obj_id,
-                                vein.proto.ENUM_WP_DRM_LEASE_REQUEST_V1_ERROR_DUPLICATE_CONNECTOR,
-                                "duplicate connector in lease request",
-                            )
-                            return true
-                        }
+            if s.lease_requests[i].obj_id != r.obj_id { continue }
+            if r.opcode == vein.proto.REQ_WP_DRM_LEASE_REQUEST_V1_REQUEST_CONNECTOR {
+                let conn = r.args[0].obj_id
+                if s.lease_connector_error(r.obj_id, conn) is .Some(code) {
+                    if code == vein.proto.ENUM_WP_DRM_LEASE_REQUEST_V1_ERROR_WRONG_DEVICE {
+                        vein.wl.post_error(r.obj_id, code, "connector is not from the lease device")
+                    } else {
+                        vein.wl.post_error(r.obj_id, code, "duplicate connector in lease request")
                     }
-                    s.lease_requests[i].connectors.push(conn)
-                } else if r.opcode == vein.proto.REQ_WP_DRM_LEASE_REQUEST_V1_SUBMIT {
-                    if s.lease_requests[i].connectors.len() == 0u64 {
-                        vein.wl.post_error(
-                            r.obj_id,
-                            vein.proto.ENUM_WP_DRM_LEASE_REQUEST_V1_ERROR_EMPTY_LEASE,
-                            "empty lease request",
-                        )
-                        return true
-                    }
-                    vein.wl.post_event(r.new_obj_id, vein.proto.EV_WP_DRM_LEASE_V1_FINISHED, [], [])
-                    s.lease_requests.retain { lr => lr.obj_id != r.obj_id }
-                    vein.wl.destroy_resource(r.obj_id)
+                    return true
                 }
-                return true
+                s.lease_requests[i].connectors.push(conn)
+            } else if r.opcode == vein.proto.REQ_WP_DRM_LEASE_REQUEST_V1_SUBMIT {
+                if s.lease_submit_error(r.obj_id) is .Some(code) {
+                    vein.wl.post_error(
+                        r.obj_id,
+                        code,
+                        "empty lease request",
+                    )
+                    return true
+                }
+                vein.wl.post_event(r.new_obj_id, vein.proto.EV_WP_DRM_LEASE_V1_FINISHED, [], [])
+                s.lease_requests.retain { lr => lr.obj_id != r.obj_id }
+                vein.wl.destroy_resource(r.obj_id)
             }
+            return true
         }
         return true
     }
