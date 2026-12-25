@@ -1,5 +1,42 @@
 namespace vein.scanner
 
+priv fn push_hex_nibble(mut out: str, n: u8) {
+    if n < 10u8 {
+        out.push_byte(48u8 + n)
+    } else {
+        out.push_byte(97u8 + (n - 10u8))
+    }
+}
+
+// Escape a string for embedding inside a Blood double-quoted literal.
+priv fn escape_blood_string(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34u8 {
+            out.push("\\\"")
+        } else if b == 92u8 {
+            out.push("\\\\")
+        } else if b == 10u8 {
+            out.push("\\n")
+        } else if b == 13u8 {
+            out.push("\\r")
+        } else if b == 9u8 {
+            out.push("\\t")
+        } else if b == 36u8 {
+            // Blood string interpolation marker.
+            out.push("$$")
+        } else if b < 32u8 || b == 127u8 {
+            out.push("\\x")
+            push_hex_nibble(mut out, b / 16u8)
+            push_hex_nibble(mut out, b % 16u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out
+}
+
 priv fn ascii_upper(s: str) -> str {
     let out: str = ""
     for i in 0..s.len() {
@@ -99,7 +136,7 @@ pub fn emit_blood_protocols(ifaces: [Interface]) -> str {
     out.push("pub fn iface_name(idx: u32) -> str {\n")
     out.push("    match idx {\n")
     for i in 0..ifaces.len() {
-        out.push("        ${i}u32 => \"${ifaces[i].name}\",\n")
+        out.push("        ${i}u32 => \"${escape_blood_string(ifaces[i].name)}\",\n")
     }
     out.push("        _ => \"unknown\",\n")
     out.push("    }\n")
@@ -113,7 +150,7 @@ pub fn emit_blood_protocols(ifaces: [Interface]) -> str {
         if iface.requests.len() > 0u64 {
             out.push("        ${i}u32 => match opcode {\n")
             for r in iface.requests {
-                out.push("            ${r.opcode}u32 => \"${r.name}\",\n")
+                out.push("            ${r.opcode}u32 => \"${escape_blood_string(r.name)}\",\n")
             }
             out.push("            _ => \"unknown\",\n")
             out.push("        },\n")
