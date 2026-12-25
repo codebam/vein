@@ -1012,7 +1012,11 @@ int32_t vein_wl_shm_write_buffer(uint64_t buffer_obj_id, const uint8_t *src, siz
     int32_t w = wl_shm_buffer_get_width(shm);
     int32_t h = wl_shm_buffer_get_height(shm);
     int32_t stride = wl_shm_buffer_get_stride(shm);
+    uint32_t fmt = wl_shm_buffer_get_format(shm);
     if (w <= 0 || h <= 0 || stride <= 0) return -3;
+    // Only 32-bit ARGB8888/XRGB8888 destinations are supported by the 4 Bpp copy below.
+    if (fmt != 0u && fmt != 1u) return -3; // WL_SHM_FORMAT_ARGB8888 / WL_SHM_FORMAT_XRGB8888
+    if ((uint64_t)stride < (uint64_t)(uint32_t)w * 4u) return -3;
 
     wl_shm_buffer_begin_access(shm);
     uint8_t *data = (uint8_t *)wl_shm_buffer_get_data(shm);
@@ -1031,26 +1035,31 @@ int32_t vein_wl_shm_write_buffer(uint64_t buffer_obj_id, const uint8_t *src, siz
     if (sigsetjmp(g_shm_jmp, 1) == 0) {
         for (int32_t row = 0; row < h; row++) {
             uint8_t *dst_row = data + (size_t)row * (size_t)stride;
-            int32_t sy = reg_y + row;
-            if (sy < 0 || (uint32_t)sy >= src_h) {
+            int64_t sy = (int64_t)reg_y + (int64_t)row;
+            if (sy < 0 || sy >= (int64_t)src_h) {
                 memset(dst_row, 0, (size_t)w * 4u);
                 continue;
             }
+            uint64_t row_off = (uint64_t)sy * (uint64_t)src_stride;
             for (int32_t col = 0; col < w; col++) {
-                int32_t sx = reg_x + col;
+                int64_t sx = (int64_t)reg_x + (int64_t)col;
                 uint8_t *dp = dst_row + (size_t)col * 4u;
-                if (sx < 0 || (uint32_t)sx >= src_w) {
+                if (sx < 0 || sx >= (int64_t)src_w) {
                     dp[0] = 0; dp[1] = 0; dp[2] = 0; dp[3] = 0xffu;
                 } else {
-                    size_t soff = (size_t)sy * (size_t)src_stride + (size_t)sx * 4u;
-                    if (soff + 4u <= src_len) {
-                        dp[0] = src[soff + 0];
-                        dp[1] = src[soff + 1];
-                        dp[2] = src[soff + 2];
-                        dp[3] = src[soff + 3];
-                    } else {
-                        dp[0] = 0; dp[1] = 0; dp[2] = 0; dp[3] = 0xffu;
+                    uint64_t col_off = (uint64_t)sx * 4u;
+                    uint64_t src_limit = (uint64_t)src_len;
+                    if (row_off <= src_limit && col_off <= src_limit - row_off) {
+                        size_t soff = (size_t)(row_off + col_off);
+                        if (src_len - soff >= 4u) {
+                            dp[0] = src[soff + 0];
+                            dp[1] = src[soff + 1];
+                            dp[2] = src[soff + 2];
+                            dp[3] = src[soff + 3];
+                            continue;
+                        }
                     }
+                    dp[0] = 0; dp[1] = 0; dp[2] = 0; dp[3] = 0xffu;
                 }
             }
         }
