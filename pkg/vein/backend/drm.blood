@@ -11,6 +11,7 @@ pub enum GpuRecoveryState {
     FallbackRenderer
 }
 
+@derive(Copy)
 pub struct GpuRecoveryLadder {
     pub state: GpuRecoveryState
     pub consecutive_failures: u32
@@ -72,9 +73,39 @@ pub struct DrmConnector {
     pub hdr_max_cll: u32
     pub hdr_max_fall: u32
     pub hdr_min_luma_0001: u32
+    pub vrr_capable: bool
     pub make: str
     pub model: str
     pub serial: str
+}
+
+/// Format standard Linux DRM connector name (`DP-1`, `HDMI-A-1`, `eDP-1`, etc.)
+/// matching `drm_mode.h` `DRM_MODE_CONNECTOR_*` constants and Smithay/wlroots.
+pub fn drm_connector_name(conn_type: u32, type_id: u32, conn_id: u32) -> str {
+    let prefix = match conn_type {
+        1u32 => "VGA"
+        2u32 => "DVI-I"
+        3u32 => "DVI-D"
+        4u32 => "DVI-A"
+        5u32 => "Composite"
+        6u32 => "SVIDEO"
+        7u32 => "LVDS"
+        8u32 => "Component"
+        9u32 => "DIN"
+        10u32 => "DP"
+        11u32 => "HDMI-A"
+        12u32 => "HDMI-B"
+        13u32 => "TV"
+        14u32 => "eDP"
+        15u32 => "Virtual"
+        16u32 => "DSI"
+        17u32 => "DPI"
+        18u32 => "Writeback"
+        19u32 => "SPI"
+        20u32 => "USB"
+        _ => return "DRM-$conn_id",
+    }
+    "${prefix}-${type_id}"
 }
 
 @derive(Copy, Eq, Show)
@@ -93,6 +124,7 @@ pub enum MasterDropResult {
     Failed { code: i32 }
 }
 
+@derive(Copy)
 pub struct DrmDevice {
     pub handle: u64
     pub fd: i32
@@ -114,7 +146,7 @@ priv fn raw_conn_zero() -> RawDrmConnectorInfo {
         hdr_max_cll: 0u32,
         hdr_max_fall: 0u32,
         hdr_min_luma_0001: 0u32,
-        _pad: 0u32,
+        vrr_capable: 0u32,
         make: [0u8; 32],
         model: [0u8; 32],
         serial: [0u8; 32],
@@ -158,7 +190,7 @@ pub fn DrmDevice.connectors(d: DrmDevice) -> Vec<DrmConnector> needs { VeinBacke
     let cap: u64 = 32u64
     let buf: Vec<RawDrmConnectorInfo> = std.Vec.filled(cap, raw_conn_zero())
     let n = VeinBackendSys.drm_enum_connectors(d.handle, mut buf.slice_mut(0u64, cap), cap.to_u32())
-    let count = std.num.max(n.to_i64(), 0i64).to_u64()
+    let count = std.num.min(std.num.max(n.to_i64(), 0i64).to_u64(), cap)
     let out: Vec<DrmConnector> = []
     for i in 0..count {
         let r = buf[i]
@@ -176,6 +208,7 @@ pub fn DrmDevice.connectors(d: DrmDevice) -> Vec<DrmConnector> needs { VeinBacke
             hdr_max_cll: r.hdr_max_cll,
             hdr_max_fall: r.hdr_max_fall,
             hdr_min_luma_0001: r.hdr_min_luma_0001,
+            vrr_capable: r.vrr_capable != 0u32,
             make: c_bytes_to_str(r.make),
             model: c_bytes_to_str(r.model),
             serial: c_bytes_to_str(r.serial),
@@ -188,7 +221,7 @@ pub fn DrmDevice.connector_modes(d: DrmDevice, connector_id: u32) -> Vec<DrmMode
     let cap: u64 = 64u64
     let buf: Vec<RawDrmMode> = std.Vec.filled(cap, raw_mode_zero())
     let n = VeinBackendSys.drm_get_connector_modes(d.handle, connector_id, mut buf.slice_mut(0u64, cap), cap.to_u32())
-    let count = std.num.max(n.to_i64(), 0i64).to_u64()
+    let count = std.num.min(std.num.max(n.to_i64(), 0i64).to_u64(), cap)
     let out: Vec<DrmMode> = []
     for i in 0..count {
         let r = buf[i]
@@ -209,6 +242,10 @@ pub fn DrmDevice.set_vrr(d: DrmDevice, crtc_id: u32, enabled: bool) -> i32 needs
     VeinBackendSys.drm_set_vrr(d.handle, crtc_id, if enabled { 1u32 } else { 0u32 })
 }
 
+pub fn DrmDevice.set_dpms(d: DrmDevice, connector_id: u32, crtc_id: u32, on: bool) -> i32 needs { VeinBackendSys } {
+    VeinBackendSys.drm_set_dpms(d.handle, connector_id, crtc_id, if on { 1i32 } else { 0i32 })
+}
+
 pub fn DrmDevice.set_hdr10_bt2020(d: DrmDevice, connector_id: u32, max_cll: u32, max_fall: u32, max_luma: u32, min_luma_0001: u32) -> i32 needs { VeinBackendSys } {
     let meta = [RawHdrStaticMeta {
         eotf: HDR_EOTF_PQ,
@@ -219,6 +256,18 @@ pub fn DrmDevice.set_hdr10_bt2020(d: DrmDevice, connector_id: u32, max_cll: u32,
         _pad: 0u32,
     }]
     VeinBackendSys.drm_set_hdr_metadata(d.handle, connector_id, DRM_COLORSPACE_BT2020RGB, meta)
+}
+
+pub fn DrmDevice.set_hdr_off(d: DrmDevice, connector_id: u32) -> i32 needs { VeinBackendSys } {
+    let meta = [RawHdrStaticMeta {
+        eotf: 0u32,
+        max_cll: 0u32,
+        max_fall: 0u32,
+        max_luma: 0u32,
+        min_luma_0001: 0u32,
+        _pad: 0u32,
+    }]
+    VeinBackendSys.drm_set_hdr_metadata(d.handle, connector_id, DRM_COLORSPACE_DEFAULT, meta)
 }
 
 pub fn DrmDevice.set_gamma_lut(d: DrmDevice, crtc_id: u32, rgb: [u16], lut_size: u32) -> i32 needs { VeinBackendSys } {
@@ -296,4 +345,163 @@ pub fn DrmDevice.drop_master_safe(d: DrmDevice) -> MasterDropResult needs { Vein
     } else {
         MasterDropResult.Failed { code: rc }
     }
+}
+
+pub fn DrmDevice.present_dumb(
+    d: DrmDevice,
+    connector_id: u32,
+    crtc_id: u32,
+    mode_index: u32,
+    bgra: [u8],
+    width: u32,
+    height: u32,
+    stride: u32,
+) -> i32 needs { VeinBackendSys } {
+    VeinBackendSys.drm_present_dumb(d.handle, connector_id, crtc_id, mode_index, bgra, width, height, stride)
+}
+
+pub fn DrmDevice.present_dumb_region(
+    d: DrmDevice,
+    connector_id: u32,
+    crtc_id: u32,
+    mode_index: u32,
+    bgra: [u8],
+    fb_width: u32,
+    fb_height: u32,
+    fb_stride: u32,
+    src_x: u32,
+    src_y: u32,
+    out_w: u32,
+    out_h: u32,
+) -> i32 needs { VeinBackendSys } {
+    VeinBackendSys.drm_present_dumb_region(
+        d.handle, connector_id, crtc_id, mode_index,
+        bgra, fb_width, fb_height, fb_stride,
+        src_x, src_y, out_w, out_h
+    )
+}
+
+pub fn DrmDevice.move_cursor(d: DrmDevice, crtc_id: u32, x: i32, y: i32, visible: bool) -> i32 needs { VeinBackendSys } {
+    VeinBackendSys.drm_move_cursor(d.handle, crtc_id, x, y, if visible { 1i32 } else { 0i32 })
+}
+
+pub fn DrmDevice.set_cursor_image(
+    d: DrmDevice,
+    crtc_id: u32,
+    bgra: [u8],
+    width: u32,
+    height: u32,
+    hot_x: i32,
+    hot_y: i32,
+) -> i32 needs { VeinBackendSys } {
+    VeinBackendSys.drm_set_cursor_image(d.handle, crtc_id, bgra, width, height, hot_x, hot_y)
+}
+
+pub fn DrmDevice.get_gamma_size(d: DrmDevice, crtc_id: u32) -> i32 needs { VeinBackendSys } {
+    VeinBackendSys.drm_get_gamma_size(d.handle, crtc_id)
+}
+
+pub fn DrmDevice.device_rdev(d: DrmDevice) -> u64 needs { VeinBackendSys } {
+    VeinBackendSys.drm_device_rdev(d.handle)
+}
+
+pub fn DrmDevice.add_fb_from_dmabuf(
+    d: DrmDevice,
+    width: u32,
+    height: u32,
+    fourcc: u32,
+    stride: u32,
+    offset: u32,
+    modifier: u64,
+    dmabuf_fd: i32,
+) -> u32 needs { VeinBackendSys } {
+    VeinBackendSys.drm_add_fb_from_dmabuf(d.handle, width, height, fourcc, stride, offset, modifier, dmabuf_fd)
+}
+
+pub fn DrmDevice.add_fb_from_dmabuf_planes(
+    d: DrmDevice,
+    width: u32,
+    height: u32,
+    fourcc: u32,
+    plane_count: u32,
+    strides: [u32],
+    offsets: [u32],
+    modifiers: [u64],
+    fds: [i32],
+) -> u32 needs { VeinBackendSys } {
+    VeinBackendSys.drm_add_fb_from_dmabuf_planes(d.handle, width, height, fourcc, plane_count, strides, offsets, modifiers, fds)
+}
+
+pub fn DrmDevice.rm_fb(d: DrmDevice, fb_id: u32) needs { VeinBackendSys } {
+    VeinBackendSys.drm_rm_fb(d.handle, fb_id)
+}
+
+pub fn DrmDevice.present_fb(
+    d: DrmDevice,
+    connector_id: u32,
+    crtc_id: u32,
+    mode_index: u32,
+    fb_id: u32,
+) -> i32 needs { VeinBackendSys } {
+    VeinBackendSys.drm_present_fb(d.handle, connector_id, crtc_id, mode_index, fb_id)
+}
+
+pub fn DrmDevice.try_page_flip(d: DrmDevice, crtc_id: u32, fb_id: u32) -> i32 needs { VeinBackendSys } {
+    VeinBackendSys.drm_try_page_flip(d.handle, crtc_id, fb_id)
+}
+
+pub fn DrmDevice.try_page_flip_ex(d: DrmDevice, crtc_id: u32, fb_id: u32, allow_tearing: bool) -> i32 needs { VeinBackendSys } {
+    VeinBackendSys.drm_try_page_flip_ex(d.handle, crtc_id, fb_id, if allow_tearing { 1i32 } else { 0i32 })
+}
+
+pub fn DrmDevice.has_async_page_flip(d: DrmDevice) -> bool needs { VeinBackendSys } {
+    VeinBackendSys.drm_has_async_page_flip(d.handle) > 0i32
+}
+
+pub fn DrmDevice.plane_formats(d: DrmDevice, plane_id: u32, max_pairs: u32) -> Vec<(u32, u64)> needs { VeinBackendSys } {
+    let cap = max_pairs.to_u64()
+    if cap == 0u64 { return [] }
+    let fourccs: Vec<u32> = std.Vec.filled(cap, 0u32)
+    let mods: Vec<u64> = std.Vec.filled(cap, 0u64)
+    let n = VeinBackendSys.drm_enum_plane_formats(
+        d.handle,
+        plane_id,
+        mut fourccs.slice_mut(0u64, cap),
+        mut mods.slice_mut(0u64, cap),
+        max_pairs,
+    )
+    let count = std.num.min(std.num.max(n.to_i64(), 0i64).to_u64(), cap)
+    let out: Vec<(u32, u64)> = []
+    for i in 0..count {
+        out.push((fourccs[i], mods[i]))
+    }
+    out
+}
+
+pub fn DrmDevice.has_syncobj_timeline(d: DrmDevice) -> bool needs { VeinBackendSys } {
+    VeinBackendSys.drm_has_syncobj_timeline(d.handle) > 0i32
+}
+
+pub fn DrmDevice.syncobj_import(d: DrmDevice, syncobj_fd: i32) -> u32 needs { VeinBackendSys } {
+    VeinBackendSys.drm_syncobj_import(d.handle, syncobj_fd)
+}
+
+pub fn DrmDevice.syncobj_destroy(d: DrmDevice, handle: u32) needs { VeinBackendSys } {
+    VeinBackendSys.drm_syncobj_destroy(d.handle, handle)
+}
+
+pub fn DrmDevice.syncobj_wait(d: DrmDevice, handle: u32, point: u64, timeout_ms: i64) -> i32 needs { VeinBackendSys } {
+    VeinBackendSys.drm_syncobj_wait(d.handle, handle, point, timeout_ms)
+}
+
+pub fn DrmDevice.syncobj_wait_poll(d: DrmDevice, handle: u32, point: u64) -> i32 needs { VeinBackendSys } {
+    VeinBackendSys.drm_syncobj_wait_poll(d.handle, handle, point)
+}
+
+pub fn DrmDevice.syncobj_export_eventfd(d: DrmDevice, handle: u32, point: u64) -> i32 needs { VeinBackendSys } {
+    VeinBackendSys.drm_syncobj_export_eventfd(d.handle, handle, point)
+}
+
+pub fn DrmDevice.syncobj_signal(d: DrmDevice, handle: u32, point: u64) -> i32 needs { VeinBackendSys } {
+    VeinBackendSys.drm_syncobj_signal(d.handle, handle, point)
 }
