@@ -938,15 +938,70 @@ uint64_t vein_wl_obj_client(uint64_t obj_id) {
 }
 
 // SHM support using libwayland-server wl_shm_buffer + SIGBUS guard
+// SIGBUS disposition is process-global: serialize guarded sections under a
+// mutex with a refcount so concurrent threads never clobber old_sa.
+static pthread_mutex_t g_shm_sigbus_mutex = PTHREAD_MUTEX_INITIALIZER;
+static unsigned int g_shm_sigbus_users = 0;
+static struct sigaction g_shm_sigbus_old_sa;
 static _Thread_local sigjmp_buf g_shm_jmp;
 static _Thread_local volatile sig_atomic_t g_shm_active = 0;
 
-static void vein_shm_sigbus_handler(int sig) {
-    (void)sig;
+static void vein_shm_sigbus_handler(int sig, siginfo_t *info, void *ctx) {
     if (g_shm_active) {
         g_shm_active = 0;
         siglongjmp(g_shm_jmp, 1);
     }
+    // Fault outside our guarded section: chain to previous disposition.
+    if (g_shm_sigbus_old_sa.sa_handler != SIG_DFL &&
+        g_shm_sigbus_old_sa.sa_handler != SIG_IGN &&
+        g_shm_sigbus_old_sa.sa_handler != NULL) {
+        if (g_shm_sigbus_old_sa.sa_flags & SA_SIGINFO) {
+            if (g_shm_sigbus_old_sa.sa_sigaction)
+                g_shm_sigbus_old_sa.sa_sigaction(sig, info, ctx);
+        } else {
+            g_shm_sigbus_old_sa.sa_handler(sig);
+        }
+        return;
+    }
+    // Default disposition: restore SIG_DFL and re-raise unblocked so a
+    // synchronous fault cannot loop forever by returning to the faulting insn.
+    struct sigaction dfl = {0};
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    sigaction(SIGBUS, &dfl, NULL);
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, sig);
+    sigprocmask(SIG_UNBLOCK, &set, NULL);
+    raise(sig);
+    _exit(128 + sig);
+}
+
+static int vein_shm_sigbus_guard_enter(void) {
+    pthread_mutex_lock(&g_shm_sigbus_mutex);
+    if (g_shm_sigbus_users == 0) {
+        struct sigaction sa = {0};
+        sa.sa_sigaction = vein_shm_sigbus_handler;
+        sa.sa_flags = SA_SIGINFO;
+        sigemptyset(&sa.sa_mask);
+        if (sigaction(SIGBUS, &sa, &g_shm_sigbus_old_sa) != 0) {
+            pthread_mutex_unlock(&g_shm_sigbus_mutex);
+            return -1;
+        }
+    }
+    g_shm_sigbus_users++;
+    return 0;
+}
+
+static void vein_shm_sigbus_guard_leave(void) {
+    g_shm_active = 0;
+    if (g_shm_sigbus_users > 0) {
+        g_shm_sigbus_users--;
+        if (g_shm_sigbus_users == 0) {
+            sigaction(SIGBUS, &g_shm_sigbus_old_sa, NULL);
+        }
+    }
+    pthread_mutex_unlock(&g_shm_sigbus_mutex);
 }
 
 int32_t vein_wl_shm_init(uint64_t disp_id) {
@@ -957,7 +1012,7 @@ int32_t vein_wl_shm_init(uint64_t disp_id) {
 
 int32_t vein_wl_shm_copy_buffer(uint64_t buffer_obj_id, uint8_t *dst, size_t dst_cap, VeinShmCopyMeta *out_meta) {
     ObjSlot *os = get_obj(buffer_obj_id);
-    if (!os || !os->wl || !out_meta) return -1;
+    if (!os || !os->wl || !dst || !out_meta) return -1;
     struct wl_shm_buffer *shm = wl_shm_buffer_get(os->wl);
     if (!shm) return -2; // not an shm buffer
 
@@ -967,7 +1022,7 @@ int32_t vein_wl_shm_copy_buffer(uint64_t buffer_obj_id, uint8_t *dst, size_t dst
     uint32_t fmt = wl_shm_buffer_get_format(shm);
     if (w <= 0 || h <= 0 || stride <= 0) return -3;
     uint64_t total = (uint64_t)stride * (uint64_t)h;
-    if (total > dst_cap) return -4;
+    if (total > dst_cap || total > UINT32_MAX) return -4;
 
     out_meta->width = (uint32_t)w;
     out_meta->height = (uint32_t)h;
@@ -983,10 +1038,10 @@ int32_t vein_wl_shm_copy_buffer(uint64_t buffer_obj_id, uint8_t *dst, size_t dst
         return -5;
     }
 
-    struct sigaction sa = {0}, old_sa = {0};
-    sa.sa_handler = vein_shm_sigbus_handler;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGBUS, &sa, &old_sa);
+    if (vein_shm_sigbus_guard_enter() != 0) {
+        wl_shm_buffer_end_access(shm);
+        return -7;
+    }
 
     int faulted = 0;
     g_shm_active = 1;
@@ -995,8 +1050,7 @@ int32_t vein_wl_shm_copy_buffer(uint64_t buffer_obj_id, uint8_t *dst, size_t dst
     } else {
         faulted = 1;
     }
-    g_shm_active = 0;
-    sigaction(SIGBUS, &old_sa, NULL);
+    vein_shm_sigbus_guard_leave();
     wl_shm_buffer_end_access(shm);
     return faulted ? -6 : 0;
 }
@@ -1021,10 +1075,10 @@ int32_t vein_wl_shm_write_buffer(uint64_t buffer_obj_id, const uint8_t *src, siz
         return -5;
     }
 
-    struct sigaction sa = {0}, old_sa = {0};
-    sa.sa_handler = vein_shm_sigbus_handler;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGBUS, &sa, &old_sa);
+    if (vein_shm_sigbus_guard_enter() != 0) {
+        wl_shm_buffer_end_access(shm);
+        return -7;
+    }
 
     int faulted = 0;
     g_shm_active = 1;
@@ -1057,8 +1111,7 @@ int32_t vein_wl_shm_write_buffer(uint64_t buffer_obj_id, const uint8_t *src, siz
     } else {
         faulted = 1;
     }
-    g_shm_active = 0;
-    sigaction(SIGBUS, &old_sa, NULL);
+    vein_shm_sigbus_guard_leave();
     wl_shm_buffer_end_access(shm);
     return faulted ? -6 : 0;
 }
