@@ -10,6 +10,7 @@ pub const MAX_BG_RECTS: u64 = 1024u64
 pub struct BackgroundEffectSurface {
     pub obj_id: u64
     pub surface_id: u64
+    pub client_id: u64
     pub blur_region_id: u64
     pub width: u32
     pub height: u32
@@ -46,6 +47,14 @@ pub fn BackgroundEffectState.can_add_effect(s: BackgroundEffectState) -> bool {
     s.effects.len() < MAX_BG_EFFECTS
 }
 
+priv fn BackgroundEffectState.recompute_total_rects(mut s: BackgroundEffectState) {
+    let total: u64 = 0u64
+    for e in s.effects {
+        total += e.rect_count
+    }
+    s.total_rects = total
+}
+
 pub fn BackgroundEffectState.set_surface_metrics(
     mut s: BackgroundEffectState,
     obj_id: u64,
@@ -57,6 +66,18 @@ pub fn BackgroundEffectState.set_surface_metrics(
     if !check_bg_effect_bounds(s.effects.len(), width, height, region_ops, rect_count) {
         return false
     }
+    let found = false
+    let other_rects: u64 = 0u64
+    for i in 0..s.effects.len() {
+        if s.effects[i].obj_id == obj_id {
+            found = true
+        } else {
+            other_rects += s.effects[i].rect_count
+        }
+    }
+    if !found { return false }
+    // Aggregate rect budget across all live effects.
+    if other_rects + rect_count > MAX_BG_RECTS { return false }
     for i in 0..s.effects.len() {
         if s.effects[i].obj_id == obj_id {
             s.effects[i].width = width
@@ -64,6 +85,7 @@ pub fn BackgroundEffectState.set_surface_metrics(
             s.effects[i].region_ops = region_ops
             s.effects[i].rect_count = rect_count
             s.effects[i].active = width > 0u32 && height > 0u32 && s.effects[i].blur_region_id != 0u64
+            s.recompute_total_rects()
             return true
         }
     }
@@ -80,6 +102,11 @@ pub fn BackgroundEffectState.handle_event(mut s: BackgroundEffectState, ev: vein
             [],
         )
         return true
+    }
+    if r.kind == vein.wl.EV_CLIENT_DISCONNECT {
+        s.effects.retain { e => e.client_id != r.client_id }
+        s.recompute_total_rects()
+        return false
     }
     if r.kind != vein.wl.EV_REQUEST {
         return false
@@ -105,6 +132,7 @@ pub fn BackgroundEffectState.handle_event(mut s: BackgroundEffectState, ev: vein
             s.effects.push(BackgroundEffectSurface {
                 obj_id: r.new_obj_id,
                 surface_id: surf_id,
+                client_id: r.client_id,
                 blur_region_id: 0u64,
                 width: 0u32,
                 height: 0u32,
@@ -124,11 +152,12 @@ pub fn BackgroundEffectState.handle_event(mut s: BackgroundEffectState, ev: vein
             for i in 0..s.effects.len() {
                 if s.effects[i].obj_id == r.obj_id {
                     s.effects[i].blur_region_id = region_id
-                    s.effects[i].active = region_id != 0u64
+                    s.effects[i].active = s.effects[i].width > 0u32 && s.effects[i].height > 0u32 && region_id != 0u64
                 }
             }
         } else if r.opcode == vein.proto.REQ_EXT_BACKGROUND_EFFECT_SURFACE_V1_DESTROY {
             s.effects.retain { e => e.obj_id != r.obj_id }
+            s.recompute_total_rects()
             vein.wl.destroy_resource(r.obj_id)
         }
         return true
