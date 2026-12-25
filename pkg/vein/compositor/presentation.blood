@@ -8,6 +8,7 @@ pub struct PresentationFeedbackEntry {
     pub surface_id: u64
     pub client_id: u64
     pub commit_seq: u64
+    pub output_id: u64
 }
 
 /// Tracks wp_presentation feedback objects and posts sync_output/presented/discarded.
@@ -35,13 +36,41 @@ pub fn PresentationState.queue_feedback(
     client_id: u64,
     commit_seq: u64,
 ) {
+    p.queue_feedback_for_output(feedback_obj_id, surface_id, client_id, commit_seq, 0u64)
+}
+
+pub fn PresentationState.queue_feedback_for_output(
+    mut p: PresentationState,
+    feedback_obj_id: u64,
+    surface_id: u64,
+    client_id: u64,
+    commit_seq: u64,
+    output_id: u64,
+) {
     if feedback_obj_id == 0u64 { return }
     p.pending.push(PresentationFeedbackEntry {
         feedback_obj_id,
         surface_id,
         client_id,
         commit_seq,
+        output_id,
     })
+}
+
+pub fn PresentationState.set_surface_output(mut p: PresentationState, surface_id: u64, output_id: u64) {
+    for entry in mut p.pending {
+        if entry.surface_id == surface_id {
+            entry.output_id = output_id
+        }
+    }
+}
+
+pub fn PresentationState.on_obj_destroy(mut p: PresentationState, feedback_obj_id: u64) {
+    p.pending.retain { entry => entry.feedback_obj_id != feedback_obj_id }
+}
+
+pub fn PresentationState.on_client_disconnect(mut p: PresentationState, client_id: u64) {
+    p.pending.retain { entry => entry.client_id != client_id }
 }
 
 pub fn PresentationState.discard_surface(mut p: PresentationState, surface_id: u64) needs { vein.VeinSys } {
@@ -57,6 +86,7 @@ pub fn PresentationState.discard_surface(mut p: PresentationState, surface_id: u
     p.pending = move keep
 }
 
+/// Complete pending feedback entries for the given surface/commit sequence.
 pub fn PresentationState.mark_presented(
     mut p: PresentationState,
     surface_id: u64,
@@ -68,7 +98,7 @@ pub fn PresentationState.mark_presented(
 ) needs { vein.VeinSys } {
     let keep: Vec<PresentationFeedbackEntry> = []
     for entry in p.pending {
-        if entry.surface_id == surface_id {
+        if entry.surface_id == surface_id && entry.commit_seq == seq {
             if output_obj_id != 0u64 {
                 let sync_args: [vein.wl.RawArg; 1] = [vein.wl.RawArg.obj(output_obj_id)]
                 vein.wl.post_event(entry.feedback_obj_id, vein.proto.EV_WP_PRESENTATION_FEEDBACK_SYNC_OUTPUT, sync_args, [])
@@ -91,6 +121,62 @@ pub fn PresentationState.mark_presented(
         }
     }
     p.pending = move keep
+}
+
+pub fn PresentationState.present_for_output_with_flags(
+    mut p: PresentationState,
+    output_id: u64,
+    wl_output_obj_id: u64,
+    tv_sec: u64,
+    tv_nsec: u32,
+    refresh_ns: u32,
+    seq: u64,
+    flags: u32,
+) needs { vein.VeinSys } {
+    let tv_sec_hi = (tv_sec >> 32u64).to_u32()
+    let tv_sec_lo = (tv_sec & 0xFFFF_FFFFu64).to_u32()
+    let seq_hi = (seq >> 32u64).to_u32()
+    let seq_lo = (seq & 0xFFFF_FFFFu64).to_u32()
+    let keep: Vec<PresentationFeedbackEntry> = []
+    for entry in p.pending {
+        let matches = output_id == 0u64 || entry.output_id == 0u64 || entry.output_id == output_id
+        if matches {
+            if wl_output_obj_id != 0u64 {
+                let sync_args: [vein.wl.RawArg; 1] = [vein.wl.RawArg.obj(wl_output_obj_id)]
+                vein.wl.post_event(entry.feedback_obj_id, vein.proto.EV_WP_PRESENTATION_FEEDBACK_SYNC_OUTPUT, sync_args, [])
+            }
+            let args: [vein.wl.RawArg; 7] = [
+                vein.wl.RawArg.uint(tv_sec_hi),
+                vein.wl.RawArg.uint(tv_sec_lo),
+                vein.wl.RawArg.uint(tv_nsec),
+                vein.wl.RawArg.uint(refresh_ns),
+                vein.wl.RawArg.uint(seq_hi),
+                vein.wl.RawArg.uint(seq_lo),
+                vein.wl.RawArg.uint(flags),
+            ]
+            vein.wl.post_event(
+                entry.feedback_obj_id,
+                vein.proto.EV_WP_PRESENTATION_FEEDBACK_PRESENTED,
+                args,
+                [],
+            )
+            vein.wl.destroy_resource(entry.feedback_obj_id)
+        } else {
+            keep.push(entry)
+        }
+    }
+    p.pending = move keep
+}
+
+pub fn PresentationState.present_all_for_output(
+    mut p: PresentationState,
+    tv_sec: u64,
+    tv_nsec: u32,
+    refresh_ns: u32,
+    seq: u64,
+    flags: u32,
+) needs { vein.VeinSys } {
+    p.present_for_output_with_flags(0u64, 0u64, tv_sec, tv_nsec, refresh_ns, seq, flags)
 }
 
 pub fn PresentationState.pending_count(p: PresentationState) -> u64 {
