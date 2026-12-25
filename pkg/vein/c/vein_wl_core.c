@@ -223,12 +223,12 @@ static const VeinOutputDesc *find_output_desc(const DispSlot *d, uint64_t output
     return NULL;
 }
 
-static void push_event(DispSlot *d, const VeinWlEvent *ev, const uint8_t *payload, uint32_t payload_len) {
-    if (!d) return;
+static int push_event(DispSlot *d, const VeinWlEvent *ev, const uint8_t *payload, uint32_t payload_len) {
+    if (!d || !ev) return -EINVAL;
     if (d->q_count == d->q_cap) {
         uint32_t new_cap = d->q_cap ? d->q_cap * 2u : 256u;
         QueuedWlEvent *nq = (QueuedWlEvent *)calloc(new_cap, sizeof(QueuedWlEvent));
-        if (!nq) return;
+        if (!nq) return -ENOMEM;
         for (uint32_t i = 0; i < d->q_count; i++) {
             uint32_t src = (d->q_head + i) % d->q_cap;
             nq[i] = d->queue[src];
@@ -240,15 +240,18 @@ static void push_event(DispSlot *d, const VeinWlEvent *ev, const uint8_t *payloa
         d->q_cap = new_cap;
     }
     uint8_t *p_copy = NULL;
-    if (payload && payload_len > 0) {
+    if (payload_len > 0) {
+        if (!payload) return -ENOMEM;
         p_copy = malloc(payload_len);
-        if (p_copy) memcpy(p_copy, payload, payload_len);
+        if (!p_copy) return -ENOMEM;
+        memcpy(p_copy, payload, payload_len);
     }
     d->queue[d->q_tail].ev = *ev;
     d->queue[d->q_tail].payload = p_copy;
     d->queue[d->q_tail].payload_len = p_copy ? payload_len : 0u;
     d->q_tail = (d->q_tail + 1u) % d->q_cap;
     d->q_count++;
+    return 0;
 }
 
 static void set_cloexec_fd(int fd) {
@@ -1222,6 +1225,10 @@ static void on_global_bind(struct wl_client *client, void *data, uint32_t versio
                 client, vein_wl_ifaces[VEIN_IFACE_ext_foreign_toplevel_handle_v1].iface, 1, 0);
             if (!h) continue;
             uint64_t h_oid = alloc_obj_slot(gs->disp_idx, cid, VEIN_IFACE_ext_foreign_toplevel_handle_v1, h);
+            if (h_oid == 0) {
+                wl_resource_destroy(h);
+                continue;
+            }
             ObjSlot *hos = get_obj(h_oid);
             if (hos) hos->window_id = disp->snaps[si].win_id;
             wl_resource_post_event(res, 0u, h); // toplevel
@@ -1275,6 +1282,10 @@ uint64_t vein_wl_display_create(void) {
             g_disps[i].color_next_id = 3u;
             memset(g_disps[i].color_creators, 0, sizeof(g_disps[i].color_creators));
             memset(g_disps[i].color_descs, 0, sizeof(g_disps[i].color_descs));
+            g_disps[i].out_w = 0;
+            g_disps[i].out_h = 0;
+            g_disps[i].out_refresh_mhz = 0;
+            memset(g_disps[i].snaps, 0, sizeof(g_disps[i].snaps));
             g_disps[i].client_created_listener.notify = on_client_created;
             wl_display_add_client_created_listener(wl, &g_disps[i].client_created_listener);
             wl_display_set_global_filter(wl, vein_global_filter, &g_disps[i]);
@@ -1324,6 +1335,12 @@ void vein_wl_display_destroy(uint64_t disp_id) {
     d->dmabuf_num_formats = 0;
     d->dmabuf_linear_count = 0;
     memset(d->outputs, 0, sizeof(d->outputs));
+    d->q_head = 0;
+    d->q_tail = 0;
+    d->out_w = 0;
+    d->out_h = 0;
+    d->out_refresh_mhz = 0;
+    memset(d->snaps, 0, sizeof(d->snaps));
     d->wl = NULL;
     d->loop = NULL;
     d->destroying = 0;
@@ -1362,7 +1379,10 @@ uint64_t vein_wl_client_create_fd(uint64_t disp_id, int32_t fd, uint32_t cap_mas
     struct wl_client *wl = wl_client_create(d->wl, fd);
     if (!wl) return 0;
     ClientSlot *cs = find_or_register_client(disp_idx, wl);
-    if (!cs) return 0;
+    if (!cs) {
+        wl_client_destroy(wl);
+        return 0;
+    }
     cs->cap_mask = cap_mask;
     return make_handle(cs->gen, (uint32_t)(cs - g_clients));
 }
@@ -1646,9 +1666,12 @@ int32_t vein_wl_pop_event(uint64_t disp_id, VeinWlEvent *out_ev, uint8_t *payloa
     DispSlot *d = get_disp(disp_id);
     if (!d || !out_ev || d->q_count == 0) return 0;
     uint32_t idx = d->q_head;
-    *out_ev = d->queue[idx].ev;
     uint32_t plen = d->queue[idx].payload_len;
-    if (plen > 0 && payload_buf && plen <= payload_cap) {
+    if (plen > 0 && (!d->queue[idx].payload || !payload_buf || (size_t)plen > payload_cap)) {
+        return -ENOSPC;
+    }
+    *out_ev = d->queue[idx].ev;
+    if (plen > 0) {
         memcpy(payload_buf, d->queue[idx].payload, plen);
     }
     free(d->queue[idx].payload);
@@ -1674,11 +1697,21 @@ void vein_wl_resource_destroy(uint64_t obj_id) {
     if (os && os->wl) wl_resource_destroy(os->wl);
 }
 
+static bool arg_in_payload(const VeinWlArg *a, const uint8_t *payload, size_t payload_len) {
+    if (!payload) return false;
+    if ((size_t)a->offset > payload_len) return false;
+    if ((size_t)a->len > payload_len - (size_t)a->offset) return false;
+    return true;
+}
+
 int32_t vein_wl_post_event(uint64_t obj_id, uint32_t opcode, const VeinWlArg *args, uint32_t arg_count,
                            const uint8_t *payload, size_t payload_len) {
     ObjSlot *os = get_obj(obj_id);
     if (!os || !os->wl) return -1;
     if (arg_count > VEIN_MAX_ARGS) return -1;
+    if (arg_count > 0 && !args) return -1;
+    if (os->iface_idx >= VEIN_WL_IFACE_COUNT) return -1;
+    if (opcode >= vein_wl_ifaces[os->iface_idx].event_count) return -1;
     // Inspect the event signature once:
     // 1. Never emit an event whose protocol `since` version exceeds the client's
     //    bound resource version (prevents libwayland-client wl_abort).
@@ -1731,7 +1764,7 @@ int32_t vein_wl_post_event(uint64_t obj_id, uint32_t opcode, const VeinWlArg *ar
                     } else {
                         wl_args[i].s = NULL; // explicit nullable string
                     }
-                } else if (payload && (size_t)args[i].offset + (size_t)args[i].len <= payload_len) {
+                } else if (arg_in_payload(&args[i], payload, payload_len)) {
                     str_temps[i] = malloc((size_t)args[i].len + 1u);
                     if (!str_temps[i]) {
                         for (uint32_t j = 0; j < i; j++) free(str_temps[j]);
@@ -1761,7 +1794,7 @@ int32_t vein_wl_post_event(uint64_t obj_id, uint32_t opcode, const VeinWlArg *ar
             case VEIN_ARG_ARRAY: {
                 arr_temps[i].size = args[i].len;
                 arr_temps[i].alloc = args[i].len;
-                arr_temps[i].data = (payload && (size_t)args[i].offset + (size_t)args[i].len <= payload_len)
+                arr_temps[i].data = arg_in_payload(&args[i], payload, payload_len)
                     ? (void *)(payload + args[i].offset) : NULL;
                 wl_args[i].a = &arr_temps[i];
                 break;
