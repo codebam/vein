@@ -113,6 +113,35 @@ priv fn SelectionState.find_source_idx(s: SelectionState, src_obj: u64) -> Optio
     .None
 }
 
+priv fn SelectionState.source_is_used(s: SelectionState, src_obj: u64) -> bool {
+    if src_obj == 0u64 { return false }
+    if s.find_source_idx(src_obj) is .Some(i) {
+        return s.sources[i].used
+    }
+    false
+}
+
+priv fn SelectionState.reject_used_source(
+    s: SelectionState,
+    src_obj: u64,
+    err_obj: u64,
+    err_code: u32,
+    msg: str,
+) -> bool needs { vein.VeinSys } {
+    if s.source_is_used(src_obj) {
+        vein.wl.post_error(err_obj, err_code, msg)
+        return true
+    }
+    false
+}
+
+priv fn SelectionState.mark_source_used(mut s: SelectionState, src_obj: u64) {
+    if src_obj == 0u64 { return }
+    if s.find_source_idx(src_obj) is .Some(i) {
+        s.sources[i].used = true
+    }
+}
+
 priv fn SelectionState.add_mime(mut s: SelectionState, src_obj: u64, client_id: u64, iface_idx: u32, mime: str) {
     for i in 0..s.sources.len() {
         if s.sources[i].obj_id == src_obj {
@@ -194,8 +223,10 @@ priv fn SelectionState.send_offer_to_device(
 ) needs { vein.VeinSys } {
     let cid = s.device_clients.get_cloned(dev_id) ?? vein.VeinSys.wl_obj_client(dev_id)
     if cid == 0u64 { return }
-    let (has_sel, src_id, is_internal, mimes) = s.current_mimes(is_primary)
     let ver = vein.VeinSys.wl_obj_version(dev_id)
+    // wlr_data_control primary_selection events were added in version 2.
+    if dev_kind == 3u32 && is_primary && ver < 2u32 { return }
+    let (has_sel, src_id, is_internal, mimes) = s.current_mimes(is_primary)
     let (offer_iface, data_offer_ev, offer_mime_ev, sel_ev) = match dev_kind {
         0u32 => (
             vein.proto.IFACE_WL_DATA_OFFER,
@@ -285,38 +316,61 @@ pub fn SelectionState.clear_clipboard(mut s: SelectionState) needs { vein.VeinSy
 }
 
 pub fn SelectionState.on_client_disconnect(mut s: SelectionState, client_id: u64) needs { vein.VeinSys } {
+    let removed_sources: Vec<u64> = []
+    let removed_devs: Vec<u64> = []
+    let removed_offer_sources: Vec<u64> = []
+
+    // A drag in flight cannot survive its client going away.
+    s.active_dnd_source = 0u64
+    s.active_dnd_origin = 0u64
+
     let keep_wl: Vec<u64> = []
     for d in s.wl_devices {
         if (s.device_clients.get_cloned(d) ?? 0u64) != client_id { keep_wl.push(d) }
-        else { let _ = s.device_clients.remove(d) }
+        else {
+            let _ = s.device_clients.remove(d)
+            removed_devs.push(d)
+        }
     }
     s.wl_devices = keep_wl
 
     let keep_zp: Vec<u64> = []
     for d in s.zwp_primary_devices {
         if (s.device_clients.get_cloned(d) ?? 0u64) != client_id { keep_zp.push(d) }
-        else { let _ = s.device_clients.remove(d) }
+        else {
+            let _ = s.device_clients.remove(d)
+            removed_devs.push(d)
+        }
     }
     s.zwp_primary_devices = keep_zp
 
     let keep_gp: Vec<u64> = []
     for d in s.gtk_primary_devices {
         if (s.device_clients.get_cloned(d) ?? 0u64) != client_id { keep_gp.push(d) }
-        else { let _ = s.device_clients.remove(d) }
+        else {
+            let _ = s.device_clients.remove(d)
+            removed_devs.push(d)
+        }
     }
     s.gtk_primary_devices = keep_gp
 
     let keep_wc: Vec<u64> = []
     for d in s.wlr_control_devices {
         if (s.device_clients.get_cloned(d) ?? 0u64) != client_id { keep_wc.push(d) }
-        else { let _ = s.device_clients.remove(d) }
+        else {
+            let _ = s.device_clients.remove(d)
+            removed_devs.push(d)
+        }
     }
     s.wlr_control_devices = keep_wc
 
     let keep_ec: Vec<u64> = []
     for d in s.ext_control_devices {
         if (s.device_clients.get_cloned(d) ?? 0u64) != client_id { keep_ec.push(d) }
-        else { let _ = s.device_clients.remove(d) }
+        else {
+            let _ = s.device_clients.remove(d)
+            removed_devs.push(d)
+        }
     }
     s.ext_control_devices = keep_ec
 
@@ -324,6 +378,7 @@ pub fn SelectionState.on_client_disconnect(mut s: SelectionState, client_id: u64
     let lost_prim = false
     for src in s.sources {
         if src.client_id == client_id {
+            removed_sources.push(src.obj_id)
             if src.obj_id == s.clipboard_source {
                 s.clipboard_source = 0u64
                 lost_clip = true
@@ -335,6 +390,37 @@ pub fn SelectionState.on_client_disconnect(mut s: SelectionState, client_id: u64
         }
     }
     s.sources.retain { src => src.client_id != client_id }
+
+    // Drop offers owned by disconnected devices or pointing at disconnected sources.
+    for o in s.offers {
+        let dev_gone = removed_devs.contains(o.device_id)
+            || (s.device_clients.get_cloned(o.device_id) ?? 0u64) == client_id
+        let src_gone = o.source_id != 0u64 && removed_sources.contains(o.source_id)
+        if dev_gone || src_gone {
+            removed_offer_sources.push(o.source_id)
+        }
+    }
+    s.offers.retain { o =>
+        !removed_devs.contains(o.device_id)
+            && (s.device_clients.get_cloned(o.device_id) ?? 0u64) != client_id
+            && !(o.source_id != 0u64 && removed_sources.contains(o.source_id))
+    }
+
+    // Drop pending receives tied to those offers/sources and close their fds.
+    let keep_recv: Vec<PendingReceive> = []
+    for pr in s.pending_receives {
+        let match_source = pr.source_id != 0u64 && removed_sources.contains(pr.source_id)
+        let match_offer = removed_offer_sources.contains(pr.source_id)
+        if match_source || match_offer {
+            if pr.fd >= 0i32 {
+                vein.VeinSys.wl_close_fd(pr.fd)
+            }
+        } else {
+            keep_recv.push(pr.clone())
+        }
+    }
+    s.pending_receives = keep_recv
+
     if lost_clip && !s.clipboard_internal {
         s.broadcast_selection(false)
     }
@@ -343,7 +429,7 @@ pub fn SelectionState.on_client_disconnect(mut s: SelectionState, client_id: u64
     }
 }
 
-priv fn SelectionState.enqueue_receive(mut s: SelectionState, offer_id: u64, mime: str, fd: i32) {
+priv fn SelectionState.enqueue_receive(mut s: SelectionState, offer_id: u64, mime: str, fd: i32) needs { vein.VeinSys } {
     for o in s.offers {
         if o.obj_id == offer_id {
             s.pending_receives.push(PendingReceive {
@@ -356,13 +442,11 @@ priv fn SelectionState.enqueue_receive(mut s: SelectionState, offer_id: u64, mim
             return
         }
     }
-    s.pending_receives.push(PendingReceive {
-        source_id: 0u64,
-        is_internal: false,
-        is_primary: false,
-        mime: mime.clone(),
-        fd,
-    })
+    // Unknown offer: the client sent a receive on an offer we do not know about.
+    // Do not record a bogus source_id=0 pending receive; close the fd instead.
+    if fd >= 0i32 {
+        vein.VeinSys.wl_close_fd(fd)
+    }
 }
 
 pub fn SelectionState.handle_event(mut s: SelectionState, ev: vein.wl.WlEvent) -> bool needs { vein.VeinSys } {
@@ -393,7 +477,10 @@ pub fn SelectionState.handle_event(mut s: SelectionState, ev: vein.wl.WlEvent) -
 
     if r.iface_idx == vein.proto.IFACE_WL_DATA_SOURCE {
         if r.opcode == vein.proto.REQ_WL_DATA_SOURCE_OFFER {
-            s.add_mime(r.obj_id, r.client_id, vein.proto.IFACE_WL_DATA_SOURCE, ev.arg_str(0u64))
+            // wl_data_source has no invalid_offer error; ignore offers after set_selection.
+            if !s.source_is_used(r.obj_id) {
+                s.add_mime(r.obj_id, r.client_id, vein.proto.IFACE_WL_DATA_SOURCE, ev.arg_str(0u64))
+            }
         } else if r.opcode == vein.proto.REQ_WL_DATA_SOURCE_SET_ACTIONS {
             for i in 0..s.sources.len() {
                 if s.sources[i].obj_id == r.obj_id {
@@ -415,6 +502,12 @@ pub fn SelectionState.handle_event(mut s: SelectionState, ev: vein.wl.WlEvent) -
             let src = r.args[0].obj_id
             let serial = r.args[1].u
             if s.last_input_serial == 0u32 || serial >= s.last_input_serial {
+                if s.reject_used_source(
+                    src,
+                    r.obj_id,
+                    vein.proto.ENUM_WL_DATA_DEVICE_ERROR_USED_SOURCE,
+                    "data source already used",
+                ) { return true }
                 s.last_input_serial = serial
                 if s.clipboard_source != 0u64 && s.clipboard_source != src {
                     s.cancel_source(s.clipboard_source)
@@ -422,6 +515,7 @@ pub fn SelectionState.handle_event(mut s: SelectionState, ev: vein.wl.WlEvent) -
                 s.clipboard_source = src
                 s.clipboard_internal = false
                 s.clipboard_changed = src != 0u64
+                s.mark_source_used(src)
                 s.broadcast_selection(false)
             }
         } else if r.opcode == vein.proto.REQ_WL_DATA_DEVICE_START_DRAG {
@@ -429,8 +523,15 @@ pub fn SelectionState.handle_event(mut s: SelectionState, ev: vein.wl.WlEvent) -
             let origin = r.args[1].obj_id
             let serial = r.args[3].u
             if s.last_input_serial == 0u32 || serial >= s.last_input_serial {
+                if s.reject_used_source(
+                    src,
+                    r.obj_id,
+                    vein.proto.ENUM_WL_DATA_DEVICE_ERROR_USED_SOURCE,
+                    "data source already used",
+                ) { return true }
                 s.active_dnd_source = src
                 s.active_dnd_origin = origin
+                s.mark_source_used(src)
             }
         } else if r.opcode == vein.proto.REQ_WL_DATA_DEVICE_RELEASE {
             s.wl_devices.retain { d => d != r.obj_id }
@@ -468,7 +569,9 @@ pub fn SelectionState.handle_event(mut s: SelectionState, ev: vein.wl.WlEvent) -
 
     if r.iface_idx == vein.proto.IFACE_ZWP_PRIMARY_SELECTION_SOURCE_V1 {
         if r.opcode == vein.proto.REQ_ZWP_PRIMARY_SELECTION_SOURCE_V1_OFFER {
-            s.add_mime(r.obj_id, r.client_id, vein.proto.IFACE_ZWP_PRIMARY_SELECTION_SOURCE_V1, ev.arg_str(0u64))
+            if !s.source_is_used(r.obj_id) {
+                s.add_mime(r.obj_id, r.client_id, vein.proto.IFACE_ZWP_PRIMARY_SELECTION_SOURCE_V1, ev.arg_str(0u64))
+            }
         } else if r.opcode == vein.proto.REQ_ZWP_PRIMARY_SELECTION_SOURCE_V1_DESTROY {
             let was_prim = s.primary_source == r.obj_id
             if was_prim { s.primary_source = 0u64 }
@@ -494,6 +597,7 @@ pub fn SelectionState.handle_event(mut s: SelectionState, ev: vein.wl.WlEvent) -
             }
             s.primary_source = src
             s.primary_internal = false
+            s.mark_source_used(src)
             s.broadcast_selection(true)
         } else if r.opcode == vein.proto.REQ_ZWP_PRIMARY_SELECTION_DEVICE_V1_DESTROY {
             s.zwp_primary_devices.retain { d => d != r.obj_id }
@@ -531,7 +635,9 @@ pub fn SelectionState.handle_event(mut s: SelectionState, ev: vein.wl.WlEvent) -
 
     if r.iface_idx == vein.proto.IFACE_GTK_PRIMARY_SELECTION_SOURCE {
         if r.opcode == vein.proto.REQ_GTK_PRIMARY_SELECTION_SOURCE_OFFER {
-            s.add_mime(r.obj_id, r.client_id, vein.proto.IFACE_GTK_PRIMARY_SELECTION_SOURCE, ev.arg_str(0u64))
+            if !s.source_is_used(r.obj_id) {
+                s.add_mime(r.obj_id, r.client_id, vein.proto.IFACE_GTK_PRIMARY_SELECTION_SOURCE, ev.arg_str(0u64))
+            }
         } else if r.opcode == vein.proto.REQ_GTK_PRIMARY_SELECTION_SOURCE_DESTROY {
             let was_prim = s.primary_source == r.obj_id
             if was_prim { s.primary_source = 0u64 }
@@ -557,6 +663,7 @@ pub fn SelectionState.handle_event(mut s: SelectionState, ev: vein.wl.WlEvent) -
             }
             s.primary_source = src
             s.primary_internal = false
+            s.mark_source_used(src)
             s.broadcast_selection(true)
         } else if r.opcode == vein.proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_DESTROY {
             s.gtk_primary_devices.retain { d => d != r.obj_id }
@@ -587,7 +694,9 @@ pub fn SelectionState.handle_event(mut s: SelectionState, ev: vein.wl.WlEvent) -
                 s.send_offer_to_device(r.new_obj_id, 3u32, false)
             }
             if s.primary_internal || s.primary_source != 0u64 {
-                s.send_offer_to_device(r.new_obj_id, 3u32, true)
+                if vein.VeinSys.wl_obj_version(r.new_obj_id) >= 2u32 {
+                    s.send_offer_to_device(r.new_obj_id, 3u32, true)
+                }
             }
         } else if r.opcode == vein.proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_DESTROY {
             vein.wl.destroy_resource(r.obj_id)
@@ -597,7 +706,15 @@ pub fn SelectionState.handle_event(mut s: SelectionState, ev: vein.wl.WlEvent) -
 
     if r.iface_idx == vein.proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1 {
         if r.opcode == vein.proto.REQ_ZWLR_DATA_CONTROL_SOURCE_V1_OFFER {
-            s.add_mime(r.obj_id, r.client_id, vein.proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1, ev.arg_str(0u64))
+            if s.source_is_used(r.obj_id) {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_ZWLR_DATA_CONTROL_SOURCE_V1_ERROR_INVALID_OFFER,
+                    "offer sent after set_selection",
+                )
+            } else {
+                s.add_mime(r.obj_id, r.client_id, vein.proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1, ev.arg_str(0u64))
+            }
         } else if r.opcode == vein.proto.REQ_ZWLR_DATA_CONTROL_SOURCE_V1_DESTROY {
             let was_clip = s.clipboard_source == r.obj_id
             let was_prim = s.primary_source == r.obj_id
@@ -614,20 +731,36 @@ pub fn SelectionState.handle_event(mut s: SelectionState, ev: vein.wl.WlEvent) -
     if r.iface_idx == vein.proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1 {
         if r.opcode == vein.proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_SELECTION {
             let src = r.args[0].obj_id
+            if s.reject_used_source(
+                src,
+                r.obj_id,
+                vein.proto.ENUM_ZWLR_DATA_CONTROL_DEVICE_V1_ERROR_USED_SOURCE,
+                "data source already used",
+            ) { return true }
             if s.clipboard_source != 0u64 && s.clipboard_source != src {
                 s.cancel_source(s.clipboard_source)
             }
             s.clipboard_source = src
             s.clipboard_internal = false
             s.clipboard_changed = src != 0u64
+            s.mark_source_used(src)
             s.broadcast_selection(false)
         } else if r.opcode == vein.proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_PRIMARY_SELECTION {
+            // set_primary_selection and primary_selection events are version 2+.
+            if vein.VeinSys.wl_obj_version(r.obj_id) < 2u32 { return true }
             let src = r.args[0].obj_id
+            if s.reject_used_source(
+                src,
+                r.obj_id,
+                vein.proto.ENUM_ZWLR_DATA_CONTROL_DEVICE_V1_ERROR_USED_SOURCE,
+                "data source already used",
+            ) { return true }
             if s.primary_source != 0u64 && s.primary_source != src {
                 s.cancel_source(s.primary_source)
             }
             s.primary_source = src
             s.primary_internal = false
+            s.mark_source_used(src)
             s.broadcast_selection(true)
         } else if r.opcode == vein.proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_DESTROY {
             s.wlr_control_devices.retain { d => d != r.obj_id }
@@ -668,7 +801,15 @@ pub fn SelectionState.handle_event(mut s: SelectionState, ev: vein.wl.WlEvent) -
 
     if r.iface_idx == vein.proto.IFACE_EXT_DATA_CONTROL_SOURCE_V1 {
         if r.opcode == vein.proto.REQ_EXT_DATA_CONTROL_SOURCE_V1_OFFER {
-            s.add_mime(r.obj_id, r.client_id, vein.proto.IFACE_EXT_DATA_CONTROL_SOURCE_V1, ev.arg_str(0u64))
+            if s.source_is_used(r.obj_id) {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_EXT_DATA_CONTROL_SOURCE_V1_ERROR_INVALID_OFFER,
+                    "offer sent after set_selection",
+                )
+            } else {
+                s.add_mime(r.obj_id, r.client_id, vein.proto.IFACE_EXT_DATA_CONTROL_SOURCE_V1, ev.arg_str(0u64))
+            }
         } else if r.opcode == vein.proto.REQ_EXT_DATA_CONTROL_SOURCE_V1_DESTROY {
             let was_clip = s.clipboard_source == r.obj_id
             let was_prim = s.primary_source == r.obj_id
@@ -685,20 +826,34 @@ pub fn SelectionState.handle_event(mut s: SelectionState, ev: vein.wl.WlEvent) -
     if r.iface_idx == vein.proto.IFACE_EXT_DATA_CONTROL_DEVICE_V1 {
         if r.opcode == vein.proto.REQ_EXT_DATA_CONTROL_DEVICE_V1_SET_SELECTION {
             let src = r.args[0].obj_id
+            if s.reject_used_source(
+                src,
+                r.obj_id,
+                vein.proto.ENUM_EXT_DATA_CONTROL_DEVICE_V1_ERROR_USED_SOURCE,
+                "data source already used",
+            ) { return true }
             if s.clipboard_source != 0u64 && s.clipboard_source != src {
                 s.cancel_source(s.clipboard_source)
             }
             s.clipboard_source = src
             s.clipboard_internal = false
             s.clipboard_changed = src != 0u64
+            s.mark_source_used(src)
             s.broadcast_selection(false)
         } else if r.opcode == vein.proto.REQ_EXT_DATA_CONTROL_DEVICE_V1_SET_PRIMARY_SELECTION {
             let src = r.args[0].obj_id
+            if s.reject_used_source(
+                src,
+                r.obj_id,
+                vein.proto.ENUM_EXT_DATA_CONTROL_DEVICE_V1_ERROR_USED_SOURCE,
+                "data source already used",
+            ) { return true }
             if s.primary_source != 0u64 && s.primary_source != src {
                 s.cancel_source(s.primary_source)
             }
             s.primary_source = src
             s.primary_internal = false
+            s.mark_source_used(src)
             s.broadcast_selection(true)
         } else if r.opcode == vein.proto.REQ_EXT_DATA_CONTROL_DEVICE_V1_DESTROY {
             s.ext_control_devices.retain { d => d != r.obj_id }

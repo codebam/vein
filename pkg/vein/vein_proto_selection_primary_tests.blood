@@ -1,0 +1,622 @@
+namespace vein
+
+priv struct PrTestClient {
+    cid: u64
+    cli_fd: i32
+}
+
+priv fn pr_new_client(disp: wl.Display) -> PrTestClient needs { VeinSys, vein.loop.VeinLoopSys } {
+    let srv_fd: i32 = -1i32
+    let cli_fd: i32 = -1i32
+    assert vein.loop.VeinLoopSys.test_socketpair(mut srv_fd, mut cli_fd) == 0i32
+    let cid = disp.create_client_fd(srv_fd, wl.CAP_DEFAULT)
+    assert cid != 0u64
+    PrTestClient { cid: cid, cli_fd: cli_fd }
+}
+
+priv fn pr_drop_client(c: PrTestClient) needs { vein.loop.VeinLoopSys } {
+    if c.cli_fd >= 0i32 {
+        vein.loop.VeinLoopSys.close_fd(c.cli_fd)
+    }
+}
+
+priv fn pr_res(c: PrTestClient, iface_idx: u32, version: u32) -> u64 needs { VeinSys } {
+    let obj = wl.create_server_resource(c.cid, iface_idx, version)
+    assert obj != 0u64
+    obj
+}
+
+priv fn pr_pair(mut fd0: i32, mut fd1: i32) needs { vein.loop.VeinLoopSys } {
+    assert vein.loop.VeinLoopSys.test_socketpair(mut fd0, mut fd1) == 0i32
+}
+
+priv fn pr_close(fd: i32) needs { vein.loop.VeinLoopSys } {
+    if fd >= 0i32 {
+        vein.loop.VeinLoopSys.close_fd(fd)
+    }
+}
+
+priv fn pr_fd_open(fd: i32) -> bool needs { std.os.Libc } {
+    if fd < 0i32 { return false }
+    let ok: bool = try {
+        let _ = std.os.Libc.fcntl(fd, std.os.F_GETFL, 0)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+    ok
+}
+
+priv fn pr_read_u32_le(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1u64].to_u32() << 8u32)
+        | (buf[off + 2u64].to_u32() << 16u32)
+        | (buf[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn pr_read_posted_error(disp: wl.Display, cli_fd: i32) -> i32 needs { VeinSys, std.os.Libc } {
+    disp.flush()
+    std.os.fcntl_nonblocking(cli_fd, true) ?? ()
+    let buf: Vec<u8> = std.Vec.filled(4096u64, 0u8)
+    let n: i64 = try {
+        std.os.Libc.read(cli_fd, mut buf.slice_mut(0u64, 4096u64))?
+    } catch {
+        std.os.Errno { .. } => 0i64,
+    }
+    let total = if n > 0i64 { n.to_u64() } else { 0u64 }
+    let pos = 0u64
+    while pos + 8u64 <= total {
+        let obj_id = pr_read_u32_le(buf.view_of(), pos)
+        let hdr = pr_read_u32_le(buf.view_of(), pos + 4u64)
+        let opcode = hdr & 0xFFFFu32
+        let sz = (hdr >> 16u32).to_u64()
+        if sz < 8u64 || pos + sz > total { break }
+        if obj_id == 1u32 && opcode == 0u32 && sz >= 16u64 {
+            return pr_read_u32_le(buf.view_of(), pos + 12u64).to_i32()
+        }
+        pos = pos + sz
+    }
+    -1i32
+}
+
+priv fn pr_raw_req(client_id: u64, obj_id: u64, iface_idx: u32, opcode: u32) -> wl.RawEvent {
+    let raw = wl.RawEvent.zero()
+    raw.kind = wl.EV_REQUEST
+    raw.iface_idx = iface_idx
+    raw.opcode = opcode
+    raw.client_id = client_id
+    raw.obj_id = obj_id
+    raw
+}
+
+priv fn pr_req(client_id: u64, obj_id: u64, iface_idx: u32, opcode: u32, args: [wl.RawArg]) -> wl.WlEvent {
+    let raw = pr_raw_req(client_id, obj_id, iface_idx, opcode)
+    raw.arg_count = args.len().to_u32()
+    for i in 0..args.len() {
+        raw.args[i] = args[i]
+    }
+    wl.WlEvent { raw: raw, payload: [] }
+}
+
+priv fn pr_new_id_req(
+    client_id: u64,
+    mgr_obj: u64,
+    iface_idx: u32,
+    opcode: u32,
+    new_obj: u64,
+) -> wl.WlEvent {
+    let raw = pr_raw_req(client_id, mgr_obj, iface_idx, opcode)
+    raw.new_obj_id = new_obj
+    raw.arg_count = 1u32
+    raw.args[0].kind = wl.ARG_NEW_ID
+    raw.args[0].obj_id = new_obj
+    wl.WlEvent { raw: raw, payload: [] }
+}
+
+priv fn pr_str_req(client_id: u64, obj_id: u64, iface_idx: u32, opcode: u32, s: str) -> wl.WlEvent {
+    let raw = pr_raw_req(client_id, obj_id, iface_idx, opcode)
+    raw.arg_count = 1u32
+    let payload: Vec<u8> = []
+    for i in 0..s.len() {
+        payload.push(s.byte(i))
+    }
+    raw.args[0].kind = wl.ARG_STR
+    raw.args[0].offset = 0u32
+    raw.args[0].len = s.len().to_u32()
+    wl.WlEvent { raw: raw, payload: payload }
+}
+
+priv fn pr_str_fd_req(client_id: u64, obj_id: u64, iface_idx: u32, opcode: u32, s: str, fd: i32) -> wl.WlEvent {
+    let raw = pr_raw_req(client_id, obj_id, iface_idx, opcode)
+    raw.arg_count = 2u32
+    let payload: Vec<u8> = []
+    for i in 0..s.len() {
+        payload.push(s.byte(i))
+    }
+    raw.args[0].kind = wl.ARG_STR
+    raw.args[0].offset = 0u32
+    raw.args[0].len = s.len().to_u32()
+    raw.args[1] = wl.RawArg.fd(fd)
+    wl.WlEvent { raw: raw, payload: payload }
+}
+
+priv fn pr_set_sel_serial_req(
+    client_id: u64,
+    obj_id: u64,
+    iface_idx: u32,
+    opcode: u32,
+    src: u64,
+    serial: u32,
+) -> wl.WlEvent {
+    pr_req(client_id, obj_id, iface_idx, opcode, [wl.RawArg.obj(src), wl.RawArg.uint(serial)])
+}
+
+priv fn pr_sel_req(client_id: u64, obj_id: u64, iface_idx: u32, opcode: u32, src: u64) -> wl.WlEvent {
+    pr_req(client_id, obj_id, iface_idx, opcode, [wl.RawArg.obj(src)])
+}
+
+priv fn pr_disconnect_ev(client_id: u64) -> wl.WlEvent {
+    let raw = wl.RawEvent.zero()
+    raw.kind = wl.EV_CLIENT_DISCONNECT
+    raw.client_id = client_id
+    wl.WlEvent { raw: raw, payload: [] }
+}
+
+priv fn pr_has_offer(
+    s: handlers.SelectionState,
+    device_id: u64,
+    source_id: u64,
+    is_primary: bool,
+    is_internal: bool,
+) -> bool {
+    for o in s.offers {
+        if o.device_id == device_id && o.source_id == source_id
+            && o.is_primary == is_primary && o.is_internal == is_internal {
+            return true
+        }
+    }
+    false
+}
+
+priv fn pr_find_offer(
+    s: handlers.SelectionState,
+    device_id: u64,
+    source_id: u64,
+    is_primary: bool,
+    is_internal: bool,
+) -> u64 {
+    for o in s.offers {
+        if o.device_id == device_id && o.source_id == source_id
+            && o.is_primary == is_primary && o.is_internal == is_internal {
+            return o.obj_id
+        }
+    }
+    0u64
+}
+
+priv fn pr_has_any_primary_offer(s: handlers.SelectionState, device_id: u64) -> bool {
+    for o in s.offers {
+        if o.device_id == device_id && o.is_primary {
+            return true
+        }
+    }
+    false
+}
+
+test "selection primary mirrors offers across zwp, gtk, wlr v2 and ext but not wlr v1" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+        let c = pr_new_client(disp)
+        let dev_zp = pr_res(c, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_V1, 1u32)
+        let dev_gp = pr_res(c, proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE, 1u32)
+        let dev_w1 = pr_res(c, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, 1u32)
+        let dev_w2 = pr_res(c, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, 2u32)
+        let dev_ext = pr_res(c, proto.IFACE_EXT_DATA_CONTROL_DEVICE_V1, 1u32)
+        let src_zp = pr_res(c, proto.IFACE_ZWP_PRIMARY_SELECTION_SOURCE_V1, 1u32)
+        let src_gp = pr_res(c, proto.IFACE_GTK_PRIMARY_SELECTION_SOURCE, 1u32)
+        let src_w = pr_res(c, proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1, 1u32)
+        let src_ext = pr_res(c, proto.IFACE_EXT_DATA_CONTROL_SOURCE_V1, 1u32)
+
+        let s = handlers.SelectionState.new()
+        assert s.handle_event(pr_new_id_req(c.cid, 1u64, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1, proto.REQ_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1_GET_DEVICE, dev_zp))
+        assert s.handle_event(pr_new_id_req(c.cid, 2u64, proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE_MANAGER, proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_MANAGER_GET_DEVICE, dev_gp))
+        assert s.handle_event(pr_new_id_req(c.cid, 3u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, dev_w1))
+        assert s.handle_event(pr_new_id_req(c.cid, 4u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, dev_w2))
+        assert s.handle_event(pr_new_id_req(c.cid, 5u64, proto.IFACE_EXT_DATA_CONTROL_MANAGER_V1, proto.REQ_EXT_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, dev_ext))
+        assert s.offers.is_empty()
+
+        // zpw source selected -> mirrors to zwp, gtk, wlr v2, ext; wlr v1 suppressed.
+        assert s.handle_event(pr_new_id_req(c.cid, 6u64, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1, proto.REQ_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1_CREATE_SOURCE, src_zp))
+        assert s.handle_event(pr_str_req(c.cid, src_zp, proto.IFACE_ZWP_PRIMARY_SELECTION_SOURCE_V1, proto.REQ_ZWP_PRIMARY_SELECTION_SOURCE_V1_OFFER, "text/plain"))
+        assert s.handle_event(pr_set_sel_serial_req(c.cid, dev_zp, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_V1, proto.REQ_ZWP_PRIMARY_SELECTION_DEVICE_V1_SET_SELECTION, src_zp, 10u32))
+        assert s.primary_source == src_zp
+        assert !s.primary_internal
+        assert s.last_input_serial == 10u32
+        assert s.sources[0].used
+        assert s.sources[0].mimes.len() == 1u64
+        assert s.offers.len() == 4u64
+        assert pr_has_offer(s, dev_zp, src_zp, true, false)
+        assert pr_has_offer(s, dev_gp, src_zp, true, false)
+        assert pr_has_offer(s, dev_w2, src_zp, true, false)
+        assert pr_has_offer(s, dev_ext, src_zp, true, false)
+        assert !pr_has_any_primary_offer(s, dev_w1)
+
+        // gtk source selected -> mirrors to all v2+ devices.
+        assert s.handle_event(pr_new_id_req(c.cid, 7u64, proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE_MANAGER, proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_MANAGER_CREATE_SOURCE, src_gp))
+        assert s.handle_event(pr_str_req(c.cid, src_gp, proto.IFACE_GTK_PRIMARY_SELECTION_SOURCE, proto.REQ_GTK_PRIMARY_SELECTION_SOURCE_OFFER, "text/html"))
+        assert s.handle_event(pr_set_sel_serial_req(c.cid, dev_gp, proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE, proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_SET_SELECTION, src_gp, 11u32))
+        assert s.primary_source == src_gp
+        assert s.last_input_serial == 11u32
+        assert pr_has_offer(s, dev_zp, src_gp, true, false)
+        assert pr_has_offer(s, dev_gp, src_gp, true, false)
+        assert pr_has_offer(s, dev_w2, src_gp, true, false)
+        assert pr_has_offer(s, dev_ext, src_gp, true, false)
+        assert !pr_has_any_primary_offer(s, dev_w1)
+
+        // ext source selected -> mirrors to all v2+ devices.
+        assert s.handle_event(pr_new_id_req(c.cid, 8u64, proto.IFACE_EXT_DATA_CONTROL_MANAGER_V1, proto.REQ_EXT_DATA_CONTROL_MANAGER_V1_CREATE_DATA_SOURCE, src_ext))
+        assert s.handle_event(pr_str_req(c.cid, src_ext, proto.IFACE_EXT_DATA_CONTROL_SOURCE_V1, proto.REQ_EXT_DATA_CONTROL_SOURCE_V1_OFFER, "image/png"))
+        assert s.handle_event(pr_sel_req(c.cid, dev_ext, proto.IFACE_EXT_DATA_CONTROL_DEVICE_V1, proto.REQ_EXT_DATA_CONTROL_DEVICE_V1_SET_PRIMARY_SELECTION, src_ext))
+        assert s.primary_source == src_ext
+        assert pr_has_offer(s, dev_zp, src_ext, true, false)
+        assert pr_has_offer(s, dev_gp, src_ext, true, false)
+        assert pr_has_offer(s, dev_w2, src_ext, true, false)
+        assert pr_has_offer(s, dev_ext, src_ext, true, false)
+        assert !pr_has_any_primary_offer(s, dev_w1)
+
+        // wlr v2 source selected -> mirrors back to zwp/gtk/ext/wlr v2.
+        assert s.handle_event(pr_new_id_req(c.cid, 9u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_CREATE_DATA_SOURCE, src_w))
+        assert s.handle_event(pr_str_req(c.cid, src_w, proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1, proto.REQ_ZWLR_DATA_CONTROL_SOURCE_V1_OFFER, "text/uri-list"))
+        assert s.handle_event(pr_sel_req(c.cid, dev_w2, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_PRIMARY_SELECTION, src_w))
+        assert s.primary_source == src_w
+        assert pr_has_offer(s, dev_zp, src_w, true, false)
+        assert pr_has_offer(s, dev_gp, src_w, true, false)
+        assert pr_has_offer(s, dev_w2, src_w, true, false)
+        assert pr_has_offer(s, dev_ext, src_w, true, false)
+        assert !pr_has_any_primary_offer(s, dev_w1)
+
+        pr_drop_client(c)
+        disp.destroy()
+    }
+}
+
+test "selection primary wlr_data_control primary is gated on device version 2" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+        let c = pr_new_client(disp)
+        let dev_w1 = pr_res(c, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, 1u32)
+        let dev_w2 = pr_res(c, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, 2u32)
+        let src1 = pr_res(c, proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1, 1u32)
+        let src2 = pr_res(c, proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1, 1u32)
+        let dev_w1b = pr_res(c, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, 1u32)
+        let dev_w2b = pr_res(c, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, 2u32)
+
+        let s = handlers.SelectionState.new()
+        assert s.handle_event(pr_new_id_req(c.cid, 1u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, dev_w1))
+        assert s.handle_event(pr_new_id_req(c.cid, 2u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, dev_w2))
+        assert s.handle_event(pr_new_id_req(c.cid, 3u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_CREATE_DATA_SOURCE, src1))
+        assert s.handle_event(pr_str_req(c.cid, src1, proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1, proto.REQ_ZWLR_DATA_CONTROL_SOURCE_V1_OFFER, "text/plain"))
+        assert s.handle_event(pr_new_id_req(c.cid, 4u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_CREATE_DATA_SOURCE, src2))
+
+        // set_primary_selection on v2 device succeeds and only v2 controls get offers.
+        assert s.handle_event(pr_sel_req(c.cid, dev_w2, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_PRIMARY_SELECTION, src1))
+        assert s.primary_source == src1
+        assert s.sources[0].used
+        assert s.offers.len() == 1u64
+        assert pr_has_offer(s, dev_w2, src1, true, false)
+        assert !pr_has_any_primary_offer(s, dev_w1)
+
+        // GET_DATA_DEVICE after primary exists: v1 gets no primary offer, v2 does.
+        assert s.handle_event(pr_new_id_req(c.cid, 5u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, dev_w1b))
+        assert s.handle_event(pr_new_id_req(c.cid, 6u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, dev_w2b))
+        assert s.wlr_control_devices.len() == 4u64
+        assert s.offers.len() == 2u64
+        assert pr_has_offer(s, dev_w2b, src1, true, false)
+        assert !pr_has_any_primary_offer(s, dev_w1b)
+        assert !pr_has_any_primary_offer(s, dev_w1)
+
+        // SET_PRIMARY_SELECTION on v1 devices is ignored and leaves src2 unused.
+        assert s.handle_event(pr_sel_req(c.cid, dev_w1, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_PRIMARY_SELECTION, src2))
+        assert s.handle_event(pr_sel_req(c.cid, dev_w1b, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_PRIMARY_SELECTION, src2))
+        assert s.primary_source == src1
+        assert !s.sources[1].used
+        assert s.offers.len() == 2u64
+        assert pr_read_posted_error(disp, c.cli_fd) == -1i32
+
+        // SET_PRIMARY_SELECTION on v2 device succeeds and broadcasts only to v2 devices.
+        assert s.handle_event(pr_sel_req(c.cid, dev_w2, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_PRIMARY_SELECTION, src2))
+        assert s.primary_source == src2
+        assert s.sources[1].used
+        assert s.offers.len() == 4u64
+        assert pr_has_offer(s, dev_w2, src2, true, false)
+        assert pr_has_offer(s, dev_w2b, src2, true, false)
+        assert !pr_has_any_primary_offer(s, dev_w1)
+        assert !pr_has_any_primary_offer(s, dev_w1b)
+
+        pr_drop_client(c)
+        disp.destroy()
+    }
+}
+
+test "selection primary enforces used_source on wlr and ext devices across clipboard and primary" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+
+        // wlr v2: set_selection then set_primary_selection reusing same source -> USED_SOURCE.
+        let c1 = pr_new_client(disp)
+        let wdev1 = pr_res(c1, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, 2u32)
+        let wsrc1 = pr_res(c1, proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1, 1u32)
+        let s1 = handlers.SelectionState.new()
+        assert s1.handle_event(pr_new_id_req(c1.cid, 1u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, wdev1))
+        assert s1.handle_event(pr_new_id_req(c1.cid, 2u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_CREATE_DATA_SOURCE, wsrc1))
+        assert s1.handle_event(pr_sel_req(c1.cid, wdev1, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_SELECTION, wsrc1))
+        assert s1.clipboard_source == wsrc1
+        assert s1.handle_event(pr_sel_req(c1.cid, wdev1, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_PRIMARY_SELECTION, wsrc1))
+        assert s1.primary_source == 0u64
+        assert s1.sources[0].used
+        assert pr_read_posted_error(disp, c1.cli_fd) == proto.ENUM_ZWLR_DATA_CONTROL_DEVICE_V1_ERROR_USED_SOURCE.to_i32()
+        pr_drop_client(c1)
+
+        // wlr v2: set_primary_selection then set_selection reusing same source -> USED_SOURCE.
+        let c2 = pr_new_client(disp)
+        let wdev2 = pr_res(c2, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, 2u32)
+        let wsrc2 = pr_res(c2, proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1, 1u32)
+        let s2 = handlers.SelectionState.new()
+        assert s2.handle_event(pr_new_id_req(c2.cid, 1u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, wdev2))
+        assert s2.handle_event(pr_new_id_req(c2.cid, 2u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_CREATE_DATA_SOURCE, wsrc2))
+        assert s2.handle_event(pr_sel_req(c2.cid, wdev2, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_PRIMARY_SELECTION, wsrc2))
+        assert s2.primary_source == wsrc2
+        assert s2.handle_event(pr_sel_req(c2.cid, wdev2, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_SELECTION, wsrc2))
+        assert s2.clipboard_source == 0u64
+        assert s2.sources[0].used
+        assert pr_read_posted_error(disp, c2.cli_fd) == proto.ENUM_ZWLR_DATA_CONTROL_DEVICE_V1_ERROR_USED_SOURCE.to_i32()
+        pr_drop_client(c2)
+
+        // ext: set_selection then set_primary_selection -> USED_SOURCE.
+        let c3 = pr_new_client(disp)
+        let edev3 = pr_res(c3, proto.IFACE_EXT_DATA_CONTROL_DEVICE_V1, 1u32)
+        let esrc3 = pr_res(c3, proto.IFACE_EXT_DATA_CONTROL_SOURCE_V1, 1u32)
+        let s3 = handlers.SelectionState.new()
+        assert s3.handle_event(pr_new_id_req(c3.cid, 1u64, proto.IFACE_EXT_DATA_CONTROL_MANAGER_V1, proto.REQ_EXT_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, edev3))
+        assert s3.handle_event(pr_new_id_req(c3.cid, 2u64, proto.IFACE_EXT_DATA_CONTROL_MANAGER_V1, proto.REQ_EXT_DATA_CONTROL_MANAGER_V1_CREATE_DATA_SOURCE, esrc3))
+        assert s3.handle_event(pr_sel_req(c3.cid, edev3, proto.IFACE_EXT_DATA_CONTROL_DEVICE_V1, proto.REQ_EXT_DATA_CONTROL_DEVICE_V1_SET_SELECTION, esrc3))
+        assert s3.clipboard_source == esrc3
+        assert s3.handle_event(pr_sel_req(c3.cid, edev3, proto.IFACE_EXT_DATA_CONTROL_DEVICE_V1, proto.REQ_EXT_DATA_CONTROL_DEVICE_V1_SET_PRIMARY_SELECTION, esrc3))
+        assert s3.primary_source == 0u64
+        assert s3.sources[0].used
+        assert pr_read_posted_error(disp, c3.cli_fd) == proto.ENUM_EXT_DATA_CONTROL_DEVICE_V1_ERROR_USED_SOURCE.to_i32()
+        pr_drop_client(c3)
+
+        // ext: set_primary_selection then set_selection -> USED_SOURCE.
+        let c4 = pr_new_client(disp)
+        let edev4 = pr_res(c4, proto.IFACE_EXT_DATA_CONTROL_DEVICE_V1, 1u32)
+        let esrc4 = pr_res(c4, proto.IFACE_EXT_DATA_CONTROL_SOURCE_V1, 1u32)
+        let s4 = handlers.SelectionState.new()
+        assert s4.handle_event(pr_new_id_req(c4.cid, 1u64, proto.IFACE_EXT_DATA_CONTROL_MANAGER_V1, proto.REQ_EXT_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, edev4))
+        assert s4.handle_event(pr_new_id_req(c4.cid, 2u64, proto.IFACE_EXT_DATA_CONTROL_MANAGER_V1, proto.REQ_EXT_DATA_CONTROL_MANAGER_V1_CREATE_DATA_SOURCE, esrc4))
+        assert s4.handle_event(pr_sel_req(c4.cid, edev4, proto.IFACE_EXT_DATA_CONTROL_DEVICE_V1, proto.REQ_EXT_DATA_CONTROL_DEVICE_V1_SET_PRIMARY_SELECTION, esrc4))
+        assert s4.primary_source == esrc4
+        assert s4.handle_event(pr_sel_req(c4.cid, edev4, proto.IFACE_EXT_DATA_CONTROL_DEVICE_V1, proto.REQ_EXT_DATA_CONTROL_DEVICE_V1_SET_SELECTION, esrc4))
+        assert s4.clipboard_source == 0u64
+        assert s4.sources[0].used
+        assert pr_read_posted_error(disp, c4.cli_fd) == proto.ENUM_EXT_DATA_CONTROL_DEVICE_V1_ERROR_USED_SOURCE.to_i32()
+        pr_drop_client(c4)
+
+        disp.destroy()
+    }
+}
+
+test "selection primary rejects stale serials for zwp and gtk without cancelling current source" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+        let c = pr_new_client(disp)
+        let dev_zp = pr_res(c, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_V1, 1u32)
+        let dev_gp = pr_res(c, proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE, 1u32)
+        let z1 = pr_res(c, proto.IFACE_ZWP_PRIMARY_SELECTION_SOURCE_V1, 1u32)
+        let z2 = pr_res(c, proto.IFACE_ZWP_PRIMARY_SELECTION_SOURCE_V1, 1u32)
+        let g1 = pr_res(c, proto.IFACE_GTK_PRIMARY_SELECTION_SOURCE, 1u32)
+        let g2 = pr_res(c, proto.IFACE_GTK_PRIMARY_SELECTION_SOURCE, 1u32)
+        let s = handlers.SelectionState.new()
+        assert s.handle_event(pr_new_id_req(c.cid, 1u64, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1, proto.REQ_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1_GET_DEVICE, dev_zp))
+        assert s.handle_event(pr_new_id_req(c.cid, 2u64, proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE_MANAGER, proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_MANAGER_GET_DEVICE, dev_gp))
+        assert s.handle_event(pr_new_id_req(c.cid, 3u64, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1, proto.REQ_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1_CREATE_SOURCE, z1))
+        assert s.handle_event(pr_new_id_req(c.cid, 4u64, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1, proto.REQ_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1_CREATE_SOURCE, z2))
+        assert s.handle_event(pr_new_id_req(c.cid, 5u64, proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE_MANAGER, proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_MANAGER_CREATE_SOURCE, g1))
+        assert s.handle_event(pr_new_id_req(c.cid, 6u64, proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE_MANAGER, proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_MANAGER_CREATE_SOURCE, g2))
+
+        assert s.handle_event(pr_set_sel_serial_req(c.cid, dev_zp, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_V1, proto.REQ_ZWP_PRIMARY_SELECTION_DEVICE_V1_SET_SELECTION, z1, 100u32))
+        assert s.primary_source == z1
+        assert s.last_input_serial == 100u32
+        assert s.sources[0].used
+        let zp_offers = s.offers.len()
+
+        // Stale zp serial: primary unchanged, new source not used, no rebroadcast.
+        assert s.handle_event(pr_set_sel_serial_req(c.cid, dev_zp, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_V1, proto.REQ_ZWP_PRIMARY_SELECTION_DEVICE_V1_SET_SELECTION, z2, 50u32))
+        assert s.primary_source == z1
+        assert s.last_input_serial == 100u32
+        assert !s.sources[1].used
+        assert s.offers.len() == zp_offers
+
+        // Newer zp serial accepted.
+        assert s.handle_event(pr_set_sel_serial_req(c.cid, dev_zp, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_V1, proto.REQ_ZWP_PRIMARY_SELECTION_DEVICE_V1_SET_SELECTION, z2, 120u32))
+        assert s.primary_source == z2
+        assert s.last_input_serial == 120u32
+        assert s.sources[1].used
+        assert pr_has_offer(s, dev_zp, z2, true, false)
+
+        assert s.handle_event(pr_set_sel_serial_req(c.cid, dev_gp, proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE, proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_SET_SELECTION, g1, 130u32))
+        assert s.primary_source == g1
+        assert s.last_input_serial == 130u32
+        assert s.sources[2].used
+        let gtk_offers = s.offers.len()
+
+        // Stale gtk serial: primary unchanged, new source not used, no rebroadcast.
+        assert s.handle_event(pr_set_sel_serial_req(c.cid, dev_gp, proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE, proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_SET_SELECTION, g2, 125u32))
+        assert s.primary_source == g1
+        assert s.last_input_serial == 130u32
+        assert !s.sources[3].used
+        assert s.offers.len() == gtk_offers
+
+        // Newer gtk serial accepted.
+        assert s.handle_event(pr_set_sel_serial_req(c.cid, dev_gp, proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE, proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_SET_SELECTION, g2, 140u32))
+        assert s.primary_source == g2
+        assert s.last_input_serial == 140u32
+        assert s.sources[3].used
+        assert pr_has_offer(s, dev_gp, g2, true, false)
+        assert pr_read_posted_error(disp, c.cli_fd) == -1i32
+
+        pr_drop_client(c)
+        disp.destroy()
+    }
+}
+
+test "selection primary closes unknown-offer fd and queues pending receives for zwp and gtk" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+        let c = pr_new_client(disp)
+        let dev_zp = pr_res(c, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_V1, 1u32)
+        let dev_gp = pr_res(c, proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE, 1u32)
+        let src_zp = pr_res(c, proto.IFACE_ZWP_PRIMARY_SELECTION_SOURCE_V1, 1u32)
+        let src_gp = pr_res(c, proto.IFACE_GTK_PRIMARY_SELECTION_SOURCE, 1u32)
+
+        let s = handlers.SelectionState.new()
+        assert s.handle_event(pr_new_id_req(c.cid, 1u64, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1, proto.REQ_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1_GET_DEVICE, dev_zp))
+        assert s.handle_event(pr_new_id_req(c.cid, 2u64, proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE_MANAGER, proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_MANAGER_GET_DEVICE, dev_gp))
+        assert s.handle_event(pr_new_id_req(c.cid, 3u64, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1, proto.REQ_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1_CREATE_SOURCE, src_zp))
+        assert s.handle_event(pr_str_req(c.cid, src_zp, proto.IFACE_ZWP_PRIMARY_SELECTION_SOURCE_V1, proto.REQ_ZWP_PRIMARY_SELECTION_SOURCE_V1_OFFER, "text/plain"))
+        assert s.handle_event(pr_set_sel_serial_req(c.cid, dev_zp, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_V1, proto.REQ_ZWP_PRIMARY_SELECTION_DEVICE_V1_SET_SELECTION, src_zp, 1u32))
+        let zp_offer = pr_find_offer(s, dev_zp, src_zp, true, false)
+        assert zp_offer != 0u64
+
+        let bad0: i32 = 0i32
+        let bad1: i32 = 0i32
+        pr_pair(mut bad0, mut bad1)
+        assert s.handle_event(pr_str_fd_req(c.cid, zp_offer + 888888u64, proto.IFACE_ZWP_PRIMARY_SELECTION_OFFER_V1, proto.REQ_ZWP_PRIMARY_SELECTION_OFFER_V1_RECEIVE, "text/plain", bad0))
+        assert s.pending_receives.is_empty()
+        assert !pr_fd_open(bad0)
+        assert pr_fd_open(bad1)
+        pr_close(bad1)
+
+        let ok0: i32 = 0i32
+        let ok1: i32 = 0i32
+        pr_pair(mut ok0, mut ok1)
+        assert s.handle_event(pr_str_fd_req(c.cid, zp_offer, proto.IFACE_ZWP_PRIMARY_SELECTION_OFFER_V1, proto.REQ_ZWP_PRIMARY_SELECTION_OFFER_V1_RECEIVE, "text/plain", ok0))
+        assert s.pending_receives.len() == 1u64
+        assert s.pending_receives[0].source_id == src_zp
+        assert s.pending_receives[0].is_primary
+        assert !s.pending_receives[0].is_internal
+        assert s.pending_receives[0].mime == "text/plain"
+        assert s.pending_receives[0].fd == ok0
+        assert pr_fd_open(ok0)
+        pr_close(ok0)
+        pr_close(ok1)
+        s.pending_receives.clear()
+
+        // gtk primary path mirrors the same receive semantics.
+        assert s.handle_event(pr_new_id_req(c.cid, 4u64, proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE_MANAGER, proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_MANAGER_CREATE_SOURCE, src_gp))
+        assert s.handle_event(pr_str_req(c.cid, src_gp, proto.IFACE_GTK_PRIMARY_SELECTION_SOURCE, proto.REQ_GTK_PRIMARY_SELECTION_SOURCE_OFFER, "text/html"))
+        assert s.handle_event(pr_set_sel_serial_req(c.cid, dev_gp, proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE, proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_SET_SELECTION, src_gp, 2u32))
+        let gp_offer = pr_find_offer(s, dev_gp, src_gp, true, false)
+        assert gp_offer != 0u64
+
+        let gbad0: i32 = 0i32
+        let gbad1: i32 = 0i32
+        pr_pair(mut gbad0, mut gbad1)
+        assert s.handle_event(pr_str_fd_req(c.cid, gp_offer + 777777u64, proto.IFACE_GTK_PRIMARY_SELECTION_OFFER, proto.REQ_GTK_PRIMARY_SELECTION_OFFER_RECEIVE, "text/html", gbad0))
+        assert s.pending_receives.is_empty()
+        assert !pr_fd_open(gbad0)
+        assert pr_fd_open(gbad1)
+        pr_close(gbad1)
+
+        let gok0: i32 = 0i32
+        let gok1: i32 = 0i32
+        pr_pair(mut gok0, mut gok1)
+        assert s.handle_event(pr_str_fd_req(c.cid, gp_offer, proto.IFACE_GTK_PRIMARY_SELECTION_OFFER, proto.REQ_GTK_PRIMARY_SELECTION_OFFER_RECEIVE, "text/html", gok0))
+        assert s.pending_receives.len() == 1u64
+        assert s.pending_receives[0].source_id == src_gp
+        assert s.pending_receives[0].is_primary
+        assert s.pending_receives[0].mime == "text/html"
+        assert s.pending_receives[0].fd == gok0
+        assert pr_fd_open(gok0)
+        pr_close(gok0)
+        pr_close(gok1)
+        s.pending_receives.clear()
+
+        pr_drop_client(c)
+        disp.destroy()
+    }
+}
+
+test "selection primary disconnect clears primary source, dnd, offers and pending receives" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+        let ca = pr_new_client(disp)
+        let cb = pr_new_client(disp)
+        let src_a = pr_res(ca, proto.IFACE_ZWP_PRIMARY_SELECTION_SOURCE_V1, 1u32)
+        let dev_b = pr_res(cb, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_V1, 1u32)
+
+        let s = handlers.SelectionState.new()
+        assert s.handle_event(pr_new_id_req(ca.cid, 1u64, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1, proto.REQ_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1_CREATE_SOURCE, src_a))
+        assert s.handle_event(pr_str_req(ca.cid, src_a, proto.IFACE_ZWP_PRIMARY_SELECTION_SOURCE_V1, proto.REQ_ZWP_PRIMARY_SELECTION_SOURCE_V1_OFFER, "text/plain"))
+        assert s.handle_event(pr_new_id_req(cb.cid, 2u64, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1, proto.REQ_ZWP_PRIMARY_SELECTION_DEVICE_MANAGER_V1_GET_DEVICE, dev_b))
+        assert s.handle_event(pr_set_sel_serial_req(cb.cid, dev_b, proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_V1, proto.REQ_ZWP_PRIMARY_SELECTION_DEVICE_V1_SET_SELECTION, src_a, 1u32))
+        assert s.primary_source == src_a
+        let offer_b = pr_find_offer(s, dev_b, src_a, true, false)
+        assert offer_b != 0u64
+
+        let fd0: i32 = 0i32
+        let fd1: i32 = 0i32
+        pr_pair(mut fd0, mut fd1)
+        assert s.handle_event(pr_str_fd_req(cb.cid, offer_b, proto.IFACE_ZWP_PRIMARY_SELECTION_OFFER_V1, proto.REQ_ZWP_PRIMARY_SELECTION_OFFER_V1_RECEIVE, "text/plain", fd0))
+        assert s.pending_receives.len() == 1u64
+        assert pr_fd_open(fd0)
+        s.active_dnd_source = src_a
+        s.active_dnd_origin = 999u64
+
+        // Disconnect source owner A: primary selection, DnD, offers and pending receive cleared.
+        assert !s.handle_event(pr_disconnect_ev(ca.cid))
+        assert s.active_dnd_source == 0u64
+        assert s.active_dnd_origin == 0u64
+        assert s.primary_source == 0u64
+        assert s.sources.is_empty()
+        assert s.offers.is_empty()
+        assert s.pending_receives.is_empty()
+        assert !pr_fd_open(fd0)
+        assert pr_fd_open(fd1)
+        assert s.zwp_primary_devices.len() == 1u64
+        assert s.zwp_primary_devices[0] == dev_b
+        pr_close(fd1)
+
+        // Internal primary offer owned by B's device: disconnect B clears offer and pending receive.
+        s.primary_internal = true
+        s.primary_internal_mimes = ["text/plain"]
+        s.broadcast_selection(true)
+        assert pr_has_offer(s, dev_b, 0u64, true, true)
+        let internal_offer = pr_find_offer(s, dev_b, 0u64, true, true)
+        assert internal_offer != 0u64
+        let fd2: i32 = 0i32
+        let fd3: i32 = 0i32
+        pr_pair(mut fd2, mut fd3)
+        assert s.handle_event(pr_str_fd_req(cb.cid, internal_offer, proto.IFACE_ZWP_PRIMARY_SELECTION_OFFER_V1, proto.REQ_ZWP_PRIMARY_SELECTION_OFFER_V1_RECEIVE, "text/plain", fd2))
+        assert s.pending_receives.len() == 1u64
+        assert s.pending_receives[0].is_primary
+        assert s.pending_receives[0].is_internal
+        s.active_dnd_source = 0x2222u64
+        s.active_dnd_origin = 0x3333u64
+        assert !s.handle_event(pr_disconnect_ev(cb.cid))
+        assert s.active_dnd_source == 0u64
+        assert s.active_dnd_origin == 0u64
+        assert s.zwp_primary_devices.is_empty()
+        assert !s.device_clients.contains(dev_b)
+        assert s.offers.is_empty()
+        assert s.pending_receives.is_empty()
+        assert !pr_fd_open(fd2)
+        assert pr_fd_open(fd3)
+        assert s.primary_internal
+        pr_close(fd3)
+
+        pr_drop_client(ca)
+        pr_drop_client(cb)
+        disp.destroy()
+    }
+}

@@ -1,0 +1,547 @@
+namespace vein
+
+priv struct CbTestClient {
+    cid: u64
+    cli_fd: i32
+}
+
+priv fn cb_new_client(disp: wl.Display) -> CbTestClient needs { VeinSys, vein.loop.VeinLoopSys } {
+    let srv_fd: i32 = -1i32
+    let cli_fd: i32 = -1i32
+    assert vein.loop.VeinLoopSys.test_socketpair(mut srv_fd, mut cli_fd) == 0i32
+    let cid = disp.create_client_fd(srv_fd, wl.CAP_DEFAULT)
+    assert cid != 0u64
+    CbTestClient { cid: cid, cli_fd: cli_fd }
+}
+
+priv fn cb_drop_client(c: CbTestClient) needs { vein.loop.VeinLoopSys } {
+    if c.cli_fd >= 0i32 {
+        vein.loop.VeinLoopSys.close_fd(c.cli_fd)
+    }
+}
+
+priv fn cb_res(c: CbTestClient, iface_idx: u32, version: u32) -> u64 needs { VeinSys } {
+    let obj = wl.create_server_resource(c.cid, iface_idx, version)
+    assert obj != 0u64
+    obj
+}
+
+priv fn cb_pair(mut fd0: i32, mut fd1: i32) needs { vein.loop.VeinLoopSys } {
+    assert vein.loop.VeinLoopSys.test_socketpair(mut fd0, mut fd1) == 0i32
+}
+
+priv fn cb_close(fd: i32) needs { vein.loop.VeinLoopSys } {
+    if fd >= 0i32 {
+        vein.loop.VeinLoopSys.close_fd(fd)
+    }
+}
+
+priv fn cb_fd_open(fd: i32) -> bool needs { std.os.Libc } {
+    if fd < 0i32 { return false }
+    let ok: bool = try {
+        let _ = std.os.Libc.fcntl(fd, std.os.F_GETFL, 0)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+    ok
+}
+
+priv fn cb_read_u32_le(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1u64].to_u32() << 8u32)
+        | (buf[off + 2u64].to_u32() << 16u32)
+        | (buf[off + 3u64].to_u32() << 24u32)
+}
+
+// Reads posted wl_display.error wire events from the client socket after flushing.
+// Scans the message stream so earlier broadcast events do not hide the error.
+priv fn cb_read_posted_error(disp: wl.Display, cli_fd: i32) -> i32 needs { VeinSys, std.os.Libc } {
+    disp.flush()
+    std.os.fcntl_nonblocking(cli_fd, true) ?? ()
+    let buf: Vec<u8> = std.Vec.filled(4096u64, 0u8)
+    let n: i64 = try {
+        std.os.Libc.read(cli_fd, mut buf.slice_mut(0u64, 4096u64))?
+    } catch {
+        std.os.Errno { .. } => 0i64,
+    }
+    let total = if n > 0i64 { n.to_u64() } else { 0u64 }
+    let pos = 0u64
+    while pos + 8u64 <= total {
+        let obj_id = cb_read_u32_le(buf.view_of(), pos)
+        let hdr = cb_read_u32_le(buf.view_of(), pos + 4u64)
+        let opcode = hdr & 0xFFFFu32
+        let sz = (hdr >> 16u32).to_u64()
+        if sz < 8u64 || pos + sz > total { break }
+        if obj_id == 1u32 && opcode == 0u32 && sz >= 16u64 {
+            return cb_read_u32_le(buf.view_of(), pos + 12u64).to_i32()
+        }
+        pos = pos + sz
+    }
+    -1i32
+}
+
+priv fn cb_raw_req(client_id: u64, obj_id: u64, iface_idx: u32, opcode: u32) -> wl.RawEvent {
+    let raw = wl.RawEvent.zero()
+    raw.kind = wl.EV_REQUEST
+    raw.iface_idx = iface_idx
+    raw.opcode = opcode
+    raw.client_id = client_id
+    raw.obj_id = obj_id
+    raw
+}
+
+priv fn cb_req(client_id: u64, obj_id: u64, iface_idx: u32, opcode: u32, args: [wl.RawArg]) -> wl.WlEvent {
+    let raw = cb_raw_req(client_id, obj_id, iface_idx, opcode)
+    raw.arg_count = args.len().to_u32()
+    for i in 0..args.len() {
+        raw.args[i] = args[i]
+    }
+    wl.WlEvent { raw: raw, payload: [] }
+}
+
+priv fn cb_new_id_req(
+    client_id: u64,
+    mgr_obj: u64,
+    iface_idx: u32,
+    opcode: u32,
+    new_obj: u64,
+) -> wl.WlEvent {
+    let raw = cb_raw_req(client_id, mgr_obj, iface_idx, opcode)
+    raw.new_obj_id = new_obj
+    raw.arg_count = 1u32
+    raw.args[0].kind = wl.ARG_NEW_ID
+    raw.args[0].obj_id = new_obj
+    wl.WlEvent { raw: raw, payload: [] }
+}
+
+priv fn cb_str_req(client_id: u64, obj_id: u64, iface_idx: u32, opcode: u32, s: str) -> wl.WlEvent {
+    let raw = cb_raw_req(client_id, obj_id, iface_idx, opcode)
+    raw.arg_count = 1u32
+    let payload: Vec<u8> = []
+    for i in 0..s.len() {
+        payload.push(s.byte(i))
+    }
+    raw.args[0].kind = wl.ARG_STR
+    raw.args[0].offset = 0u32
+    raw.args[0].len = s.len().to_u32()
+    wl.WlEvent { raw: raw, payload: payload }
+}
+
+priv fn cb_str_fd_req(client_id: u64, obj_id: u64, iface_idx: u32, opcode: u32, s: str, fd: i32) -> wl.WlEvent {
+    let raw = cb_raw_req(client_id, obj_id, iface_idx, opcode)
+    raw.arg_count = 2u32
+    let payload: Vec<u8> = []
+    for i in 0..s.len() {
+        payload.push(s.byte(i))
+    }
+    raw.args[0].kind = wl.ARG_STR
+    raw.args[0].offset = 0u32
+    raw.args[0].len = s.len().to_u32()
+    raw.args[1] = wl.RawArg.fd(fd)
+    wl.WlEvent { raw: raw, payload: payload }
+}
+
+priv fn cb_set_sel_serial_req(
+    client_id: u64,
+    obj_id: u64,
+    iface_idx: u32,
+    opcode: u32,
+    src: u64,
+    serial: u32,
+) -> wl.WlEvent {
+    cb_req(client_id, obj_id, iface_idx, opcode, [wl.RawArg.obj(src), wl.RawArg.uint(serial)])
+}
+
+priv fn cb_sel_req(client_id: u64, obj_id: u64, iface_idx: u32, opcode: u32, src: u64) -> wl.WlEvent {
+    cb_req(client_id, obj_id, iface_idx, opcode, [wl.RawArg.obj(src)])
+}
+
+priv fn cb_disconnect_ev(client_id: u64) -> wl.WlEvent {
+    let raw = wl.RawEvent.zero()
+    raw.kind = wl.EV_CLIENT_DISCONNECT
+    raw.client_id = client_id
+    wl.WlEvent { raw: raw, payload: [] }
+}
+
+priv fn cb_has_offer(
+    s: handlers.SelectionState,
+    device_id: u64,
+    source_id: u64,
+    is_primary: bool,
+    is_internal: bool,
+) -> bool {
+    for o in s.offers {
+        if o.device_id == device_id && o.source_id == source_id
+            && o.is_primary == is_primary && o.is_internal == is_internal {
+            return true
+        }
+    }
+    false
+}
+
+priv fn cb_find_offer(
+    s: handlers.SelectionState,
+    device_id: u64,
+    source_id: u64,
+    is_primary: bool,
+    is_internal: bool,
+) -> u64 {
+    for o in s.offers {
+        if o.device_id == device_id && o.source_id == source_id
+            && o.is_primary == is_primary && o.is_internal == is_internal {
+            return o.obj_id
+        }
+    }
+    0u64
+}
+
+test "selection clipboard mirrors wl, wlr and ext sources across protocols" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+        let c = cb_new_client(disp)
+        let src_wl = cb_res(c, proto.IFACE_WL_DATA_SOURCE, 4u32)
+        let dev_wl = cb_res(c, proto.IFACE_WL_DATA_DEVICE, 4u32)
+        let dev_wlr2 = cb_res(c, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, 2u32)
+        let dev_wlr1 = cb_res(c, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, 1u32)
+        let dev_ext = cb_res(c, proto.IFACE_EXT_DATA_CONTROL_DEVICE_V1, 1u32)
+
+        let s = handlers.SelectionState.new()
+        assert s.handle_event(cb_new_id_req(c.cid, 1u64, proto.IFACE_WL_DATA_DEVICE_MANAGER, proto.REQ_WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE, src_wl))
+        assert s.handle_event(cb_str_req(c.cid, src_wl, proto.IFACE_WL_DATA_SOURCE, proto.REQ_WL_DATA_SOURCE_OFFER, "text/plain"))
+        assert s.handle_event(cb_new_id_req(c.cid, 2u64, proto.IFACE_WL_DATA_DEVICE_MANAGER, proto.REQ_WL_DATA_DEVICE_MANAGER_GET_DATA_DEVICE, dev_wl))
+        assert s.handle_event(cb_new_id_req(c.cid, 3u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, dev_wlr2))
+        assert s.handle_event(cb_new_id_req(c.cid, 4u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, dev_wlr1))
+        assert s.handle_event(cb_new_id_req(c.cid, 5u64, proto.IFACE_EXT_DATA_CONTROL_MANAGER_V1, proto.REQ_EXT_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, dev_ext))
+        assert s.offers.is_empty()
+
+        assert s.handle_event(cb_set_sel_serial_req(c.cid, dev_wl, proto.IFACE_WL_DATA_DEVICE, proto.REQ_WL_DATA_DEVICE_SET_SELECTION, src_wl, 50u32))
+        assert s.clipboard_source == src_wl
+        assert s.clipboard_changed
+        assert !s.clipboard_internal
+        assert s.last_input_serial == 50u32
+        assert s.sources.len() == 1u64
+        assert s.sources[0].used
+        assert s.sources[0].mimes.len() == 1u64
+        assert s.offers.len() == 4u64
+        assert cb_has_offer(s, dev_wl, src_wl, false, false)
+        assert cb_has_offer(s, dev_wlr2, src_wl, false, false)
+        assert cb_has_offer(s, dev_wlr1, src_wl, false, false)
+        assert cb_has_offer(s, dev_ext, src_wl, false, false)
+
+        // wlr source becomes clipboard and the wl device gets a fresh offer.
+        let src_wlr = cb_res(c, proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1, 1u32)
+        assert s.handle_event(cb_new_id_req(c.cid, 6u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_CREATE_DATA_SOURCE, src_wlr))
+        assert s.handle_event(cb_str_req(c.cid, src_wlr, proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1, proto.REQ_ZWLR_DATA_CONTROL_SOURCE_V1_OFFER, "text/html"))
+        assert s.handle_event(cb_sel_req(c.cid, dev_wlr2, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_SELECTION, src_wlr))
+        assert s.clipboard_source == src_wlr
+        assert cb_has_offer(s, dev_wl, src_wlr, false, false)
+        assert cb_has_offer(s, dev_ext, src_wlr, false, false)
+
+        // ext source becomes clipboard and mirrors to wl and wlr devices.
+        let src_ext = cb_res(c, proto.IFACE_EXT_DATA_CONTROL_SOURCE_V1, 1u32)
+        assert s.handle_event(cb_new_id_req(c.cid, 7u64, proto.IFACE_EXT_DATA_CONTROL_MANAGER_V1, proto.REQ_EXT_DATA_CONTROL_MANAGER_V1_CREATE_DATA_SOURCE, src_ext))
+        assert s.handle_event(cb_str_req(c.cid, src_ext, proto.IFACE_EXT_DATA_CONTROL_SOURCE_V1, proto.REQ_EXT_DATA_CONTROL_SOURCE_V1_OFFER, "image/png"))
+        assert s.handle_event(cb_sel_req(c.cid, dev_ext, proto.IFACE_EXT_DATA_CONTROL_DEVICE_V1, proto.REQ_EXT_DATA_CONTROL_DEVICE_V1_SET_SELECTION, src_ext))
+        assert s.clipboard_source == src_ext
+        assert cb_has_offer(s, dev_wl, src_ext, false, false)
+        assert cb_has_offer(s, dev_wlr1, src_ext, false, false)
+        assert cb_has_offer(s, dev_ext, src_ext, false, false)
+
+        cb_drop_client(c)
+        disp.destroy()
+    }
+}
+
+test "selection clipboard enforces used_source across wl, wlr and ext devices" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+
+        // wl_data_device used_source: second use of a source is a protocol error.
+        let c1 = cb_new_client(disp)
+        let src1 = cb_res(c1, proto.IFACE_WL_DATA_SOURCE, 4u32)
+        let src2 = cb_res(c1, proto.IFACE_WL_DATA_SOURCE, 4u32)
+        let dev1 = cb_res(c1, proto.IFACE_WL_DATA_DEVICE, 4u32)
+        let s1 = handlers.SelectionState.new()
+        assert s1.handle_event(cb_new_id_req(c1.cid, 1u64, proto.IFACE_WL_DATA_DEVICE_MANAGER, proto.REQ_WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE, src1))
+        assert s1.handle_event(cb_new_id_req(c1.cid, 2u64, proto.IFACE_WL_DATA_DEVICE_MANAGER, proto.REQ_WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE, src2))
+        assert s1.handle_event(cb_new_id_req(c1.cid, 3u64, proto.IFACE_WL_DATA_DEVICE_MANAGER, proto.REQ_WL_DATA_DEVICE_MANAGER_GET_DATA_DEVICE, dev1))
+        assert s1.handle_event(cb_set_sel_serial_req(c1.cid, dev1, proto.IFACE_WL_DATA_DEVICE, proto.REQ_WL_DATA_DEVICE_SET_SELECTION, src1, 1u32))
+        assert s1.handle_event(cb_set_sel_serial_req(c1.cid, dev1, proto.IFACE_WL_DATA_DEVICE, proto.REQ_WL_DATA_DEVICE_SET_SELECTION, src2, 2u32))
+        assert s1.clipboard_source == src2
+        assert s1.sources[0].used && s1.sources[1].used
+        assert s1.handle_event(cb_set_sel_serial_req(c1.cid, dev1, proto.IFACE_WL_DATA_DEVICE, proto.REQ_WL_DATA_DEVICE_SET_SELECTION, src1, 3u32))
+        assert s1.clipboard_source == src2
+        assert cb_read_posted_error(disp, c1.cli_fd) == proto.ENUM_WL_DATA_DEVICE_ERROR_USED_SOURCE.to_i32()
+        cb_drop_client(c1)
+
+        // zwlr_data_control_device_v1 used_source on set_selection.
+        let c2 = cb_new_client(disp)
+        let wsrc1 = cb_res(c2, proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1, 1u32)
+        let wdev = cb_res(c2, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, 2u32)
+        let s2 = handlers.SelectionState.new()
+        assert s2.handle_event(cb_new_id_req(c2.cid, 1u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_CREATE_DATA_SOURCE, wsrc1))
+        assert s2.handle_event(cb_new_id_req(c2.cid, 2u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, wdev))
+        assert s2.handle_event(cb_sel_req(c2.cid, wdev, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_SELECTION, wsrc1))
+        assert s2.clipboard_source == wsrc1
+        assert s2.handle_event(cb_sel_req(c2.cid, wdev, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_SELECTION, wsrc1))
+        assert s2.clipboard_source == wsrc1
+        assert cb_read_posted_error(disp, c2.cli_fd) == proto.ENUM_ZWLR_DATA_CONTROL_DEVICE_V1_ERROR_USED_SOURCE.to_i32()
+        cb_drop_client(c2)
+
+        // ext_data_control_device_v1 used_source on set_selection.
+        let c3 = cb_new_client(disp)
+        let esrc1 = cb_res(c3, proto.IFACE_EXT_DATA_CONTROL_SOURCE_V1, 1u32)
+        let edev = cb_res(c3, proto.IFACE_EXT_DATA_CONTROL_DEVICE_V1, 1u32)
+        let s3 = handlers.SelectionState.new()
+        assert s3.handle_event(cb_new_id_req(c3.cid, 1u64, proto.IFACE_EXT_DATA_CONTROL_MANAGER_V1, proto.REQ_EXT_DATA_CONTROL_MANAGER_V1_CREATE_DATA_SOURCE, esrc1))
+        assert s3.handle_event(cb_new_id_req(c3.cid, 2u64, proto.IFACE_EXT_DATA_CONTROL_MANAGER_V1, proto.REQ_EXT_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, edev))
+        assert s3.handle_event(cb_sel_req(c3.cid, edev, proto.IFACE_EXT_DATA_CONTROL_DEVICE_V1, proto.REQ_EXT_DATA_CONTROL_DEVICE_V1_SET_SELECTION, esrc1))
+        assert s3.clipboard_source == esrc1
+        assert s3.handle_event(cb_sel_req(c3.cid, edev, proto.IFACE_EXT_DATA_CONTROL_DEVICE_V1, proto.REQ_EXT_DATA_CONTROL_DEVICE_V1_SET_SELECTION, esrc1))
+        assert s3.clipboard_source == esrc1
+        assert cb_read_posted_error(disp, c3.cli_fd) == proto.ENUM_EXT_DATA_CONTROL_DEVICE_V1_ERROR_USED_SOURCE.to_i32()
+        cb_drop_client(c3)
+
+        disp.destroy()
+    }
+}
+
+test "selection clipboard rejects offer after set_selection on wlr/ext and ignores on wl" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+
+        // zwlr_data_control_source_v1.offer after set_selection -> INVALID_OFFER.
+        let c1 = cb_new_client(disp)
+        let wsrc = cb_res(c1, proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1, 1u32)
+        let wdev = cb_res(c1, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, 2u32)
+        let s1 = handlers.SelectionState.new()
+        assert s1.handle_event(cb_new_id_req(c1.cid, 1u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_CREATE_DATA_SOURCE, wsrc))
+        assert s1.handle_event(cb_str_req(c1.cid, wsrc, proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1, proto.REQ_ZWLR_DATA_CONTROL_SOURCE_V1_OFFER, "text/plain"))
+        assert s1.handle_event(cb_new_id_req(c1.cid, 2u64, proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, wdev))
+        assert s1.handle_event(cb_sel_req(c1.cid, wdev, proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_SELECTION, wsrc))
+        assert s1.sources[0].mimes.len() == 1u64
+        assert s1.handle_event(cb_str_req(c1.cid, wsrc, proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1, proto.REQ_ZWLR_DATA_CONTROL_SOURCE_V1_OFFER, "text/html"))
+        assert s1.sources[0].mimes.len() == 1u64
+        assert cb_read_posted_error(disp, c1.cli_fd) == proto.ENUM_ZWLR_DATA_CONTROL_SOURCE_V1_ERROR_INVALID_OFFER.to_i32()
+        cb_drop_client(c1)
+
+        // ext_data_control_source_v1.offer after set_selection -> INVALID_OFFER.
+        let c2 = cb_new_client(disp)
+        let esrc = cb_res(c2, proto.IFACE_EXT_DATA_CONTROL_SOURCE_V1, 1u32)
+        let edev = cb_res(c2, proto.IFACE_EXT_DATA_CONTROL_DEVICE_V1, 1u32)
+        let s2 = handlers.SelectionState.new()
+        assert s2.handle_event(cb_new_id_req(c2.cid, 1u64, proto.IFACE_EXT_DATA_CONTROL_MANAGER_V1, proto.REQ_EXT_DATA_CONTROL_MANAGER_V1_CREATE_DATA_SOURCE, esrc))
+        assert s2.handle_event(cb_str_req(c2.cid, esrc, proto.IFACE_EXT_DATA_CONTROL_SOURCE_V1, proto.REQ_EXT_DATA_CONTROL_SOURCE_V1_OFFER, "text/plain"))
+        assert s2.handle_event(cb_new_id_req(c2.cid, 2u64, proto.IFACE_EXT_DATA_CONTROL_MANAGER_V1, proto.REQ_EXT_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, edev))
+        assert s2.handle_event(cb_sel_req(c2.cid, edev, proto.IFACE_EXT_DATA_CONTROL_DEVICE_V1, proto.REQ_EXT_DATA_CONTROL_DEVICE_V1_SET_SELECTION, esrc))
+        assert s2.sources[0].mimes.len() == 1u64
+        assert s2.handle_event(cb_str_req(c2.cid, esrc, proto.IFACE_EXT_DATA_CONTROL_SOURCE_V1, proto.REQ_EXT_DATA_CONTROL_SOURCE_V1_OFFER, "text/html"))
+        assert s2.sources[0].mimes.len() == 1u64
+        assert cb_read_posted_error(disp, c2.cli_fd) == proto.ENUM_EXT_DATA_CONTROL_SOURCE_V1_ERROR_INVALID_OFFER.to_i32()
+        cb_drop_client(c2)
+
+        // wl_data_source has no INVALID_OFFER error: offer after set_selection is ignored.
+        let c3 = cb_new_client(disp)
+        let lsrc = cb_res(c3, proto.IFACE_WL_DATA_SOURCE, 4u32)
+        let ldev = cb_res(c3, proto.IFACE_WL_DATA_DEVICE, 4u32)
+        let s3 = handlers.SelectionState.new()
+        assert s3.handle_event(cb_new_id_req(c3.cid, 1u64, proto.IFACE_WL_DATA_DEVICE_MANAGER, proto.REQ_WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE, lsrc))
+        assert s3.handle_event(cb_str_req(c3.cid, lsrc, proto.IFACE_WL_DATA_SOURCE, proto.REQ_WL_DATA_SOURCE_OFFER, "text/plain"))
+        assert s3.handle_event(cb_new_id_req(c3.cid, 2u64, proto.IFACE_WL_DATA_DEVICE_MANAGER, proto.REQ_WL_DATA_DEVICE_MANAGER_GET_DATA_DEVICE, ldev))
+        assert s3.handle_event(cb_set_sel_serial_req(c3.cid, ldev, proto.IFACE_WL_DATA_DEVICE, proto.REQ_WL_DATA_DEVICE_SET_SELECTION, lsrc, 1u32))
+        assert s3.sources[0].mimes.len() == 1u64
+        assert s3.handle_event(cb_str_req(c3.cid, lsrc, proto.IFACE_WL_DATA_SOURCE, proto.REQ_WL_DATA_SOURCE_OFFER, "text/html"))
+        assert s3.sources[0].mimes.len() == 1u64
+        assert cb_read_posted_error(disp, c3.cli_fd) == -1i32
+        cb_drop_client(c3)
+
+        disp.destroy()
+    }
+}
+
+test "selection clipboard rejects stale wl_data_device serials" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+        let c = cb_new_client(disp)
+        let src1 = cb_res(c, proto.IFACE_WL_DATA_SOURCE, 4u32)
+        let src2 = cb_res(c, proto.IFACE_WL_DATA_SOURCE, 4u32)
+        let dev = cb_res(c, proto.IFACE_WL_DATA_DEVICE, 4u32)
+        let s = handlers.SelectionState.new()
+        assert s.handle_event(cb_new_id_req(c.cid, 1u64, proto.IFACE_WL_DATA_DEVICE_MANAGER, proto.REQ_WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE, src1))
+        assert s.handle_event(cb_new_id_req(c.cid, 2u64, proto.IFACE_WL_DATA_DEVICE_MANAGER, proto.REQ_WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE, src2))
+        assert s.handle_event(cb_new_id_req(c.cid, 3u64, proto.IFACE_WL_DATA_DEVICE_MANAGER, proto.REQ_WL_DATA_DEVICE_MANAGER_GET_DATA_DEVICE, dev))
+
+        assert s.handle_event(cb_set_sel_serial_req(c.cid, dev, proto.IFACE_WL_DATA_DEVICE, proto.REQ_WL_DATA_DEVICE_SET_SELECTION, src1, 10u32))
+        assert s.clipboard_source == src1
+        let offers_after_first = s.offers.len()
+        let mimes_count = s.sources[0].mimes.len()
+
+        // Stale serial must leave selection and source usage unchanged.
+        assert s.handle_event(cb_set_sel_serial_req(c.cid, dev, proto.IFACE_WL_DATA_DEVICE, proto.REQ_WL_DATA_DEVICE_SET_SELECTION, src2, 5u32))
+        assert s.clipboard_source == src1
+        assert s.last_input_serial == 10u32
+        assert !s.sources[1].used
+        assert s.offers.len() == offers_after_first
+        assert s.sources[0].mimes.len() == mimes_count
+
+        // Newer serial supersedes and marks the new source used.
+        assert s.handle_event(cb_set_sel_serial_req(c.cid, dev, proto.IFACE_WL_DATA_DEVICE, proto.REQ_WL_DATA_DEVICE_SET_SELECTION, src2, 11u32))
+        assert s.clipboard_source == src2
+        assert s.last_input_serial == 11u32
+        assert s.sources[1].used
+
+        cb_drop_client(c)
+        disp.destroy()
+    }
+}
+
+test "selection clipboard closes missing-offer fd, queues receives, and handles internal override" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+        let c = cb_new_client(disp)
+        let src = cb_res(c, proto.IFACE_WL_DATA_SOURCE, 4u32)
+        let dev = cb_res(c, proto.IFACE_WL_DATA_DEVICE, 4u32)
+        let dev_ext = cb_res(c, proto.IFACE_EXT_DATA_CONTROL_DEVICE_V1, 1u32)
+        let s = handlers.SelectionState.new()
+        assert s.handle_event(cb_new_id_req(c.cid, 1u64, proto.IFACE_WL_DATA_DEVICE_MANAGER, proto.REQ_WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE, src))
+        assert s.handle_event(cb_str_req(c.cid, src, proto.IFACE_WL_DATA_SOURCE, proto.REQ_WL_DATA_SOURCE_OFFER, "text/plain"))
+        assert s.handle_event(cb_new_id_req(c.cid, 2u64, proto.IFACE_WL_DATA_DEVICE_MANAGER, proto.REQ_WL_DATA_DEVICE_MANAGER_GET_DATA_DEVICE, dev))
+        assert s.handle_event(cb_new_id_req(c.cid, 3u64, proto.IFACE_EXT_DATA_CONTROL_MANAGER_V1, proto.REQ_EXT_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE, dev_ext))
+        assert s.handle_event(cb_set_sel_serial_req(c.cid, dev, proto.IFACE_WL_DATA_DEVICE, proto.REQ_WL_DATA_DEVICE_SET_SELECTION, src, 1u32))
+        let offer_id = cb_find_offer(s, dev, src, false, false)
+        assert offer_id != 0u64
+
+        // Unknown offer receive must close fd and not record a bogus pending receive.
+        let bad0: i32 = 0i32
+        let bad1: i32 = 0i32
+        cb_pair(mut bad0, mut bad1)
+        assert bad0 >= 0i32 && cb_fd_open(bad0)
+        assert s.handle_event(cb_str_fd_req(c.cid, offer_id + 999999u64, proto.IFACE_WL_DATA_OFFER, proto.REQ_WL_DATA_OFFER_RECEIVE, "text/plain", bad0))
+        assert s.pending_receives.is_empty()
+        assert !cb_fd_open(bad0)
+        assert cb_fd_open(bad1)
+        cb_close(bad1)
+
+        // Valid receive queues pending receive with source metadata and keeps fd open.
+        let ok0: i32 = 0i32
+        let ok1: i32 = 0i32
+        cb_pair(mut ok0, mut ok1)
+        assert s.handle_event(cb_str_fd_req(c.cid, offer_id, proto.IFACE_WL_DATA_OFFER, proto.REQ_WL_DATA_OFFER_RECEIVE, "text/plain", ok0))
+        assert s.pending_receives.len() == 1u64
+        assert s.pending_receives[0].source_id == src
+        assert !s.pending_receives[0].is_internal
+        assert !s.pending_receives[0].is_primary
+        assert s.pending_receives[0].mime == "text/plain"
+        assert s.pending_receives[0].fd == ok0
+        assert cb_fd_open(ok0)
+        cb_close(ok0)
+        cb_close(ok1)
+        s.pending_receives.clear()
+
+        // Internal clipboard override replaces external source and offers internal mimes.
+        s.set_internal_clipboard(["text/uri-list"])
+        assert s.clipboard_source == 0u64
+        assert s.clipboard_internal
+        assert s.clipboard_internal_mimes.len() == 1u64
+        assert s.clipboard_internal_mimes[0] == "text/uri-list"
+        assert cb_has_offer(s, dev, 0u64, false, true)
+        assert cb_has_offer(s, dev_ext, 0u64, false, true)
+
+        let internal_offer = cb_find_offer(s, dev_ext, 0u64, false, true)
+        assert internal_offer != 0u64
+        let in0: i32 = 0i32
+        let in1: i32 = 0i32
+        cb_pair(mut in0, mut in1)
+        assert s.handle_event(cb_str_fd_req(c.cid, internal_offer, proto.IFACE_EXT_DATA_CONTROL_OFFER_V1, proto.REQ_EXT_DATA_CONTROL_OFFER_V1_RECEIVE, "text/uri-list", in0))
+        assert s.pending_receives.len() == 1u64
+        assert s.pending_receives[0].source_id == 0u64
+        assert s.pending_receives[0].is_internal
+        assert !s.pending_receives[0].is_primary
+        assert s.pending_receives[0].mime == "text/uri-list"
+        assert cb_fd_open(in0)
+        cb_close(in0)
+        cb_close(in1)
+        s.pending_receives.clear()
+
+        // clear_clipboard drops internal selection and its mimes.
+        let offers_before_clear = s.offers.len()
+        s.clear_clipboard()
+        assert !s.clipboard_internal
+        assert s.clipboard_internal_mimes.is_empty()
+        assert s.clipboard_source == 0u64
+        assert s.offers.len() == offers_before_clear
+
+        cb_drop_client(c)
+        disp.destroy()
+    }
+}
+
+test "selection clipboard disconnect clears dnd, sources, offers, and pending receives" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+        let ca = cb_new_client(disp)
+        let cb = cb_new_client(disp)
+        let src_a = cb_res(ca, proto.IFACE_WL_DATA_SOURCE, 4u32)
+        let dev_b = cb_res(cb, proto.IFACE_WL_DATA_DEVICE, 4u32)
+        let s = handlers.SelectionState.new()
+        assert s.handle_event(cb_new_id_req(ca.cid, 1u64, proto.IFACE_WL_DATA_DEVICE_MANAGER, proto.REQ_WL_DATA_DEVICE_MANAGER_CREATE_DATA_SOURCE, src_a))
+        assert s.handle_event(cb_str_req(ca.cid, src_a, proto.IFACE_WL_DATA_SOURCE, proto.REQ_WL_DATA_SOURCE_OFFER, "text/plain"))
+        assert s.handle_event(cb_new_id_req(cb.cid, 2u64, proto.IFACE_WL_DATA_DEVICE_MANAGER, proto.REQ_WL_DATA_DEVICE_MANAGER_GET_DATA_DEVICE, dev_b))
+        assert s.handle_event(cb_set_sel_serial_req(cb.cid, dev_b, proto.IFACE_WL_DATA_DEVICE, proto.REQ_WL_DATA_DEVICE_SET_SELECTION, src_a, 1u32))
+        assert s.clipboard_source == src_a
+        let offer_b = cb_find_offer(s, dev_b, src_a, false, false)
+        assert offer_b != 0u64
+
+        let fd0: i32 = 0i32
+        let fd1: i32 = 0i32
+        cb_pair(mut fd0, mut fd1)
+        assert s.handle_event(cb_str_fd_req(cb.cid, offer_b, proto.IFACE_WL_DATA_OFFER, proto.REQ_WL_DATA_OFFER_RECEIVE, "text/plain", fd0))
+        assert s.pending_receives.len() == 1u64
+        assert cb_fd_open(fd0)
+        s.active_dnd_source = src_a
+        s.active_dnd_origin = 777u64
+
+        // Disconnect source owner A: source, clipboard, DnD, offers, and pending receive go away.
+        assert !s.handle_event(cb_disconnect_ev(ca.cid))
+        assert s.active_dnd_source == 0u64
+        assert s.active_dnd_origin == 0u64
+        assert s.clipboard_source == 0u64
+        assert s.sources.is_empty()
+        assert s.offers.is_empty()
+        assert s.pending_receives.is_empty()
+        assert !cb_fd_open(fd0)
+        assert cb_fd_open(fd1)
+        assert s.wl_devices.len() == 1u64
+        assert s.wl_devices[0] == dev_b
+        cb_close(fd1)
+
+        // Internal clipboard offer owned by B's device: disconnect B clears the offer/pending too.
+        s.set_internal_clipboard(["text/plain"])
+        assert cb_has_offer(s, dev_b, 0u64, false, true)
+        let internal_offer = cb_find_offer(s, dev_b, 0u64, false, true)
+        assert internal_offer != 0u64
+        let fd2: i32 = 0i32
+        let fd3: i32 = 0i32
+        cb_pair(mut fd2, mut fd3)
+        assert s.handle_event(cb_str_fd_req(cb.cid, internal_offer, proto.IFACE_WL_DATA_OFFER, proto.REQ_WL_DATA_OFFER_RECEIVE, "text/plain", fd2))
+        assert s.pending_receives.len() == 1u64
+        s.active_dnd_source = 0x1234u64
+        s.active_dnd_origin = 0x5678u64
+        assert !s.handle_event(cb_disconnect_ev(cb.cid))
+        assert s.active_dnd_source == 0u64
+        assert s.active_dnd_origin == 0u64
+        assert s.wl_devices.is_empty()
+        assert !s.device_clients.contains(dev_b)
+        assert s.offers.is_empty()
+        assert s.pending_receives.is_empty()
+        assert !cb_fd_open(fd2)
+        assert cb_fd_open(fd3)
+        assert s.clipboard_internal
+        cb_close(fd3)
+
+        cb_drop_client(ca)
+        cb_drop_client(cb)
+        disp.destroy()
+    }
+}
