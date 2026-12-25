@@ -116,16 +116,32 @@ typedef struct {
 
 static VeinDrmCtx *g_drms[VEIN_MAX_DRM_CTXS];
 static VeinGbmCtx *g_gbms[VEIN_MAX_GBM_DEVS];
-static VeinDrmCtx *g_active_flip_ctx = NULL;
+static uint32_t g_drm_gens[VEIN_MAX_DRM_CTXS];
+static uint32_t g_gbm_gens[VEIN_MAX_GBM_DEVS];
+static _Thread_local VeinDrmCtx *g_active_flip_ctx = NULL;
+
+static uint32_t next_generation(uint32_t gen) {
+    gen++;
+    if (gen == 0u) gen = 1u;
+    return gen;
+}
 
 static VeinDrmCtx *drm_lookup(uint64_t drm_id) {
-    if (drm_id == 0 || drm_id > VEIN_MAX_DRM_CTXS) return NULL;
-    return g_drms[drm_id - 1u];
+    uint32_t slot_plus_one = (uint32_t)(drm_id & 0xffffffffu);
+    uint32_t gen = (uint32_t)(drm_id >> 32);
+    if (slot_plus_one == 0u || slot_plus_one > VEIN_MAX_DRM_CTXS) return NULL;
+    uint32_t slot = slot_plus_one - 1u;
+    if (gen == 0u || g_drm_gens[slot] != gen) return NULL;
+    return g_drms[slot];
 }
 
 static VeinGbmCtx *gbm_lookup(uint64_t gbm_id) {
-    if (gbm_id == 0 || gbm_id > VEIN_MAX_GBM_DEVS) return NULL;
-    return g_gbms[gbm_id - 1u];
+    uint32_t slot_plus_one = (uint32_t)(gbm_id & 0xffffffffu);
+    uint32_t gen = (uint32_t)(gbm_id >> 32);
+    if (slot_plus_one == 0u || slot_plus_one > VEIN_MAX_GBM_DEVS) return NULL;
+    uint32_t slot = slot_plus_one - 1u;
+    if (gen == 0u || g_gbm_gens[slot] != gen) return NULL;
+    return g_gbms[slot];
 }
 
 static void copy_str_z(uint8_t *dst, size_t cap, const char *src) {
@@ -378,16 +394,24 @@ uint64_t vein_drm_open_fd(int32_t fd) {
     if (drmSetClientCap(fd, DRM_CLIENT_CAP_ATOMIC, 1) == 0) {
         ctx->atomic_ok = 1;
     }
+    uint32_t gen = g_drm_gens[slot];
+    if (gen == 0u) gen = 1u;
+    g_drm_gens[slot] = gen;
     g_drms[slot] = ctx;
-    vein_drm_snapshot_state((uint64_t)(slot + 1u));
-    return (uint64_t)(slot + 1u);
+    uint64_t drm_id = ((uint64_t)gen << 32) | (uint64_t)(slot + 1u);
+    vein_drm_snapshot_state(drm_id);
+    return drm_id;
 }
 
 static void destroy_cursor_buf(int fd, CursorBuf *cb);
 
 void vein_drm_close(uint64_t drm_id) {
-    if (drm_id == 0 || drm_id > VEIN_MAX_DRM_CTXS) return;
-    VeinDrmCtx *ctx = g_drms[drm_id - 1u];
+    uint32_t slot_plus_one = (uint32_t)(drm_id & 0xffffffffu);
+    uint32_t gen = (uint32_t)(drm_id >> 32);
+    if (slot_plus_one == 0u || slot_plus_one > VEIN_MAX_DRM_CTXS) return;
+    uint32_t slot = slot_plus_one - 1u;
+    if (gen == 0u || g_drm_gens[slot] != gen) return;
+    VeinDrmCtx *ctx = g_drms[slot];
     if (!ctx) return;
     if (!ctx->restored) {
         vein_drm_restore_state(drm_id);
@@ -400,7 +424,8 @@ void vein_drm_close(uint64_t drm_id) {
             vein_drm_rm_fb(drm_id, ctx->dmabuf_fbs[i].fb_id);
         }
     }
-    g_drms[drm_id - 1u] = NULL;
+    g_drms[slot] = NULL;
+    g_drm_gens[slot] = next_generation(gen);
     free(ctx);
 }
 
@@ -755,10 +780,14 @@ int32_t vein_drm_set_hdr_metadata(uint64_t drm_id, uint32_t connector_id, uint32
             hm.metadata_type = 0u; // HDMI_STATIC_METADATA_TYPE1
             hm.hdmi_metadata_type1.eotf = (uint8_t)meta->eotf;
             hm.hdmi_metadata_type1.metadata_type = 0u;
-            hm.hdmi_metadata_type1.max_display_mastering_luminance = (uint16_t)meta->max_luma;
-            hm.hdmi_metadata_type1.min_display_mastering_luminance = (uint16_t)meta->min_luma_0001;
-            hm.hdmi_metadata_type1.max_cll = (uint16_t)meta->max_cll;
-            hm.hdmi_metadata_type1.max_fall = (uint16_t)meta->max_fall;
+            hm.hdmi_metadata_type1.max_display_mastering_luminance =
+                (uint16_t)(meta->max_luma > UINT16_MAX ? UINT16_MAX : meta->max_luma);
+            hm.hdmi_metadata_type1.min_display_mastering_luminance =
+                (uint16_t)(meta->min_luma_0001 > UINT16_MAX ? UINT16_MAX : meta->min_luma_0001);
+            hm.hdmi_metadata_type1.max_cll =
+                (uint16_t)(meta->max_cll > UINT16_MAX ? UINT16_MAX : meta->max_cll);
+            hm.hdmi_metadata_type1.max_fall =
+                (uint16_t)(meta->max_fall > UINT16_MAX ? UINT16_MAX : meta->max_fall);
             if (drmModeCreatePropertyBlob(ctx->fd, &hm, sizeof(hm), &blob_id) != 0 || blob_id == 0u) {
                 drmModeAtomicFree(req);
                 return -ENOMEM;
@@ -837,7 +866,7 @@ int32_t vein_drm_set_ctm(uint64_t drm_id, uint32_t crtc_id, const int64_t *matri
     for (int i = 0; i < 9; i++) {
         // S31.32 sign-magnitude format
         int64_t v = matrix9[i];
-        if (v < 0) ctm.matrix[i] = ((uint64_t)(-v)) | (1ull << 63);
+        if (v < 0) ctm.matrix[i] = ((uint64_t)(-(v + 1)) + 1ull) | (1ull << 63);
         else ctm.matrix[i] = (uint64_t)v;
     }
     uint32_t blob_id = 0u;
@@ -899,6 +928,16 @@ int32_t vein_drm_atomic_modeset_commit(
     uint32_t p_plane_cy = find_prop_id(ctx->fd, plane_id, DRM_MODE_OBJECT_PLANE, "CRTC_Y");
     uint32_t p_plane_cw = find_prop_id(ctx->fd, plane_id, DRM_MODE_OBJECT_PLANE, "CRTC_W");
     uint32_t p_plane_ch = find_prop_id(ctx->fd, plane_id, DRM_MODE_OBJECT_PLANE, "CRTC_H");
+
+    if (p_conn_crtc == 0u || p_crtc_active == 0u || p_crtc_mode == 0u ||
+        p_plane_fb == 0u || p_plane_crtc == 0u || p_plane_sx == 0u ||
+        p_plane_sy == 0u || p_plane_sw == 0u || p_plane_sh == 0u ||
+        p_plane_cx == 0u || p_plane_cy == 0u || p_plane_cw == 0u ||
+        p_plane_ch == 0u) {
+        drmModeDestroyPropertyBlob(ctx->fd, mode_blob);
+        drmModeAtomicFree(req);
+        return -ENOTSUP;
+    }
 
     drmModeAtomicAddProperty(req, connector_id, p_conn_crtc, crtc_id);
     drmModeAtomicAddProperty(req, crtc_id, p_crtc_active, 1u);
@@ -963,9 +1002,10 @@ int32_t vein_drm_handle_events(uint64_t drm_id) {
     memset(&evctx, 0, sizeof(evctx));
     evctx.version = 3;
     evctx.page_flip_handler2 = on_page_flip;
+    VeinDrmCtx *prev_ctx = g_active_flip_ctx;
     g_active_flip_ctx = ctx;
     int rc = drmHandleEvent(ctx->fd, &evctx);
-    g_active_flip_ctx = NULL;
+    g_active_flip_ctx = prev_ctx;
     return rc < 0 ? -errno : 1;
 }
 
@@ -1863,15 +1903,23 @@ uint64_t vein_gbm_create_device(int32_t drm_fd) {
     }
     ctx->dev = dev;
     ctx->next_bo_id = 1u;
+    uint32_t gen = g_gbm_gens[slot];
+    if (gen == 0u) gen = 1u;
+    g_gbm_gens[slot] = gen;
     g_gbms[slot] = ctx;
-    return (uint64_t)(slot + 1u);
+    return ((uint64_t)gen << 32) | (uint64_t)(slot + 1u);
 }
 
 void vein_gbm_destroy_device(uint64_t gbm_id) {
-    if (gbm_id == 0 || gbm_id > VEIN_MAX_GBM_DEVS) return;
-    VeinGbmCtx *ctx = g_gbms[gbm_id - 1u];
+    uint32_t slot_plus_one = (uint32_t)(gbm_id & 0xffffffffu);
+    uint32_t gen = (uint32_t)(gbm_id >> 32);
+    if (slot_plus_one == 0u || slot_plus_one > VEIN_MAX_GBM_DEVS) return;
+    uint32_t slot = slot_plus_one - 1u;
+    if (gen == 0u || g_gbm_gens[slot] != gen) return;
+    VeinGbmCtx *ctx = g_gbms[slot];
     if (!ctx) return;
-    g_gbms[gbm_id - 1u] = NULL;
+    g_gbms[slot] = NULL;
+    g_gbm_gens[slot] = next_generation(gen);
     for (uint32_t i = 0; i < VEIN_MAX_GBM_BOS; i++) {
         if (ctx->bos[i].bo) {
             gbm_bo_destroy(ctx->bos[i].bo);
