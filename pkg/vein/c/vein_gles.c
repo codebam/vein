@@ -445,7 +445,11 @@ static int init_gles_programs(GlesCtx *c) {
     glGenVertexArrays(1, &c->vao);
 
     c->prog_solid = link_program(k_rect_vs, k_solid_fs);
-    if (!c->prog_solid) return -1;
+    if (!c->prog_solid) {
+        if (c->vao) glDeleteVertexArrays(1, &c->vao);
+        c->vao = 0;
+        return -1;
+    }
     c->u_solid_rect  = glGetUniformLocation(c->prog_solid, "u_rect");
     c->u_solid_fb    = glGetUniformLocation(c->prog_solid, "u_fb");
     c->u_solid_color = glGetUniformLocation(c->prog_solid, "u_color");
@@ -453,7 +457,13 @@ static int init_gles_programs(GlesCtx *c) {
     c->u_solid_alpha = glGetUniformLocation(c->prog_solid, "u_alpha");
 
     c->prog_tex = link_program(k_rect_vs, k_tex_fs);
-    if (!c->prog_tex) return -1;
+    if (!c->prog_tex) {
+        if (c->prog_solid) glDeleteProgram(c->prog_solid);
+        c->prog_solid = 0;
+        if (c->vao) glDeleteVertexArrays(1, &c->vao);
+        c->vao = 0;
+        return -1;
+    }
     c->u_tex_dst       = glGetUniformLocation(c->prog_tex, "u_rect");
     c->u_tex_src       = glGetUniformLocation(c->prog_tex, "u_src");
     c->u_tex_fb        = glGetUniformLocation(c->prog_tex, "u_fb");
@@ -984,6 +994,7 @@ void vein_gles_destroy_texture(uint64_t ctx_id, uint64_t tex_id) {
 void vein_gles_clear(uint64_t ctx_id, float r, float g, float b, float a) {
     GlesCtx *c = get_ctx(ctx_id);
     if (!c) return;
+    if (vein_gles_make_current(ctx_id) != 0) return;
     glClearColor(r, g, b, a);
     glClear(GL_COLOR_BUFFER_BIT);
 }
@@ -992,6 +1003,7 @@ void vein_gles_set_scissor(uint64_t ctx_id, int32_t x, int32_t y, int32_t w, int
     (void)fb_h;
     GlesCtx *c = get_ctx(ctx_id);
     if (!c) return;
+    if (vein_gles_make_current(ctx_id) != 0) return;
     if (w < 0) w = 0;
     if (h < 0) h = 0;
     glEnable(GL_SCISSOR_TEST);
@@ -1001,6 +1013,7 @@ void vein_gles_set_scissor(uint64_t ctx_id, int32_t x, int32_t y, int32_t w, int
 void vein_gles_disable_scissor(uint64_t ctx_id) {
     GlesCtx *c = get_ctx(ctx_id);
     if (!c) return;
+    if (vein_gles_make_current(ctx_id) != 0) return;
     glDisable(GL_SCISSOR_TEST);
 }
 
@@ -1014,6 +1027,7 @@ int32_t vein_gles_draw_solid(
 ) {
     GlesCtx *c = get_ctx(ctx_id);
     if (!c || !c->prog_solid || fb_w <= 0 || fb_h <= 0) return -1;
+    if (vein_gles_make_current(ctx_id) != 0) return -1;
     glUseProgram(c->prog_solid);
     glBindVertexArray(c->vao);
     glUniform4f(c->u_solid_rect, x, y, w, h);
@@ -1040,6 +1054,7 @@ int32_t vein_gles_draw_texture(
     GlesCtx *c = get_ctx(ctx_id);
     GlesTexSlot *t = get_tex(c, tex_id);
     if (!c || !t || fb_w <= 0 || fb_h <= 0) return -1;
+    if (vein_gles_make_current(ctx_id) != 0) return -1;
 
     int use_ext = t->is_external && c->has_oes_external && c->prog_tex_ext;
     GLuint prog = use_ext ? c->prog_tex_ext : c->prog_tex;
@@ -1082,6 +1097,8 @@ static int ensure_blur_fbos(GlesCtx *c, int32_t qw, int32_t qh) {
     for (int i = 0; i < 2; i++) {
         if (c->blur_fbo[i]) glDeleteFramebuffers(1, &c->blur_fbo[i]);
         if (c->blur_tex[i]) glDeleteTextures(1, &c->blur_tex[i]);
+        c->blur_fbo[i] = 0;
+        c->blur_tex[i] = 0;
         glGenTextures(1, &c->blur_tex[i]);
         glBindTexture(GL_TEXTURE_2D, c->blur_tex[i]);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -1094,6 +1111,16 @@ static int ensure_blur_fbos(GlesCtx *c, int32_t qw, int32_t qh) {
         glBindFramebuffer(GL_FRAMEBUFFER, c->blur_fbo[i]);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c->blur_tex[i], 0);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            for (int j = 0; j < 2; j++) {
+                if (c->blur_fbo[j]) glDeleteFramebuffers(1, &c->blur_fbo[j]);
+                if (c->blur_tex[j]) glDeleteTextures(1, &c->blur_tex[j]);
+                c->blur_fbo[j] = 0;
+                c->blur_tex[j] = 0;
+            }
+            c->blur_w = 0;
+            c->blur_h = 0;
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
             return -1;
         }
     }
@@ -1115,6 +1142,7 @@ int32_t vein_gles_blur_region(
     GlesCtx *c = get_ctx(ctx_id);
     GlesFboSlot *src = get_fbo(c, src_fbo_id);
     if (!c || !src || !c->bg_effects_ok || fb_w <= 0 || fb_h <= 0) return -1;
+    if (vein_gles_make_current(ctx_id) != 0) return -1;
 
     int32_t qw = (src->width + 3) / 4;
     int32_t qh = (src->height + 3) / 4;
