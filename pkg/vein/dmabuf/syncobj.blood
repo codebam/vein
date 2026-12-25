@@ -103,8 +103,12 @@ pub fn SyncobjManager.take_surface_points(mut m: SyncobjManager, surface_id: u64
     (.None, .None)
 }
 
-pub fn SyncobjManager.remove_object(mut m: SyncobjManager, obj_id: u64) {
-    let _ = m.timelines.remove(obj_id)
+pub fn SyncobjManager.remove_object(mut m: SyncobjManager, obj_id: u64) needs { vein.VeinSys } {
+    if m.timelines.remove(obj_id) is .Some(tl) {
+        if tl.fd >= 0i32 {
+            vein.VeinSys.wl_close_fd(tl.fd)
+        }
+    }
     if m.surfaces.remove(obj_id) is .Some(st) {
         let _ = m.surface_to_obj.remove(st.surface_id)
     }
@@ -114,6 +118,9 @@ pub fn SyncobjManager.handle_request(mut m: SyncobjManager, ev: vein.wl.WlEvent)
     let r = ev.raw
     if r.iface_idx == vein.proto.IFACE_WP_LINUX_DRM_SYNCOBJ_MANAGER_V1 {
         if r.opcode == vein.proto.REQ_WP_LINUX_DRM_SYNCOBJ_MANAGER_V1_GET_SURFACE {
+            if r.arg_count < 2u32 {
+                return true
+            }
             let sync_obj_id = r.new_obj_id
             let surf_id = r.args[1].obj_id
             if m.surface_to_obj.contains(surf_id) {
@@ -128,6 +135,9 @@ pub fn SyncobjManager.handle_request(mut m: SyncobjManager, ev: vein.wl.WlEvent)
             }
             return true
         } else if r.opcode == vein.proto.REQ_WP_LINUX_DRM_SYNCOBJ_MANAGER_V1_IMPORT_TIMELINE {
+            if r.arg_count < 2u32 {
+                return true
+            }
             let tl_id = r.new_obj_id
             let fd = r.args[1].fd
             if fd < 0i32 {
@@ -153,7 +163,11 @@ pub fn SyncobjManager.handle_request(mut m: SyncobjManager, ev: vein.wl.WlEvent)
 
     if r.iface_idx == vein.proto.IFACE_WP_LINUX_DRM_SYNCOBJ_TIMELINE_V1 {
         if r.opcode == vein.proto.REQ_WP_LINUX_DRM_SYNCOBJ_TIMELINE_V1_DESTROY {
-            let _ = m.timelines.remove(r.obj_id)
+            if m.timelines.remove(r.obj_id) is .Some(tl) {
+                if tl.fd >= 0i32 {
+                    vein.VeinSys.wl_close_fd(tl.fd)
+                }
+            }
             return true
         }
         return false
@@ -164,21 +178,49 @@ pub fn SyncobjManager.handle_request(mut m: SyncobjManager, ev: vein.wl.WlEvent)
             m.remove_object(r.obj_id)
             return true
         } else if r.opcode == vein.proto.REQ_WP_LINUX_DRM_SYNCOBJ_SURFACE_V1_SET_ACQUIRE_POINT {
+            if r.arg_count < 3u32 {
+                return true
+            }
             let tl_id = r.args[0].obj_id
-            let pt = SyncPoint.new(tl_id, r.args[1].u, r.args[2].u)
-            if m.surfaces.get_cloned(r.obj_id) is .Some(st) {
-                let next = st
-                next.acquire = .Some(pt)
-                m.surfaces.insert(r.obj_id, next)
+            let tl_ok = false
+            if m.timelines.get_cloned(tl_id) is .Some(tl) {
+                tl_ok = tl.client_id == r.client_id
+            }
+            if tl_ok {
+                if m.surfaces.get_cloned(r.obj_id) is .Some(st) {
+                    let next = st
+                    next.acquire = .Some(SyncPoint.new(tl_id, r.args[1].u, r.args[2].u))
+                    m.surfaces.insert(r.obj_id, next)
+                }
+            } else {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_LINUX_DRM_SYNCOBJ_MANAGER_V1_ERROR_INVALID_TIMELINE,
+                    "syncobj timeline missing or not owned by client",
+                )
             }
             return true
         } else if r.opcode == vein.proto.REQ_WP_LINUX_DRM_SYNCOBJ_SURFACE_V1_SET_RELEASE_POINT {
+            if r.arg_count < 3u32 {
+                return true
+            }
             let tl_id = r.args[0].obj_id
-            let pt = SyncPoint.new(tl_id, r.args[1].u, r.args[2].u)
-            if m.surfaces.get_cloned(r.obj_id) is .Some(st) {
-                let next = st
-                next.release = .Some(pt)
-                m.surfaces.insert(r.obj_id, next)
+            let tl_ok = false
+            if m.timelines.get_cloned(tl_id) is .Some(tl) {
+                tl_ok = tl.client_id == r.client_id
+            }
+            if tl_ok {
+                if m.surfaces.get_cloned(r.obj_id) is .Some(st) {
+                    let next = st
+                    next.release = .Some(SyncPoint.new(tl_id, r.args[1].u, r.args[2].u))
+                    m.surfaces.insert(r.obj_id, next)
+                }
+            } else {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_LINUX_DRM_SYNCOBJ_MANAGER_V1_ERROR_INVALID_TIMELINE,
+                    "syncobj timeline missing or not owned by client",
+                )
             }
             return true
         }
