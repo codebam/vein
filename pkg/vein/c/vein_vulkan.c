@@ -1746,7 +1746,7 @@ int32_t vein_vk_query_dmabuf_formats(
 void vein_vk_destroy_target(uint64_t ctx_id, uint64_t target_id) {
     VkCtx *c = get_vk(ctx_id);
     VkTargetSlot *t = get_target(c, target_id);
-    if (!c || !t) return;
+    if (!c || c->in_frame || !t) return;
     vkDeviceWaitIdle(c->dev);
     if (t->fb) vkDestroyFramebuffer(c->dev, t->fb, NULL);
     if (t->capture_view) vkDestroyImageView(c->dev, t->capture_view, NULL);
@@ -1770,6 +1770,7 @@ static void vk_wait_all_frames(VkCtx *c) {
 }
 
 static int run_oneshot_begin(VkCtx *c) {
+    if (!c || c->in_frame) return -1;
     c->cmd_buf = c->oneshot_cmd;
     vkResetCommandBuffer(c->oneshot_cmd, 0);
     VkCommandBufferBeginInfo bi;
@@ -2359,12 +2360,8 @@ uint64_t vein_vk_import_dmabuf(uint64_t ctx_id, const VeinVkDmabuf *desc) {
 void vein_vk_destroy_texture(uint64_t ctx_id, uint64_t tex_id) {
     VkCtx *c = get_vk(ctx_id);
     VkTexSlot *t = get_tex(c, tex_id);
-    if (!c || !t) return;
-    if (c->in_frame) {
-        vkDeviceWaitIdle(c->dev);
-    } else {
-        vk_wait_all_frames(c);
-    }
+    if (!c || c->in_frame || !t) return;
+    vk_wait_all_frames(c);
     if (t->cached_ds && c->tex_desc_pool) {
         vkFreeDescriptorSets(c->dev, c->tex_desc_pool, 1, &t->cached_ds);
         t->cached_ds = VK_NULL_HANDLE;
@@ -2379,7 +2376,7 @@ void vein_vk_destroy_texture(uint64_t ctx_id, uint64_t tex_id) {
 
 int32_t vein_vk_upload_lut(uint64_t ctx_id, uint32_t size, const float *rgba_data, size_t float_count) {
     VkCtx *c = get_vk(ctx_id);
-    if (!c || !rgba_data || size < 2u || size > 65u) return -1;
+    if (!c || c->in_frame || !rgba_data || size < 2u || size > 65u) return -1;
     size_t samples = (size_t)size * (size_t)size * (size_t)size;
     if (float_count < samples * 4u) return -1;
 
@@ -2495,7 +2492,7 @@ int32_t vein_vk_upload_lut(uint64_t ctx_id, uint32_t size, const float *rgba_dat
 
 void vein_vk_clear_lut(uint64_t ctx_id) {
     VkCtx *c = get_vk(ctx_id);
-    if (!c) return;
+    if (!c || c->in_frame) return;
     clear_lut_ctx(c);
 }
 
@@ -2851,7 +2848,7 @@ int32_t vein_vk_capture_and_blur(uint64_t ctx_id, uint64_t target_id, float x, f
 
 static int32_t vein_vk_end_frame_impl(uint64_t ctx_id, uint64_t target_id, int32_t wait_sync_fd, int32_t *out_signal_sync_fd, int async_nosync) {
     VkCtx *c = get_vk(ctx_id);
-    if (!c || !c->in_frame) return -1;
+    if (!c || !c->in_frame || c->active_target != target_id) return -1;
     VkTargetSlot *t = get_target(c, target_id);
     uint32_t s = c->active_frame_slot;
     VkCommandBuffer cmd = c->frame_cmds[s];
@@ -3054,9 +3051,12 @@ static int32_t vein_vk_read_pixels_impl(
     int want_bgra
 ) {
     VkCtx *c = get_vk(ctx_id);
+    if (!c || c->in_frame) return -1;
     VkTargetSlot *t = get_target(c, target_id);
-    if (!c || !t || !out_buf || w <= 0 || h <= 0) return -1;
-    if (x < 0 || y < 0 || x + w > t->width || y + h > t->height) return -1;
+    if (!t || !out_buf || x < 0 || y < 0 || w <= 0 || h <= 0) return -1;
+    if (t->width <= 0 || t->height <= 0 || x >= t->width || y >= t->height) return -1;
+    if (w > t->width - x || h > t->height - y) return -1;
+    if ((size_t)w > (size_t)INT32_MAX / 4u / (size_t)h) return -1;
     size_t needed = (size_t)w * (size_t)h * 4u;
     if (out_cap < needed) return -1;
 
@@ -3121,7 +3121,7 @@ static int32_t vein_vk_read_pixels_impl(
         1, &bbar,
         1, &bar
     );
-    run_oneshot_end(c);
+    if (run_oneshot_end(c) != 0) return -1;
 
     if (!c->rb_coherent) {
         VkMappedMemoryRange rng;
