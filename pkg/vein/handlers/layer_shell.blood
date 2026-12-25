@@ -10,13 +10,54 @@ pub struct LayerSurfaceRecord {
     pub acked_serial: u32
 }
 
+pub struct LayerPopupRecord {
+    pub popup_obj_id: u64
+    pub parent_obj_id: u64
+    pub parent_surface_id: u64
+    pub output_id: u64
+}
+
 pub struct LayerShellState {
     pub next_serial: u32
     pub surfaces: Vec<LayerSurfaceRecord>
+    pub popups: Vec<LayerPopupRecord>
+    pub last_error_code: u32
+    pub last_error_count: u32
 }
 
 pub fn LayerShellState.new() -> LayerShellState {
-    LayerShellState { next_serial: 1u32, surfaces: [] }
+    LayerShellState {
+        next_serial: 1u32,
+        surfaces: [],
+        popups: [],
+        last_error_code: 0u32,
+        last_error_count: 0u32,
+    }
+}
+
+// xml:370,393-404: exclusive edge must be 0 or exactly one edge that the
+// layer surface is anchored to.
+pub fn is_valid_exclusive_edge(edge: u32, anchor_bits: u32) -> bool {
+    if edge == 0u32 {
+        return true
+    }
+    if !vein.desktop.Anchor.is_valid(edge) {
+        return false
+    }
+    let single = edge == vein.desktop.ANCHOR_TOP
+        || edge == vein.desktop.ANCHOR_BOTTOM
+        || edge == vein.desktop.ANCHOR_LEFT
+        || edge == vein.desktop.ANCHOR_RIGHT
+    if !single {
+        return false
+    }
+    (anchor_bits & edge) != 0u32
+}
+
+priv fn LayerShellState.note_error(mut s: LayerShellState, obj_id: u64, code: u32, msg: str) needs { vein.VeinSys } {
+    s.last_error_code = code
+    s.last_error_count += 1u32
+    vein.wl.post_error(obj_id, code, msg)
 }
 
 pub fn LayerShellState.configure_output(
@@ -67,7 +108,7 @@ pub fn LayerShellState.handle_event(
             let lvl = match vein.desktop.LayerLevel.from_u32(layer_val) {
                 .Some(l) => l,
                 .None => {
-                    vein.wl.post_error(
+                    s.note_error(
                         r.obj_id,
                         vein.proto.ENUM_ZWLR_LAYER_SHELL_V1_ERROR_INVALID_LAYER,
                         "invalid layer level",
@@ -102,7 +143,10 @@ pub fn LayerShellState.handle_event(
                 acked_serial: 0u32,
             })
         } else if r.opcode == vein.proto.REQ_ZWLR_LAYER_SHELL_V1_DESTROY {
-            vein.wl.destroy_resource(r.obj_id)
+            // xml:94: destroy since version 3
+            if vein.VeinSys.wl_obj_version(r.obj_id) >= 3u32 {
+                vein.wl.destroy_resource(r.obj_id)
+            }
         }
         return true
     }
@@ -111,7 +155,7 @@ pub fn LayerShellState.handle_event(
         if r.opcode == vein.proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_ANCHOR {
             let bits = r.args[0].u
             if !vein.desktop.Anchor.is_valid(bits) {
-                vein.wl.post_error(r.obj_id, vein.proto.ENUM_ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_ANCHOR, "invalid anchor bits")
+                s.note_error(r.obj_id, vein.proto.ENUM_ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_ANCHOR, "invalid anchor bits")
                 return true
             }
             for i in 0..space.layer_maps.len() {
@@ -145,9 +189,25 @@ pub fn LayerShellState.handle_event(
             }
             space.arrange_layers()
         } else if r.opcode == vein.proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_EXCLUSIVE_EDGE {
+            // xml:393: set_exclusive_edge since version 5
+            if vein.VeinSys.wl_obj_version(r.obj_id) < 5u32 {
+                return true
+            }
             let edge = r.args[0].u
-            if !vein.desktop.Anchor.is_valid(edge) {
-                vein.wl.post_error(r.obj_id, vein.proto.ENUM_ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_EXCLUSIVE_EDGE, "invalid exclusive edge")
+            let anchor_bits = 0u32
+            for i in 0..space.layer_maps.len() {
+                for j in 0..space.layer_maps[i].layers.len() {
+                    if space.layer_maps[i].layers[j].id == r.obj_id {
+                        anchor_bits = space.layer_maps[i].layers[j].anchor.bits
+                    }
+                }
+            }
+            if !is_valid_exclusive_edge(edge, anchor_bits) {
+                s.note_error(
+                    r.obj_id,
+                    vein.proto.ENUM_ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_EXCLUSIVE_EDGE,
+                    "invalid exclusive edge given surface anchors",
+                )
                 return true
             }
             for i in 0..space.layer_maps.len() {
@@ -174,13 +234,26 @@ pub fn LayerShellState.handle_event(
             let ki = match vein.desktop.KeyboardInteractivity.from_u32(r.args[0].u) {
                 .Some(k) => k,
                 .None => {
-                    vein.wl.post_error(
+                    s.note_error(
                         r.obj_id,
                         vein.proto.ENUM_ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_KEYBOARD_INTERACTIVITY,
                         "invalid keyboard interactivity",
                     )
                     return true
                 },
+            }
+            // xml:246: on_demand enum entry since version 4
+            let on_demand_allowed = match ki {
+                .OnDemand => vein.VeinSys.wl_obj_version(r.obj_id) >= 4u32,
+                _ => true,
+            }
+            if !on_demand_allowed {
+                s.note_error(
+                    r.obj_id,
+                    vein.proto.ENUM_ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_KEYBOARD_INTERACTIVITY,
+                    "on_demand keyboard interactivity requires version 4",
+                )
+                return true
             }
             for i in 0..space.layer_maps.len() {
                 for j in 0..space.layer_maps[i].layers.len() {
@@ -189,16 +262,61 @@ pub fn LayerShellState.handle_event(
                     }
                 }
             }
+        } else if r.opcode == vein.proto.REQ_ZWLR_LAYER_SURFACE_V1_GET_POPUP {
+            let popup_id = r.args[0].obj_id
+            let parent_surface_id = 0u64
+            let parent_output_id = 0u64
+            for i in 0..s.surfaces.len() {
+                if s.surfaces[i].obj_id == r.obj_id {
+                    parent_surface_id = s.surfaces[i].surface_id
+                    parent_output_id = s.surfaces[i].output_id
+                }
+            }
+            let updated = false
+            for i in 0..s.popups.len() {
+                if s.popups[i].popup_obj_id == popup_id {
+                    s.popups[i].parent_obj_id = r.obj_id
+                    s.popups[i].parent_surface_id = parent_surface_id
+                    s.popups[i].output_id = parent_output_id
+                    updated = true
+                }
+            }
+            if !updated {
+                s.popups.push(LayerPopupRecord {
+                    popup_obj_id: popup_id,
+                    parent_obj_id: r.obj_id,
+                    parent_surface_id: parent_surface_id,
+                    output_id: parent_output_id,
+                })
+            }
+            for i in 0..space.popups.popups.len() {
+                if space.popups.popups[i].id == popup_id {
+                    space.popups.popups[i].parent_surface_id = parent_surface_id
+                }
+            }
         } else if r.opcode == vein.proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_LAYER {
-            if vein.desktop.LayerLevel.from_u32(r.args[0].u) is .Some(lvl) {
-                for i in 0..space.layer_maps.len() {
-                    for j in 0..space.layer_maps[i].layers.len() {
-                        if space.layer_maps[i].layers[j].id == r.obj_id {
-                            space.layer_maps[i].layers[j].level = lvl
+            // xml:382: set_layer since version 2
+            if vein.VeinSys.wl_obj_version(r.obj_id) < 2u32 {
+                return true
+            }
+            match vein.desktop.LayerLevel.from_u32(r.args[0].u) {
+                .Some(lvl) => {
+                    for i in 0..space.layer_maps.len() {
+                        for j in 0..space.layer_maps[i].layers.len() {
+                            if space.layer_maps[i].layers[j].id == r.obj_id {
+                                space.layer_maps[i].layers[j].level = lvl
+                            }
                         }
                     }
+                    space.arrange_layers()
                 }
-                space.arrange_layers()
+                .None => {
+                    s.note_error(
+                        r.obj_id,
+                        vein.proto.ENUM_ZWLR_LAYER_SHELL_V1_ERROR_INVALID_LAYER,
+                        "invalid layer level",
+                    )
+                },
             }
         } else if r.opcode == vein.proto.REQ_ZWLR_LAYER_SURFACE_V1_ACK_CONFIGURE {
             let serial = r.args[0].u
@@ -212,6 +330,7 @@ pub fn LayerShellState.handle_event(
                 space.layer_maps[i].remove(r.obj_id)
             }
             s.surfaces.retain { rec => rec.obj_id != r.obj_id }
+            s.popups.retain { rec => rec.parent_obj_id != r.obj_id }
             space.arrange_layers()
             vein.wl.destroy_resource(r.obj_id)
         }
