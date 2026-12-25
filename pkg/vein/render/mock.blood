@@ -1,15 +1,23 @@
 namespace vein.render
 
+/// Operation kinds recorded by the mock renderer.
 @derive(Copy, Show)
 pub enum MockOpKind {
+    /// Frame clear.
     Clear
+    /// Solid-filled rectangle.
     Solid
+    /// Textured rectangle.
     Texture
+    /// Background blur region.
     Blur
+    /// In-memory pixel buffer draw.
     Memory
+    /// Clip rectangle marker.
     Clip
 }
 
+/// Single recorded draw operation with geometry, style and texture id.
 @derive(Copy, Show)
 pub struct MockOp {
     pub kind: MockOpKind
@@ -21,7 +29,7 @@ pub struct MockOp {
     pub blur_radius: f32
 }
 
-// Pure-Blood deterministic recording & software-rasterizing renderer for tests/fallback.
+/// Pure-Blood deterministic recording & software-rasterizing renderer for tests/fallback.
 pub struct MockRenderer {
     pub width: i32
     pub height: i32
@@ -31,6 +39,7 @@ pub struct MockRenderer {
     pub pixels: Vec<u8>
 }
 
+/// Creates a mock renderer for a target of at least 1x1 pixels.
 pub fn MockRenderer.new(width: i32, height: i32) -> MockRenderer {
     let w = std.num.max(width, 1i32)
     let h = std.num.max(height, 1i32)
@@ -50,18 +59,21 @@ priv fn f32_to_u8(v: f32) -> u8 {
     (c * 255.0f32 + 0.5f32).to_u32().to_u8()
 }
 
+/// Allocates a synthetic texture id for uploaded SHM pixels.
 pub fn MockRenderer.upload_shm(mut m: MockRenderer, _pixels: [u8], _width: u32, _height: u32, _stride: u32, _fourcc: u32) -> TextureId {
     let id = m.next_tex_id
     m.next_tex_id += 1u64
     TextureId.new(id)
 }
 
+/// Allocates a synthetic texture id for an imported DMA-BUF.
 pub fn MockRenderer.import_dmabuf(mut m: MockRenderer, _desc: DmabufDesc) -> TextureId {
     let id = m.next_tex_id
     m.next_tex_id += 1u64
     TextureId.new(id)
 }
 
+/// Resizes the backing pixel buffer, preserving size when unchanged.
 pub fn MockRenderer.resize(mut m: MockRenderer, width: i32, height: i32) {
     let w = std.num.max(width, 1i32)
     let h = std.num.max(height, 1i32)
@@ -171,6 +183,7 @@ priv fn mock_record_element(mut m: MockRenderer, elem: RenderElement, dx: i32, d
     }
 }
 
+/// Clears and rasterizes all elements of a frame into the mock pixel buffer, recording every operation.
 pub fn MockRenderer.render_frame(mut m: MockRenderer, frame: OutputFrame) {
     m.resize(frame.ctx.width, frame.ctx.height)
     m.ops = []
@@ -202,6 +215,7 @@ pub fn MockRenderer.render_frame(mut m: MockRenderer, frame: OutputFrame) {
     m.frames_rendered += 1u64
 }
 
+/// Reads an RGBA pixel from the mock buffer (returns transparent black when out of bounds).
 pub fn MockRenderer.read_pixel(m: MockRenderer, x: i32, y: i32) -> (u8, u8, u8, u8) {
     if x < 0i32 || y < 0i32 || x >= m.width || y >= m.height {
         return (0u8, 0u8, 0u8, 0u8)
