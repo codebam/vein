@@ -1964,33 +1964,38 @@ int32_t vein_wl_shm_write_buffer(uint64_t buffer_obj_id, const uint8_t *src, siz
     if (sigsetjmp(g_shm_jmp, 1) == 0) {
         for (int32_t row = 0; row < h; row++) {
             uint8_t *dst_row = data + (size_t)row * (size_t)stride;
-            int32_t sy = reg_y + row;
-            if (sy < 0 || (uint32_t)sy >= src_h) {
+            int64_t sy = (int64_t)reg_y + (int64_t)row;
+            if (sy < 0 || sy >= (int64_t)src_h) {
                 memset(dst_row, 0, (size_t)w * 4u);
                 continue;
             }
+            uint64_t row_off = (uint64_t)sy * (uint64_t)src_stride;
             for (int32_t col = 0; col < w; col++) {
-                int32_t sx = reg_x + col;
+                int64_t sx = (int64_t)reg_x + (int64_t)col;
                 uint8_t *dp = dst_row + (size_t)col * 4u;
-                if (sx < 0 || (uint32_t)sx >= src_w) {
+                if (sx < 0 || sx >= (int64_t)src_w) {
                     dp[0] = 0; dp[1] = 0; dp[2] = 0; dp[3] = 0xffu;
                 } else {
-                    size_t soff = (size_t)sy * (size_t)src_stride + (size_t)sx * 4u;
-                    if (soff + 4u <= src_len) {
-                        if (is_abgr) {
-                            dp[0] = src[soff + 2];
-                            dp[1] = src[soff + 1];
-                            dp[2] = src[soff + 0];
-                            dp[3] = is_opaque ? 0xffu : src[soff + 3];
-                        } else {
-                            dp[0] = src[soff + 0];
-                            dp[1] = src[soff + 1];
-                            dp[2] = src[soff + 2];
-                            dp[3] = is_opaque ? 0xffu : src[soff + 3];
+                    uint64_t col_off = (uint64_t)sx * 4u;
+                    uint64_t src_limit = (uint64_t)src_len;
+                    if (row_off <= src_limit && col_off <= src_limit - row_off) {
+                        size_t soff = (size_t)(row_off + col_off);
+                        if (src_len - soff >= 4u) {
+                            if (is_abgr) {
+                                dp[0] = src[soff + 2];
+                                dp[1] = src[soff + 1];
+                                dp[2] = src[soff + 0];
+                                dp[3] = is_opaque ? 0xffu : src[soff + 3];
+                            } else {
+                                dp[0] = src[soff + 0];
+                                dp[1] = src[soff + 1];
+                                dp[2] = src[soff + 2];
+                                dp[3] = is_opaque ? 0xffu : src[soff + 3];
+                            }
+                            continue;
                         }
-                    } else {
-                        dp[0] = 0; dp[1] = 0; dp[2] = 0; dp[3] = 0xffu;
                     }
+                    dp[0] = 0; dp[1] = 0; dp[2] = 0; dp[3] = 0xffu;
                 }
             }
         }
