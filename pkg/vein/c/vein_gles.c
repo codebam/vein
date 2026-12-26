@@ -9,6 +9,7 @@
 #include <drm_fourcc.h>
 #include <gbm.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1142,7 +1143,11 @@ int32_t vein_gles_bind_fbo(uint64_t ctx_id, uint64_t fbo_id, int32_t width, int3
 
 uint64_t vein_gles_upload_shm(uint64_t ctx_id, const uint8_t *pixels, uint32_t width, uint32_t height, uint32_t stride, uint32_t fourcc) {
     GlesCtx *c = get_ctx(ctx_id);
-    if (!c || !pixels || width == 0u || height == 0u || stride < width * 4u) return 0u;
+    if (!c || !pixels || width == 0u || height == 0u) return 0u;
+    if (width > (uint32_t)INT32_MAX / 4u || height > (uint32_t)INT32_MAX) return 0u;
+    size_t row_bytes = (size_t)width * 4u;
+    if ((size_t)stride < row_bytes) return 0u;
+    if ((size_t)height > SIZE_MAX / row_bytes) return 0u;
     if (vein_gles_make_current(ctx_id) != 0) return 0u;
 
     uint32_t idx = MAX_GLES_TEXS;
@@ -1246,6 +1251,10 @@ uint64_t vein_gles_import_dmabuf(uint64_t ctx_id, const VeinGlesDmabuf *desc) {
     if (!c || !desc || !c->has_dmabuf_import) return 0u;
     if (desc->num_planes == 0u || desc->num_planes > VEIN_GLES_MAX_PLANES) return 0u;
     if (desc->width == 0u || desc->height == 0u) return 0u;
+    if (desc->width > (uint32_t)INT32_MAX || desc->height > (uint32_t)INT32_MAX) return 0u;
+    for (uint32_t p = 0; p < desc->num_planes; p++) {
+        if (desc->fds[p] < 0) return 0u;
+    }
     if (vein_gles_make_current(ctx_id) != 0) return 0u;
 
     uint32_t idx = MAX_GLES_TEXS;
@@ -1590,6 +1599,8 @@ int32_t vein_gles_blur_region(
 int32_t vein_gles_read_pixels(uint64_t ctx_id, uint64_t fbo_id, int32_t x, int32_t y, int32_t w, int32_t h, uint8_t *out_rgba, size_t out_cap) {
     GlesCtx *c = get_ctx(ctx_id);
     if (!c || !out_rgba || w <= 0 || h <= 0) return -1;
+    if ((size_t)w > (size_t)INT32_MAX / 4u) return -1;
+    if ((size_t)h > (size_t)INT32_MAX / ((size_t)w * 4u)) return -1;
     size_t needed = (size_t)w * (size_t)h * 4u;
     if (out_cap < needed) return -1;
     if (vein_gles_make_current(ctx_id) != 0) return -1;
