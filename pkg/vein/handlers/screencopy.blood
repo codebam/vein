@@ -56,6 +56,12 @@ pub struct ScreencopyState {
     pub sources: Vec<CaptureSource>
     pub sessions: Vec<CopyCaptureSession>
     pub copy_frames: Vec<CopyCaptureFrame>
+    pub last_error_code: u32
+    pub last_error_count: u32
+    pub last_failed_frame: u64
+    pub last_presented_frame: u64
+    pub last_presented_nsec: u32
+    pub last_failure_reason: u32
 }
 
 pub fn ScreencopyState.new() -> ScreencopyState {
@@ -64,11 +70,57 @@ pub fn ScreencopyState.new() -> ScreencopyState {
         sources: [],
         sessions: [],
         copy_frames: [],
+        last_error_code: 0u32,
+        last_error_count: 0u32,
+        last_failed_frame: 0u64,
+        last_presented_frame: 0u64,
+        last_presented_nsec: 0u32,
+        last_failure_reason: 0u32,
     }
+}
+
+// Known ext_image_copy_capture_manager_v1 options: only paint_cursors (1).
+pub fn capture_session_opts_valid(opts: u32) -> bool {
+    (opts & (~vein.proto.ENUM_EXT_IMAGE_COPY_CAPTURE_MANAGER_V1_OPTIONS_PAINT_CURSORS)) == 0u32
+}
+
+// ext_image_copy_capture_frame_v1.damage_buffer requires a non-empty rect
+// with non-negative origin.
+pub fn damage_rect_valid(x: i32, y: i32, w: i32, h: i32) -> bool {
+    x >= 0i32 && y >= 0i32 && w > 0i32 && h > 0i32
+}
+
+pub fn damage_rect_fits(x: i32, y: i32, w: i32, h: i32, max_w: u32, max_h: u32) -> bool {
+    if !damage_rect_valid(x, y, w, h) {
+        return false
+    }
+    if max_w == 0u32 || max_h == 0u32 {
+        return true
+    }
+    x.to_i64() + w.to_i64() <= max_w.to_i64()
+        && y.to_i64() + h.to_i64() <= max_h.to_i64()
+}
+
+// wlr-screencopy-unstable-v1.xml: tv_nsec must be in [0, 999999999].
+pub fn normalize_tv_nsec(nsec: u32) -> u32 {
+    nsec % 1_000_000_000u32
+}
+
+pub fn wlr_frame_has_dmabuf_events(version: u32) -> bool {
+    version >= 3u32
+}
+
+priv fn ScreencopyState.record_error(mut s: ScreencopyState, obj_id: u64, code: u32, msg: str) needs { vein.VeinSys } {
+    s.last_error_code = code
+    s.last_error_count += 1u32
+    vein.wl.post_error(obj_id, code, msg)
 }
 
 pub fn ScreencopyState.complete_wlr_frame(mut s: ScreencopyState, frame_obj: u64, ok: bool, sec: u64, nsec: u32) needs { vein.VeinSys } {
     if ok {
+        let tv_nsec = normalize_tv_nsec(nsec)
+        s.last_presented_frame = frame_obj
+        s.last_presented_nsec = tv_nsec
         vein.wl.post_event(
             frame_obj,
             vein.proto.EV_ZWLR_SCREENCOPY_FRAME_V1_FLAGS,
@@ -80,10 +132,11 @@ pub fn ScreencopyState.complete_wlr_frame(mut s: ScreencopyState, frame_obj: u64
         vein.wl.post_event(
             frame_obj,
             vein.proto.EV_ZWLR_SCREENCOPY_FRAME_V1_READY,
-            [vein.wl.RawArg.uint(tv_sec_hi), vein.wl.RawArg.uint(tv_sec_lo), vein.wl.RawArg.uint(nsec)],
+            [vein.wl.RawArg.uint(tv_sec_hi), vein.wl.RawArg.uint(tv_sec_lo), vein.wl.RawArg.uint(tv_nsec)],
             [],
         )
     } else {
+        s.last_failed_frame = frame_obj
         vein.wl.post_event(frame_obj, vein.proto.EV_ZWLR_SCREENCOPY_FRAME_V1_FAILED, [], [])
     }
 }
@@ -95,6 +148,9 @@ pub fn ScreencopyState.complete_copy_frame(mut s: ScreencopyState, frame_obj: u6
         }
     }
     if ok {
+        let tv_nsec = normalize_tv_nsec(nsec)
+        s.last_presented_frame = frame_obj
+        s.last_presented_nsec = tv_nsec
         vein.wl.post_event(
             frame_obj,
             vein.proto.EV_EXT_IMAGE_COPY_CAPTURE_FRAME_V1_TRANSFORM,
@@ -106,11 +162,13 @@ pub fn ScreencopyState.complete_copy_frame(mut s: ScreencopyState, frame_obj: u6
         vein.wl.post_event(
             frame_obj,
             vein.proto.EV_EXT_IMAGE_COPY_CAPTURE_FRAME_V1_PRESENTATION_TIME,
-            [vein.wl.RawArg.uint(tv_sec_hi), vein.wl.RawArg.uint(tv_sec_lo), vein.wl.RawArg.uint(nsec)],
+            [vein.wl.RawArg.uint(tv_sec_hi), vein.wl.RawArg.uint(tv_sec_lo), vein.wl.RawArg.uint(tv_nsec)],
             [],
         )
         vein.wl.post_event(frame_obj, vein.proto.EV_EXT_IMAGE_COPY_CAPTURE_FRAME_V1_READY, [], [])
     } else {
+        s.last_failed_frame = frame_obj
+        s.last_failure_reason = reason
         vein.wl.post_event(
             frame_obj,
             vein.proto.EV_EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILED,
@@ -128,7 +186,7 @@ priv fn ScreencopyState.emit_buffer_info(frame_obj: u64, w: u32, h: u32) needs {
         [vein.wl.RawArg.uint(WL_SHM_FORMAT_XRGB8888), vein.wl.RawArg.uint(w), vein.wl.RawArg.uint(h), vein.wl.RawArg.uint(stride)],
         [],
     )
-    if vein.VeinSys.wl_obj_version(frame_obj) >= 3u32 {
+    if wlr_frame_has_dmabuf_events(vein.VeinSys.wl_obj_version(frame_obj)) {
         vein.wl.post_event(
             frame_obj,
             vein.proto.EV_ZWLR_SCREENCOPY_FRAME_V1_LINUX_DMABUF,
@@ -139,6 +197,86 @@ priv fn ScreencopyState.emit_buffer_info(frame_obj: u64, w: u32, h: u32) needs {
     }
 }
 
+priv fn ScreencopyState.handle_create_session(
+    mut s: ScreencopyState,
+    r: vein.wl.RawEvent,
+    space: vein.desktop.Space,
+    ft: ForeignToplevelState,
+) -> bool needs { vein.VeinSys } {
+    let src_id = r.args[1].obj_id
+    let opts = r.args[2].u
+    if !capture_session_opts_valid(opts) {
+        s.record_error(
+            r.obj_id,
+            vein.proto.ENUM_EXT_IMAGE_COPY_CAPTURE_MANAGER_V1_ERROR_INVALID_OPTION,
+            "invalid capture session option",
+        )
+        return true
+    }
+    let w: u32 = 1920u32
+    let h: u32 = 1080u32
+    if space.outputs.len() > 0u64 {
+        let m = space.outputs[0].physical_mode()
+        w = std.num.max(m.width, 1i32).to_u32()
+        h = std.num.max(m.height, 1i32).to_u32()
+    }
+    for src in s.sources {
+        if src.obj_id == src_id && src.kind is .ForeignToplevel {
+            let target_win_id: u64 = 0u64
+            for fh in ft.handles {
+                if fh.obj_id == src.target_id {
+                    target_win_id = fh.window_id
+                    break
+                }
+            }
+            if target_win_id == 0u64 {
+                target_win_id = vein.VeinSys.wl_obj_window_id(src.target_id)
+            }
+            if target_win_id == 0u64 {
+                target_win_id = src.target_id
+            }
+            if target_win_id != 0u64 {
+                for win in space.windows {
+                    if win.id == target_win_id && win.geometry.width > 0i32 && win.geometry.height > 0i32 {
+                        w = win.geometry.width.to_u32()
+                        h = win.geometry.height.to_u32()
+                        break
+                    }
+                }
+            }
+            break
+        }
+    }
+    s.sessions.push(CopyCaptureSession {
+        obj_id: r.new_obj_id,
+        source_obj_id: src_id,
+        paint_cursors: (opts & vein.proto.ENUM_EXT_IMAGE_COPY_CAPTURE_MANAGER_V1_OPTIONS_PAINT_CURSORS) != 0u32,
+        width: w,
+        height: h,
+        active_frame: 0u64,
+    })
+    vein.wl.post_event(
+        r.new_obj_id,
+        vein.proto.EV_EXT_IMAGE_COPY_CAPTURE_SESSION_V1_BUFFER_SIZE,
+        [vein.wl.RawArg.uint(w), vein.wl.RawArg.uint(h)],
+        [],
+    )
+    vein.wl.post_event(
+        r.new_obj_id,
+        vein.proto.EV_EXT_IMAGE_COPY_CAPTURE_SESSION_V1_SHM_FORMAT,
+        [vein.wl.RawArg.uint(WL_SHM_FORMAT_XRGB8888)],
+        [],
+    )
+    vein.wl.post_event(
+        r.new_obj_id,
+        vein.proto.EV_EXT_IMAGE_COPY_CAPTURE_SESSION_V1_SHM_FORMAT,
+        [vein.wl.RawArg.uint(WL_SHM_FORMAT_ARGB8888)],
+        [],
+    )
+    vein.wl.post_event(r.new_obj_id, vein.proto.EV_EXT_IMAGE_COPY_CAPTURE_SESSION_V1_DONE, [], [])
+    true
+}
+
 pub fn ScreencopyState.handle_event_with_toplevels(
     mut s: ScreencopyState,
     ev: vein.wl.WlEvent,
@@ -147,67 +285,7 @@ pub fn ScreencopyState.handle_event_with_toplevels(
 ) -> bool needs { vein.VeinSys } {
     let r = ev.raw
     if r.kind == vein.wl.EV_REQUEST && r.iface_idx == vein.proto.IFACE_EXT_IMAGE_COPY_CAPTURE_MANAGER_V1 && r.opcode == vein.proto.REQ_EXT_IMAGE_COPY_CAPTURE_MANAGER_V1_CREATE_SESSION {
-        let src_id = r.args[1].obj_id
-        let opts = r.args[2].u
-        let w: u32 = 1920u32
-        let h: u32 = 1080u32
-        if space.outputs.len() > 0u64 {
-            let m = space.outputs[0].physical_mode()
-            w = std.num.max(m.width, 1i32).to_u32()
-            h = std.num.max(m.height, 1i32).to_u32()
-        }
-        for src in s.sources {
-            if src.obj_id == src_id && src.kind is .ForeignToplevel {
-                let target_win_id: u64 = 0u64
-                for fh in ft.handles {
-                    if fh.obj_id == src.target_id {
-                        target_win_id = fh.window_id
-                        break
-                    }
-                }
-                if target_win_id == 0u64 {
-                    target_win_id = vein.VeinSys.wl_obj_window_id(src.target_id)
-                }
-                if target_win_id != 0u64 {
-                    for win in space.windows {
-                        if win.id == target_win_id && win.geometry.width > 0i32 && win.geometry.height > 0i32 {
-                            w = win.geometry.width.to_u32()
-                            h = win.geometry.height.to_u32()
-                            break
-                        }
-                    }
-                }
-                break
-            }
-        }
-        s.sessions.push(CopyCaptureSession {
-            obj_id: r.new_obj_id,
-            source_obj_id: src_id,
-            paint_cursors: (opts & vein.proto.ENUM_EXT_IMAGE_COPY_CAPTURE_MANAGER_V1_OPTIONS_PAINT_CURSORS) != 0u32,
-            width: w,
-            height: h,
-            active_frame: 0u64,
-        })
-        vein.wl.post_event(
-            r.new_obj_id,
-            vein.proto.EV_EXT_IMAGE_COPY_CAPTURE_SESSION_V1_BUFFER_SIZE,
-            [vein.wl.RawArg.uint(w), vein.wl.RawArg.uint(h)],
-            [],
-        )
-        vein.wl.post_event(
-            r.new_obj_id,
-            vein.proto.EV_EXT_IMAGE_COPY_CAPTURE_SESSION_V1_SHM_FORMAT,
-            [vein.wl.RawArg.uint(WL_SHM_FORMAT_XRGB8888)],
-            [],
-        )
-        vein.wl.post_event(
-            r.new_obj_id,
-            vein.proto.EV_EXT_IMAGE_COPY_CAPTURE_SESSION_V1_SHM_FORMAT,
-            [vein.wl.RawArg.uint(WL_SHM_FORMAT_ARGB8888)],
-            [],
-        )
-        vein.wl.post_event(r.new_obj_id, vein.proto.EV_EXT_IMAGE_COPY_CAPTURE_SESSION_V1_DONE, [], [])
-        return true
+        return s.handle_create_session(r, space, ft)
     }
     s.handle_event(ev, space)
 }
@@ -247,20 +325,36 @@ pub fn ScreencopyState.handle_event(
             ScreencopyState.emit_buffer_info(r.new_obj_id, w, h)
         } else if r.opcode == vein.proto.REQ_ZWLR_SCREENCOPY_MANAGER_V1_CAPTURE_OUTPUT_REGION {
             let out_id = r.args[2].obj_id
-            let w = std.num.max(r.args[5].i, 1i32).to_u32()
-            let h = std.num.max(r.args[6].i, 1i32).to_u32()
-            let reg = vein.desktop.Rect.new(r.args[3].i, r.args[4].i, w.to_i32(), h.to_i32())
-            s.wlr_frames.push(ScreencopyFrame {
-                obj_id: r.new_obj_id,
-                output_id: out_id,
-                r#region: reg,
-                width: w,
-                height: h,
-                used: false,
-                with_damage: false,
-                buffer_id: 0u64,
-            })
-            ScreencopyState.emit_buffer_info(r.new_obj_id, w, h)
+            let rx = r.args[3].i
+            let ry = r.args[4].i
+            let rw = r.args[5].i
+            let rh = r.args[6].i
+            let known_output = false
+            for o in space.outputs {
+                if o.id == out_id {
+                    known_output = true
+                    break
+                }
+            }
+            if rw <= 0i32 || rh <= 0i32 || !known_output {
+                s.last_failed_frame = r.new_obj_id
+                vein.wl.post_event(r.new_obj_id, vein.proto.EV_ZWLR_SCREENCOPY_FRAME_V1_FAILED, [], [])
+            } else {
+                let w = rw.to_u32()
+                let h = rh.to_u32()
+                let reg = vein.desktop.Rect.new(rx, ry, rw, rh)
+                s.wlr_frames.push(ScreencopyFrame {
+                    obj_id: r.new_obj_id,
+                    output_id: out_id,
+                    r#region: reg,
+                    width: w,
+                    height: h,
+                    used: false,
+                    with_damage: false,
+                    buffer_id: 0u64,
+                })
+                ScreencopyState.emit_buffer_info(r.new_obj_id, w, h)
+            }
         } else if r.opcode == vein.proto.REQ_ZWLR_SCREENCOPY_MANAGER_V1_DESTROY {
             vein.wl.destroy_resource(r.obj_id)
         }
@@ -272,7 +366,7 @@ pub fn ScreencopyState.handle_event(
             if s.wlr_frames[i].obj_id == r.obj_id {
                 if r.opcode == vein.proto.REQ_ZWLR_SCREENCOPY_FRAME_V1_COPY || r.opcode == vein.proto.REQ_ZWLR_SCREENCOPY_FRAME_V1_COPY_WITH_DAMAGE {
                     if s.wlr_frames[i].used {
-                        vein.wl.post_error(r.obj_id, vein.proto.ENUM_ZWLR_SCREENCOPY_FRAME_V1_ERROR_ALREADY_USED, "screencopy frame already used")
+                        s.record_error(r.obj_id, vein.proto.ENUM_ZWLR_SCREENCOPY_FRAME_V1_ERROR_ALREADY_USED, "screencopy frame already used")
                         return true
                     }
                     s.wlr_frames[i].used = true
@@ -316,55 +410,7 @@ pub fn ScreencopyState.handle_event(
 
     if r.iface_idx == vein.proto.IFACE_EXT_IMAGE_COPY_CAPTURE_MANAGER_V1 {
         if r.opcode == vein.proto.REQ_EXT_IMAGE_COPY_CAPTURE_MANAGER_V1_CREATE_SESSION {
-            let src_id = r.args[1].obj_id
-            let opts = r.args[2].u
-            let w: u32 = 1920u32
-            let h: u32 = 1080u32
-            if space.outputs.len() > 0u64 {
-                let m = space.outputs[0].physical_mode()
-                w = std.num.max(m.width, 1i32).to_u32()
-                h = std.num.max(m.height, 1i32).to_u32()
-            }
-            for src in s.sources {
-                if src.obj_id == src_id && src.kind is .ForeignToplevel {
-                    // Caller-adjusted size can be stored in width/height when window handle maps to Space window.
-                    for win in space.windows {
-                        if win.id == src.target_id && win.geometry.width > 0i32 && win.geometry.height > 0i32 {
-                            w = win.geometry.width.to_u32()
-                            h = win.geometry.height.to_u32()
-                            break
-                        }
-                    }
-                    break
-                }
-            }
-            s.sessions.push(CopyCaptureSession {
-                obj_id: r.new_obj_id,
-                source_obj_id: src_id,
-                paint_cursors: (opts & vein.proto.ENUM_EXT_IMAGE_COPY_CAPTURE_MANAGER_V1_OPTIONS_PAINT_CURSORS) != 0u32,
-                width: w,
-                height: h,
-                active_frame: 0u64,
-            })
-            vein.wl.post_event(
-                r.new_obj_id,
-                vein.proto.EV_EXT_IMAGE_COPY_CAPTURE_SESSION_V1_BUFFER_SIZE,
-                [vein.wl.RawArg.uint(w), vein.wl.RawArg.uint(h)],
-                [],
-            )
-            vein.wl.post_event(
-                r.new_obj_id,
-                vein.proto.EV_EXT_IMAGE_COPY_CAPTURE_SESSION_V1_SHM_FORMAT,
-                [vein.wl.RawArg.uint(WL_SHM_FORMAT_XRGB8888)],
-                [],
-            )
-            vein.wl.post_event(
-                r.new_obj_id,
-                vein.proto.EV_EXT_IMAGE_COPY_CAPTURE_SESSION_V1_SHM_FORMAT,
-                [vein.wl.RawArg.uint(WL_SHM_FORMAT_ARGB8888)],
-                [],
-            )
-            vein.wl.post_event(r.new_obj_id, vein.proto.EV_EXT_IMAGE_COPY_CAPTURE_SESSION_V1_DONE, [], [])
+            let _ = s.handle_create_session(r, space, ForeignToplevelState.new())
         } else if r.opcode == vein.proto.REQ_EXT_IMAGE_COPY_CAPTURE_MANAGER_V1_DESTROY {
             vein.wl.destroy_resource(r.obj_id)
         }
@@ -376,7 +422,7 @@ pub fn ScreencopyState.handle_event(
             if s.sessions[i].obj_id == r.obj_id {
                 if r.opcode == vein.proto.REQ_EXT_IMAGE_COPY_CAPTURE_SESSION_V1_CREATE_FRAME {
                     if s.sessions[i].active_frame != 0u64 {
-                        vein.wl.post_error(
+                        s.record_error(
                             r.obj_id,
                             vein.proto.ENUM_EXT_IMAGE_COPY_CAPTURE_SESSION_V1_ERROR_DUPLICATE_FRAME,
                             "capture session already has an active frame",
@@ -392,6 +438,7 @@ pub fn ScreencopyState.handle_event(
                         damaged: false,
                     })
                 } else if r.opcode == vein.proto.REQ_EXT_IMAGE_COPY_CAPTURE_SESSION_V1_DESTROY {
+                    s.copy_frames.retain { f => f.session_obj_id != r.obj_id }
                     s.sessions.retain { sess => sess.obj_id != r.obj_id }
                     vein.wl.destroy_resource(r.obj_id)
                 }
@@ -407,19 +454,46 @@ pub fn ScreencopyState.handle_event(
                 if r.opcode == vein.proto.REQ_EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ATTACH_BUFFER {
                     s.copy_frames[i].buffer_id = r.args[0].obj_id
                 } else if r.opcode == vein.proto.REQ_EXT_IMAGE_COPY_CAPTURE_FRAME_V1_DAMAGE_BUFFER {
+                    let dx = r.args[0].i
+                    let dy = r.args[1].i
+                    let dw = r.args[2].i
+                    let dh = r.args[3].i
+                    let session_id = s.copy_frames[i].session_obj_id
+                    let max_w: u32 = 0u32
+                    let max_h: u32 = 0u32
+                    for sess in s.sessions {
+                        if sess.obj_id == session_id {
+                            max_w = sess.width
+                            max_h = sess.height
+                            break
+                        }
+                    }
+                    if !damage_rect_fits(dx, dy, dw, dh, max_w, max_h) {
+                        s.record_error(
+                            r.obj_id,
+                            vein.proto.ENUM_EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_INVALID_BUFFER_DAMAGE,
+                            "invalid buffer damage",
+                        )
+                        return true
+                    }
                     s.copy_frames[i].damaged = true
                 } else if r.opcode == vein.proto.REQ_EXT_IMAGE_COPY_CAPTURE_FRAME_V1_CAPTURE {
                     if s.copy_frames[i].captured {
-                        vein.wl.post_error(r.obj_id, vein.proto.ENUM_EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_ALREADY_CAPTURED, "frame already captured")
+                        s.record_error(r.obj_id, vein.proto.ENUM_EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_ALREADY_CAPTURED, "frame already captured")
                         return true
                     }
                     if s.copy_frames[i].buffer_id == 0u64 {
-                        vein.wl.post_error(r.obj_id, vein.proto.ENUM_EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_NO_BUFFER, "no buffer attached")
+                        s.record_error(r.obj_id, vein.proto.ENUM_EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_NO_BUFFER, "no buffer attached")
                         return true
                     }
                     s.copy_frames[i].captured = true
                 } else if r.opcode == vein.proto.REQ_EXT_IMAGE_COPY_CAPTURE_FRAME_V1_DESTROY {
                     s.copy_frames.retain { f => f.obj_id != r.obj_id }
+                    for j in 0..s.sessions.len() {
+                        if s.sessions[j].active_frame == r.obj_id {
+                            s.sessions[j].active_frame = 0u64
+                        }
+                    }
                     vein.wl.destroy_resource(r.obj_id)
                 }
                 return true
