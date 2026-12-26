@@ -753,6 +753,8 @@ static int get_or_create_ycbcr_entry(
     return slot;
 }
 
+static void destroy_ctx_resources(VkCtx *c);
+
 uint64_t vein_vk_create(uint64_t drm_dev_t, int32_t prefer_software) {
     uint32_t slot = MAX_VK_CTXS;
     for (uint32_t i = 0; i < MAX_VK_CTXS; i++) {
@@ -1010,7 +1012,7 @@ uint64_t vein_vk_create(uint64_t drm_dev_t, int32_t prefer_software) {
     }
 
     if (init_vk_pipelines(c) != 0) {
-        vein_vk_destroy(vk_mk_h((c->gen + 1u) ? (c->gen + 1u) : 1u, slot));
+        destroy_ctx_resources(c);
         return 0u;
     }
 
@@ -1019,12 +1021,31 @@ uint64_t vein_vk_create(uint64_t drm_dev_t, int32_t prefer_software) {
     return vk_mk_h(c->gen, slot);
 }
 
-void vein_vk_destroy(uint64_t ctx_id) {
-    VkCtx *c = get_vk(ctx_id);
+static void clear_lut_ctx(VkCtx *c) {
     if (!c) return;
+    if (c->has_lut) {
+        vkDeviceWaitIdle(c->dev);
+        if (c->lut_view) vkDestroyImageView(c->dev, c->lut_view, NULL);
+        if (c->lut_image) vkDestroyImage(c->dev, c->lut_image, NULL);
+        if (c->lut_mem) vkFreeMemory(c->dev, c->lut_mem, NULL);
+        c->lut_view = VK_NULL_HANDLE;
+        c->lut_image = VK_NULL_HANDLE;
+        c->lut_mem = VK_NULL_HANDLE;
+        c->lut_size = 0;
+        c->has_lut = 0;
+    }
+}
+
+static void destroy_ctx_resources(VkCtx *c) {
+    if (!c) return;
+    if (!c->dev) {
+        if (c->inst) vkDestroyInstance(c->inst, NULL);
+        c->in_use = 0;
+        return;
+    }
     vkDeviceWaitIdle(c->dev);
 
-    vein_vk_clear_lut(ctx_id);
+    clear_lut_ctx(c);
 
     if (c->rb_mapped && c->rb_mem) {
         vkUnmapMemory(c->dev, c->rb_mem);
@@ -1135,6 +1156,12 @@ void vein_vk_destroy(uint64_t ctx_id) {
     c->gbm_drm_fd = -1;
     c->gbm_drm_rdev = 0u;
     c->in_use = 0;
+}
+
+void vein_vk_destroy(uint64_t ctx_id) {
+    VkCtx *c = get_vk(ctx_id);
+    if (!c) return;
+    destroy_ctx_resources(c);
 }
 
 int32_t vein_vk_has_dmabuf_import(uint64_t ctx_id) {
@@ -2430,17 +2457,7 @@ int32_t vein_vk_upload_lut(uint64_t ctx_id, uint32_t size, const float *rgba_dat
 void vein_vk_clear_lut(uint64_t ctx_id) {
     VkCtx *c = get_vk(ctx_id);
     if (!c) return;
-    if (c->has_lut) {
-        vkDeviceWaitIdle(c->dev);
-        if (c->lut_view) vkDestroyImageView(c->dev, c->lut_view, NULL);
-        if (c->lut_image) vkDestroyImage(c->dev, c->lut_image, NULL);
-        if (c->lut_mem) vkFreeMemory(c->dev, c->lut_mem, NULL);
-        c->lut_view = VK_NULL_HANDLE;
-        c->lut_image = VK_NULL_HANDLE;
-        c->lut_mem = VK_NULL_HANDLE;
-        c->lut_size = 0;
-        c->has_lut = 0;
-    }
+    clear_lut_ctx(c);
 }
 
 int32_t vein_vk_has_lut(uint64_t ctx_id) {
