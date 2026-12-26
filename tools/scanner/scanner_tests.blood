@@ -169,3 +169,150 @@ test "emitters escape hostile strings in C and Blood literals" {
     // Confirm Blood itself lexes hex byte escapes as single bytes, matching our emitter.
     assert "\u{1}".len() == 1u64
 }
+
+priv fn parse_err_msg(xml_src: str) -> str {
+    let bytes: [u8] = xml_src
+    try {
+        let _ = parse_protocol(bytes)?
+        ""
+    } catch {
+        ScanError.InvalidProtocol { msg } => msg,
+        ScanError.Xml { msg } => msg,
+        ScanError.Io { msg } => msg,
+    }
+}
+
+test "rejects mismatched closing tags" {
+    // </event> must not silently close an open <request> into events.
+    let req_closed_by_event = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\"><request name=\"r\"></event></interface></protocol>"
+    assert parse_fails_invalid(req_closed_by_event)
+    let msg = parse_err_msg(req_closed_by_event)
+    assert msg.contains("mismatched closing tag")
+    assert msg.contains("</event>")
+    assert msg.contains("<request>")
+
+    let ev_closed_by_request = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\"><event name=\"e\"></request></interface></protocol>"
+    assert parse_fails_invalid(ev_closed_by_request)
+    let msg2 = parse_err_msg(ev_closed_by_request)
+    assert msg2.contains("mismatched closing tag")
+    assert msg2.contains("</request>")
+    assert msg2.contains("<event>")
+
+    let stray_close = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\"></event></interface></protocol>"
+    assert parse_fails_invalid(stray_close)
+    assert parse_err_msg(stray_close).contains("unexpected closing tag </event>")
+
+    let close_parent = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\"><request name=\"r\"></interface></request></protocol>"
+    assert parse_fails_invalid(close_parent)
+    assert parse_err_msg(close_parent).contains("unexpected closing tag </interface> while child element is open")
+}
+
+test "rejects unclosed elements at eof" {
+    let open_iface = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\">"
+    assert parse_fails_invalid(open_iface)
+    assert parse_err_msg(open_iface).contains("unclosed <interface> element")
+
+    let open_req = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\"><request name=\"r\">"
+    assert parse_fails_invalid(open_req)
+    assert parse_err_msg(open_req).contains("unclosed <request> element")
+
+    let open_event = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\"><event name=\"e\">"
+    assert parse_fails_invalid(open_event)
+    assert parse_err_msg(open_event).contains("unclosed <event> element")
+
+    let open_enum = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\"><enum name=\"e\">"
+    assert parse_fails_invalid(open_enum)
+    assert parse_err_msg(open_enum).contains("unclosed <enum> element")
+
+    let open_proto = "<protocol name=\"p\">"
+    assert parse_fails_invalid(open_proto)
+    assert parse_err_msg(open_proto).contains("unclosed <protocol> element")
+}
+
+test "rejects misplaced and nested elements" {
+    let nested_iface = "<protocol name=\"p\"><interface name=\"a\" version=\"1\"><interface name=\"b\" version=\"1\"/></interface></protocol>"
+    assert parse_fails_invalid(nested_iface)
+    assert parse_err_msg(nested_iface).contains("unexpected nested <interface>")
+
+    let nested_req = wrap_iface("<request name=\"a\"><request name=\"b\"/></request>")
+    assert parse_fails_invalid(nested_req)
+    assert parse_err_msg(nested_req).contains("unexpected nested <request> inside open message")
+
+    let nested_event = wrap_iface("<event name=\"a\"><event name=\"b\"/></event>")
+    assert parse_fails_invalid(nested_event)
+    assert parse_err_msg(nested_event).contains("unexpected nested <event> inside open message")
+
+    let nested_enum = wrap_iface("<enum name=\"a\"><enum name=\"b\"/></enum>")
+    assert parse_fails_invalid(nested_enum)
+    assert parse_err_msg(nested_enum).contains("unexpected nested <enum>")
+
+    let arg_outside_msg = wrap_iface("<arg name=\"x\" type=\"uint\"/>")
+    assert parse_fails_invalid(arg_outside_msg)
+    assert parse_err_msg(arg_outside_msg).contains("unexpected <arg> outside message")
+
+    let entry_outside_enum = wrap_iface("<entry name=\"x\" value=\"0\"/>")
+    assert parse_fails_invalid(entry_outside_enum)
+    assert parse_err_msg(entry_outside_enum).contains("unexpected <entry> outside <enum>")
+
+    let iface_outside_proto = "<interface name=\"wl_i\" version=\"1\"/>"
+    assert parse_fails_invalid(iface_outside_proto)
+    assert parse_err_msg(iface_outside_proto).contains("unexpected <interface> outside open <protocol>")
+
+    let req_outside_iface = "<protocol name=\"p\"><request name=\"r\"/></protocol>"
+    assert parse_fails_invalid(req_outside_iface)
+    assert parse_err_msg(req_outside_iface).contains("unexpected <request> outside <interface>")
+
+    let enum_outside_iface = "<protocol name=\"p\"><enum name=\"e\"/></protocol>"
+    assert parse_fails_invalid(enum_outside_iface)
+    assert parse_err_msg(enum_outside_iface).contains("unexpected <enum> outside <interface>")
+}
+
+test "rejects duplicate and empty protocol elements" {
+    let duplicate = "<protocol name=\"p\"><interface name=\"i\" version=\"1\"/></protocol><protocol name=\"q\"></protocol>"
+    assert parse_fails_invalid(duplicate)
+    assert parse_err_msg(duplicate).contains("duplicate <protocol> element")
+
+    let empty_name = "<protocol name=\"\"><interface name=\"i\" version=\"1\"/></protocol>"
+    assert parse_fails_invalid(empty_name)
+    assert parse_err_msg(empty_name).contains("invalid protocol identifier")
+
+    let missing_name = "<protocol><interface name=\"i\" version=\"1\"/></protocol>"
+    assert parse_fails_invalid(missing_name)
+    assert parse_err_msg(missing_name).contains("protocol missing name")
+}
+
+test "rejects invalid boolean and message type attributes" {
+    let allow_null_bad = wrap_iface("<request name=\"r\"><arg name=\"a\" type=\"string\" allow-null=\"yes\"/></request>")
+    assert parse_fails_invalid(allow_null_bad)
+    assert parse_err_msg(allow_null_bad).contains("invalid boolean for allow-null: yes")
+
+    let allow_null_empty = wrap_iface("<request name=\"r\"><arg name=\"a\" type=\"string\" allow-null=\"\"/></request>")
+    assert parse_fails_invalid(allow_null_empty)
+    assert parse_err_msg(allow_null_empty).contains("invalid boolean for allow-null: ")
+
+    let bitfield_bad = wrap_iface("<enum name=\"e\" bitfield=\"1\"/>")
+    assert parse_fails_invalid(bitfield_bad)
+    assert parse_err_msg(bitfield_bad).contains("invalid boolean for bitfield: 1")
+
+    let type_bad = wrap_iface("<request name=\"r\" type=\"destroy\"/>")
+    assert parse_fails_invalid(type_bad)
+    assert parse_err_msg(type_bad).contains("invalid request type: destroy")
+
+    let event_type_bad = wrap_iface("<event name=\"e\" type=\"destructor;evil\"/>")
+    assert parse_fails_invalid(event_type_bad)
+    assert parse_err_msg(event_type_bad).contains("invalid event type: destructor;evil")
+
+    // Explicit false booleans, empty type, and destructor remain valid.
+    let valid = "<protocol name=\"p\"><interface name=\"i\" version=\"1\"><enum name=\"e\" bitfield=\"false\"><entry name=\"a\" value=\"0\"/></enum><request name=\"r\" type=\"\"/><event name=\"ev\" type=\"destructor\"><arg name=\"a\" type=\"int\" allow-null=\"false\"/></event></interface></protocol>"
+    let bytes: [u8] = valid
+    let proto = parse_protocol(bytes)?
+    assert proto.interfaces[0].requests.len() == 1u64
+    assert proto.interfaces[0].events.len() == 1u64
+}
+
+test "propagates xml scanner errors with detail" {
+    let dup_attr = "<protocol name=\"p\" name=\"q\"></protocol>"
+    let msg = parse_err_msg(dup_attr)
+    assert msg.contains("xml scan error")
+    assert msg.contains("BadAttribute")
+}

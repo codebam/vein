@@ -141,22 +141,39 @@ priv fn parse_arg_kind(s: str) -> ArgKind fails { ScanError } {
     }
 }
 
+priv fn parse_bool_attr(t: xml.Token, buf: [u8], key: str) -> bool fails { ScanError } {
+    let raw = attr_str(t, buf, key)?
+    if raw is .Some(s) {
+        if s == "true" {
+            return true
+        }
+        if s == "false" {
+            return false
+        }
+        fail ScanError.InvalidProtocol { msg: "invalid boolean for $key: $s" }
+    }
+    false
+}
+
 pub fn parse_protocol(xml_bytes: [u8]) -> Protocol fails { ScanError } {
     let sc = xml.Scanner.new()
     sc.push(xml_bytes)
     sc.finish()
 
+    let proto_seen: bool = false
+    let proto_open: bool = false
     let proto_name: str = ""
     let interfaces: Vec<Interface> = []
     let cur_iface: Option<Interface> = .None
     let cur_msg: Option<Message> = .None
+    let cur_msg_is_req: bool = false
     let cur_enum: Option<EnumDef> = .None
 
     loop {
         let step = try {
             sc.next()?
         } catch {
-            e => fail ScanError.Xml { msg: "xml scan error" },
+            e => fail ScanError.Xml { msg: "xml scan error: $e" },
         }
         match step {
             .Token { token } => {
@@ -165,10 +182,30 @@ pub fn parse_protocol(xml_bytes: [u8]) -> Protocol fails { ScanError } {
                     .StartTag | .EmptyTag => {
                         let empty = token.kind is .EmptyTag
                         if token.named(buf, "protocol") {
+                            if proto_seen {
+                                fail ScanError.InvalidProtocol { msg: "duplicate <protocol> element" }
+                            }
+                            if proto_open || cur_iface is .Some(_) || cur_msg is .Some(_) || cur_enum is .Some(_) {
+                                fail ScanError.InvalidProtocol { msg: "unexpected nested <protocol> element" }
+                            }
                             let pname = attr_str(token, buf, "name")? ?? fail ScanError.InvalidProtocol { msg: "protocol missing name" }
                             check_ident(pname, "protocol")?
                             proto_name = pname
+                            proto_seen = true
+                            proto_open = !empty
                         } else if token.named(buf, "interface") {
+                            if !proto_open {
+                                fail ScanError.InvalidProtocol { msg: "unexpected <interface> outside open <protocol>" }
+                            }
+                            if cur_iface is .Some(_) {
+                                fail ScanError.InvalidProtocol { msg: "unexpected nested <interface>" }
+                            }
+                            if cur_msg is .Some(_) {
+                                fail ScanError.InvalidProtocol { msg: "unexpected <interface> inside message" }
+                            }
+                            if cur_enum is .Some(_) {
+                                fail ScanError.InvalidProtocol { msg: "unexpected <interface> inside <enum>" }
+                            }
                             let name = attr_str(token, buf, "name")? ?? fail ScanError.InvalidProtocol { msg: "interface missing name" }
                             check_ident(name, "interface")?
                             let ver_s = attr_str(token, buf, "version")? ?? "1"
@@ -181,9 +218,22 @@ pub fn parse_protocol(xml_bytes: [u8]) -> Protocol fails { ScanError } {
                             }
                         } else if token.named(buf, "request") || token.named(buf, "event") {
                             let is_req = token.named(buf, "request")
+                            let tag = if is_req { "request" } else { "event" }
+                            if cur_iface is .None {
+                                fail ScanError.InvalidProtocol { msg: "unexpected <$tag> outside <interface>" }
+                            }
+                            if cur_msg is .Some(_) {
+                                fail ScanError.InvalidProtocol { msg: "unexpected nested <$tag> inside open message" }
+                            }
+                            if cur_enum is .Some(_) {
+                                fail ScanError.InvalidProtocol { msg: "unexpected <$tag> inside <enum>" }
+                            }
                             let name = attr_str(token, buf, "name")? ?? fail ScanError.InvalidProtocol { msg: "message missing name" }
                             check_ident(name, if is_req { "request" } else { "event" })?
                             let ty = attr_str(token, buf, "type")? ?? ""
+                            if ty != "" && ty != "destructor" {
+                                fail ScanError.InvalidProtocol { msg: "invalid $tag type: $ty" }
+                            }
                             let since_s = attr_str(token, buf, "since")? ?? "1"
                             let since = parse_u32_str(since_s)?
                             let opcode: u32 = if cur_iface is .Some(ci) {
@@ -200,11 +250,17 @@ pub fn parse_protocol(xml_bytes: [u8]) -> Protocol fails { ScanError } {
                                 if std.mem.take(mut cur_iface) is .Some(ci) {
                                     if is_req { ci.requests.push(move msg) } else { ci.events.push(move msg) }
                                     cur_iface = .Some(move ci)
+                                } else {
+                                    fail ScanError.InvalidProtocol { msg: "unexpected <$tag> outside <interface>" }
                                 }
                             } else {
                                 cur_msg = .Some(move msg)
+                                cur_msg_is_req = is_req
                             }
                         } else if token.named(buf, "arg") {
+                            if cur_msg is .None {
+                                fail ScanError.InvalidProtocol { msg: "unexpected <arg> outside message" }
+                            }
                             let name = attr_str(token, buf, "name")? ?? fail ScanError.InvalidProtocol { msg: "arg missing name" }
                             check_ident(name, "arg")?
                             let ty = attr_str(token, buf, "type")? ?? fail ScanError.InvalidProtocol { msg: "arg missing type" }
@@ -213,27 +269,43 @@ pub fn parse_protocol(xml_bytes: [u8]) -> Protocol fails { ScanError } {
                             if iface is .Some(ifn) && ifn.len() > 0u64 {
                                 check_ident(ifn, "arg interface")?
                             }
-                            let allow_null = (attr_str(token, buf, "allow-null")? ?? "false") == "true"
+                            let allow_null = parse_bool_attr(token, buf, "allow-null")?
                             let enum_name = attr_str(token, buf, "enum")?
                             let arg = Arg { name, kind, iface, allow_null, enum_name }
                             if std.mem.take(mut cur_msg) is .Some(cm) {
                                 cm.args.push(move arg)
                                 cur_msg = .Some(move cm)
+                            } else {
+                                fail ScanError.InvalidProtocol { msg: "unexpected <arg> outside message" }
                             }
                         } else if token.named(buf, "enum") {
+                            if cur_iface is .None {
+                                fail ScanError.InvalidProtocol { msg: "unexpected <enum> outside <interface>" }
+                            }
+                            if cur_enum is .Some(_) {
+                                fail ScanError.InvalidProtocol { msg: "unexpected nested <enum>" }
+                            }
+                            if cur_msg is .Some(_) {
+                                fail ScanError.InvalidProtocol { msg: "unexpected <enum> inside message" }
+                            }
                             let name = attr_str(token, buf, "name")? ?? fail ScanError.InvalidProtocol { msg: "enum missing name" }
                             check_ident(name, "enum")?
-                            let bf = (attr_str(token, buf, "bitfield")? ?? "false") == "true"
+                            let bf = parse_bool_attr(token, buf, "bitfield")?
                             let ed = EnumDef { name, bitfield: bf, entries: [] }
                             if empty {
                                 if std.mem.take(mut cur_iface) is .Some(ci) {
                                     ci.enums.push(move ed)
                                     cur_iface = .Some(move ci)
+                                } else {
+                                    fail ScanError.InvalidProtocol { msg: "unexpected <enum> outside <interface>" }
                                 }
                             } else {
                                 cur_enum = .Some(move ed)
                             }
                         } else if token.named(buf, "entry") {
+                            if cur_enum is .None {
+                                fail ScanError.InvalidProtocol { msg: "unexpected <entry> outside <enum>" }
+                            }
                             let name = attr_str(token, buf, "name")? ?? fail ScanError.InvalidProtocol { msg: "entry missing name" }
                             check_entry_name(name)?
                             let raw_value = attr_str(token, buf, "value")? ?? "0"
@@ -244,28 +316,64 @@ pub fn parse_protocol(xml_bytes: [u8]) -> Protocol fails { ScanError } {
                             if std.mem.take(mut cur_enum) is .Some(ce) {
                                 ce.entries.push(move entry)
                                 cur_enum = .Some(move ce)
+                            } else {
+                                fail ScanError.InvalidProtocol { msg: "unexpected <entry> outside <enum>" }
                             }
                         }
                     },
                     .EndTag => {
-                        if token.named(buf, "request") || token.named(buf, "event") {
+                        if token.named(buf, "protocol") {
+                            if cur_iface is .Some(_) {
+                                fail ScanError.InvalidProtocol { msg: "unexpected closing tag </protocol> while <interface> is open" }
+                            }
+                            if cur_msg is .Some(_) {
+                                fail ScanError.InvalidProtocol { msg: "unexpected closing tag </protocol> while message is open" }
+                            }
+                            if cur_enum is .Some(_) {
+                                fail ScanError.InvalidProtocol { msg: "unexpected closing tag </protocol> while <enum> is open" }
+                            }
+                            if !proto_open {
+                                fail ScanError.InvalidProtocol { msg: "unexpected closing tag </protocol>" }
+                            }
+                            proto_open = false
+                        } else if token.named(buf, "interface") {
+                            if cur_msg is .Some(_) || cur_enum is .Some(_) {
+                                fail ScanError.InvalidProtocol { msg: "unexpected closing tag </interface> while child element is open" }
+                            }
+                            if std.mem.take(mut cur_iface) is .Some(i) {
+                                interfaces.push(move i)
+                            } else {
+                                fail ScanError.InvalidProtocol { msg: "unexpected closing tag </interface>" }
+                            }
+                        } else if token.named(buf, "request") || token.named(buf, "event") {
                             let is_req = token.named(buf, "request")
-                            if std.mem.take(mut cur_msg) is .Some(m) {
-                                if std.mem.take(mut cur_iface) is .Some(ci) {
-                                    if is_req { ci.requests.push(move m) } else { ci.events.push(move m) }
-                                    cur_iface = .Some(move ci)
+                            let close_tag = if is_req { "request" } else { "event" }
+                            if cur_msg is .Some(_) {
+                                if is_req != cur_msg_is_req {
+                                    let open_tag = if cur_msg_is_req { "request" } else { "event" }
+                                    fail ScanError.InvalidProtocol { msg: "mismatched closing tag </$close_tag> for open <$open_tag>" }
                                 }
+                                if std.mem.take(mut cur_msg) is .Some(m) {
+                                    if std.mem.take(mut cur_iface) is .Some(ci) {
+                                        if cur_msg_is_req { ci.requests.push(move m) } else { ci.events.push(move m) }
+                                        cur_iface = .Some(move ci)
+                                    } else {
+                                        fail ScanError.InvalidProtocol { msg: "unexpected closing tag </$close_tag> outside <interface>" }
+                                    }
+                                }
+                            } else {
+                                fail ScanError.InvalidProtocol { msg: "unexpected closing tag </$close_tag>" }
                             }
                         } else if token.named(buf, "enum") {
                             if std.mem.take(mut cur_enum) is .Some(e) {
                                 if std.mem.take(mut cur_iface) is .Some(ci) {
                                     ci.enums.push(move e)
                                     cur_iface = .Some(move ci)
+                                } else {
+                                    fail ScanError.InvalidProtocol { msg: "unexpected closing tag </enum> outside <interface>" }
                                 }
-                            }
-                        } else if token.named(buf, "interface") {
-                            if std.mem.take(mut cur_iface) is .Some(i) {
-                                interfaces.push(move i)
+                            } else {
+                                fail ScanError.InvalidProtocol { msg: "unexpected closing tag </enum>" }
                             }
                         }
                     },
@@ -276,7 +384,20 @@ pub fn parse_protocol(xml_bytes: [u8]) -> Protocol fails { ScanError } {
         }
     }
 
-    if proto_name == "" {
+    if cur_msg is .Some(_) {
+        let tag = if cur_msg_is_req { "request" } else { "event" }
+        fail ScanError.InvalidProtocol { msg: "unclosed <$tag> element" }
+    }
+    if cur_enum is .Some(_) {
+        fail ScanError.InvalidProtocol { msg: "unclosed <enum> element" }
+    }
+    if cur_iface is .Some(_) {
+        fail ScanError.InvalidProtocol { msg: "unclosed <interface> element" }
+    }
+    if proto_open {
+        fail ScanError.InvalidProtocol { msg: "unclosed <protocol> element" }
+    }
+    if !proto_seen || proto_name == "" {
         fail ScanError.InvalidProtocol { msg: "missing protocol name" }
     }
     Protocol { name: proto_name, interfaces }
