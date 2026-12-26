@@ -33,7 +33,7 @@ test "parse protocol xml and emit c and blood" {
     assert iface.requests[1].is_destructor
     assert iface.events.len() == 1u64
 
-    let c_src = emit_c_source(proto.interfaces.view_of())
+    let c_src = emit_c_source(proto.interfaces.view_of())?
     assert c_src.contains("\"2n?s\"")
     assert c_src.contains("vein_iface_wl_child")
     assert c_src.contains("{ 1, -1, -1, 0 }")
@@ -56,7 +56,7 @@ test "wl_registry bind emits sun signature" {
 """
     let bytes: [u8] = reg
     let proto = parse_protocol(bytes)?
-    let c_src = emit_c_source(proto.interfaces.view_of())
+    let c_src = emit_c_source(proto.interfaces.view_of())?
     assert c_src.contains("\"usun\"")
     assert c_src.contains("{ 0, 1, -1, 1 }")
 }
@@ -157,7 +157,7 @@ test "emitters escape hostile strings in C and Blood literals" {
     let iface = Interface { name: evil_name, version: 1u32, requests: reqs, events: evs, enums: ens }
     let ifaces: Vec<Interface> = [iface]
 
-    let c_src = emit_c_source(ifaces.view_of())
+    let c_src = emit_c_source(ifaces.view_of())?
     assert c_src.contains("\"x\\\"; }\\nfoo$$bar\\\\ \\001\"")
     assert c_src.contains("\"r\\\"); //\\n$$evil\\\\\"")
 
@@ -417,7 +417,7 @@ test "parses xml declaration comments PIs CDATA and entities" {
     assert iface.events[0].args.len() == 1u64
     assert iface.events[0].args[0].kind is .Uint
 
-    let c_src = emit_c_source(proto.interfaces.view_of())
+    let c_src = emit_c_source(proto.interfaces.view_of())?
     assert c_src.contains("\"3?s\"")
     assert c_src.contains("\"4u\"")
     let b_src = emit_blood_protocols(proto.interfaces.view_of())
@@ -491,20 +491,25 @@ test "preserves bitfield since and allow-null attributes" {
     assert iface.events[0].since == 5u32
     assert iface.events[0].args[0].allow_null
     assert !iface.events[0].args[1].allow_null
-    let c_src = emit_c_source(proto.interfaces.view_of())
+    let c_src = emit_c_source(proto.interfaces.view_of())?
     // int allow-null does not add '?' (Wayland only allows nullable strings/objects).
     assert c_src.contains("\"3?si\"")
     assert c_src.contains("\"5?os\"")
 }
 
-test "unresolved interface references emit null slots" {
+test "unresolved interface references are rejected" {
     let xml_src = "<protocol name=\"p_refs\"><interface name=\"wl_parent\" version=\"2\"><request name=\"attach\"><arg name=\"child\" type=\"object\" interface=\"wl_child\"/><arg name=\"ghost\" type=\"object\" interface=\"wl_ghost\"/><arg name=\"new_ghost\" type=\"new_id\" interface=\"wl_ghost\"/></request></interface><interface name=\"wl_child\" version=\"1\"><request name=\"release\" type=\"destructor\"/></interface></protocol>"
     let bytes: [u8] = xml_src
     let proto = parse_protocol(bytes)?
-    let c_src = emit_c_source(proto.interfaces.view_of())
-    assert c_src.contains("    &vein_iface_wl_child,\n    NULL,\n    NULL,\n")
-    assert c_src.contains("{ 0, 2, -1, 0 }")
-    assert !c_src.contains("vein_iface_wl_ghost")
+    let rejected = try {
+        let _ = emit_c_source(proto.interfaces.view_of())?
+        ""
+    } catch {
+        ScanError.InvalidProtocol { msg } => msg,
+        _ => ?,
+    }
+    assert rejected.contains("wl_ghost")
+    assert rejected.contains("attach")
     let hdr = emit_c_header(proto.interfaces.view_of())
     assert hdr.contains("#define VEIN_WL_IFACE_COUNT 2u")
     assert hdr.contains("#define VEIN_IFACE_wl_parent 0u")
@@ -612,7 +617,7 @@ test "generate_files writes outputs atomically and check_files reports drift" {
         let bytes: [u8] = xml_src
         let proto = parse_protocol(bytes)?
         let expect_h = emit_c_header(proto.interfaces.view_of())
-        let expect_c = emit_c_source(proto.interfaces.view_of())
+        let expect_c = emit_c_source(proto.interfaces.view_of())?
         let expect_b = emit_blood_protocols(proto.interfaces.view_of())
         assert std.sys.Fs.read_text(out_h)? == expect_h
         assert std.sys.Fs.read_text(out_c)? == expect_c
