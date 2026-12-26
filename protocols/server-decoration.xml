@@ -5,7 +5,7 @@
 
     SPDX-License-Identifier: LGPL-2.1-or-later
   ]]></copyright>
-  <interface  name="org_kde_kwin_server_decoration_manager" version="1">
+  <interface name="org_kde_kwin_server_decoration_manager" version="1">
       <description summary="Server side window decoration manager">
         This interface allows to coordinate whether the server should create
         a server-side window decoration around a wl_surface representing a
