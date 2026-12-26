@@ -29,22 +29,30 @@ typedef struct {
 
 static TrackedFd g_tracked[MAX_TRACKED_FDS];
 
-static void track_fd(int32_t epfd, int32_t fd, uint64_t token) {
+static int track_fd(int32_t epfd, int32_t fd, uint64_t token) {
+    int32_t free_idx = -1;
+    for (int i = 0; i < MAX_TRACKED_FDS; i++) {
+        if (!g_tracked[i].in_use) {
+            if (free_idx < 0) free_idx = i;
+            continue;
+        }
+        if (g_tracked[i].epfd != epfd || g_tracked[i].fd == fd) continue;
+        if (g_tracked[i].token == token) {
+            return -EEXIST;
+        }
+    }
     for (int i = 0; i < MAX_TRACKED_FDS; i++) {
         if (g_tracked[i].in_use && g_tracked[i].epfd == epfd && g_tracked[i].fd == fd) {
             g_tracked[i].token = token;
-            return;
+            return 0;
         }
     }
-    for (int i = 0; i < MAX_TRACKED_FDS; i++) {
-        if (!g_tracked[i].in_use) {
-            g_tracked[i].in_use = 1;
-            g_tracked[i].epfd = epfd;
-            g_tracked[i].fd = fd;
-            g_tracked[i].token = token;
-            return;
-        }
-    }
+    if (free_idx < 0) return -ENOSPC;
+    g_tracked[free_idx].in_use = 1;
+    g_tracked[free_idx].epfd = epfd;
+    g_tracked[free_idx].fd = fd;
+    g_tracked[free_idx].token = token;
+    return 0;
 }
 
 static void untrack_fd(int32_t epfd, int32_t fd) {
@@ -113,12 +121,18 @@ int32_t vein_loop_epoll_add(int32_t epfd, int32_t fd, uint32_t mask, uint64_t to
     if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) != 0) {
         return -errno;
     }
-    track_fd(epfd, fd, token);
+    int trc = track_fd(epfd, fd, token);
+    if (trc != 0) {
+        (void)epoll_ctl(epfd, EPOLL_CTL_DEL, fd, NULL);
+        return trc;
+    }
     return 0;
 }
 
 int32_t vein_loop_epoll_mod(int32_t epfd, int32_t fd, uint32_t mask, uint64_t token) {
     if (epfd < 0 || fd < 0) return -EINVAL;
+    int32_t owner = lookup_fd(epfd, token);
+    if (owner >= 0 && owner != fd) return -EEXIST;
     struct epoll_event ev;
     memset(&ev, 0, sizeof(ev));
     ev.events = mask_to_epoll(mask);
@@ -126,16 +140,20 @@ int32_t vein_loop_epoll_mod(int32_t epfd, int32_t fd, uint32_t mask, uint64_t to
     if (epoll_ctl(epfd, EPOLL_CTL_MOD, fd, &ev) != 0) {
         return -errno;
     }
-    track_fd(epfd, fd, token);
+    int trc = track_fd(epfd, fd, token);
+    if (trc != 0) {
+        (void)epoll_ctl(epfd, EPOLL_CTL_DEL, fd, NULL);
+        return trc;
+    }
     return 0;
 }
 
 int32_t vein_loop_epoll_del(int32_t epfd, int32_t fd) {
     if (epfd < 0 || fd < 0) return -EINVAL;
-    untrack_fd(epfd, fd);
     if (epoll_ctl(epfd, EPOLL_CTL_DEL, fd, NULL) != 0) {
         return -errno;
     }
+    untrack_fd(epfd, fd);
     return 0;
 }
 
@@ -192,13 +210,18 @@ static void fill_sigset(sigset_t *set, uint32_t sig_mask) {
 }
 
 int32_t vein_loop_signal_create(uint32_t sig_mask) {
-    sigset_t set;
+    sigset_t set, oldset;
     fill_sigset(&set, sig_mask);
-    if (sigprocmask(SIG_BLOCK, &set, NULL) != 0) {
+    if (sigprocmask(SIG_BLOCK, &set, &oldset) != 0) {
         return -errno;
     }
     int fd = signalfd(-1, &set, SFD_NONBLOCK | SFD_CLOEXEC);
-    return (fd >= 0) ? (int32_t)fd : -errno;
+    if (fd < 0) {
+        int err = errno;
+        (void)sigprocmask(SIG_SETMASK, &oldset, NULL);
+        return -err;
+    }
+    return (int32_t)fd;
 }
 
 int32_t vein_loop_signal_read(int32_t sfd) {
@@ -272,12 +295,12 @@ int32_t vein_loop_poll(
             rec.timer_expirations = vein_loop_timer_read(timer_fd);
             out_events[written++] = rec;
         } else if (signal_fd >= 0 && fd == signal_fd) {
-            int32_t signo = vein_loop_signal_read(signal_fd);
-            while (signo > 0 && written < cap) {
+            while (written < cap) {
+                int32_t signo = vein_loop_signal_read(signal_fd);
+                if (signo <= 0) break;
                 rec.kind = VEIN_LOOP_EV_SIGNAL;
                 rec.signal_no = signo;
                 out_events[written++] = rec;
-                signo = vein_loop_signal_read(signal_fd);
             }
         } else if (wake_fd >= 0 && fd == wake_fd) {
             rec.kind = VEIN_LOOP_EV_WAKE;
