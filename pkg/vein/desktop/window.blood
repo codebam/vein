@@ -1,11 +1,15 @@
 namespace vein.desktop
 
+/// Origin of a compositor window: a native Wayland surface or an X11 window.
 @derive(Copy, Eq, Show)
 pub enum WindowKind {
+    /// Native Wayland toplevel backed by `surface_id`.
     Wayland
+    /// XWayland window identified by `x11_win`.
     X11
 }
 
+/// Managed toplevel window tracked by the compositor space.
 pub struct Window {
     pub id: u64
     pub kind: WindowKind
@@ -17,6 +21,7 @@ pub struct Window {
     pub description: str
     pub geometry: Rect
     pub bbox: Rect
+    pub has_custom_bbox: bool
     pub min_width: i32
     pub min_height: i32
     pub max_width: i32
@@ -33,6 +38,7 @@ pub struct Window {
     pub outputs: Vec<u64>
 }
 
+/// Creates an unmapped Wayland window with an empty geometry.
 pub fn Window.new_wayland(id: u64, surface_id: u64) -> Window {
     Window {
         id,
@@ -45,6 +51,7 @@ pub fn Window.new_wayland(id: u64, surface_id: u64) -> Window {
         description: "",
         geometry: Rect.new(0i32, 0i32, 0i32, 0i32),
         bbox: Rect.new(0i32, 0i32, 0i32, 0i32),
+        has_custom_bbox: false,
         min_width: 0i32,
         min_height: 0i32,
         max_width: 0i32,
@@ -62,6 +69,7 @@ pub fn Window.new_wayland(id: u64, surface_id: u64) -> Window {
     }
 }
 
+/// Creates an unmapped X11 window with the supplied initial rectangle.
 pub fn Window.new_x11(id: u64, x11_win: u32, x: i32, y: i32, w: i32, h: i32) -> Window {
     let r = Rect.new(x, y, w, h)
     Window {
@@ -75,6 +83,7 @@ pub fn Window.new_x11(id: u64, x11_win: u32, x: i32, y: i32, w: i32, h: i32) -> 
         description: "",
         geometry: r,
         bbox: r,
+        has_custom_bbox: false,
         min_width: 0i32,
         min_height: 0i32,
         max_width: 0i32,
@@ -92,17 +101,21 @@ pub fn Window.new_x11(id: u64, x11_win: u32, x: i32, y: i32, w: i32, h: i32) -> 
     }
 }
 
+/// Updates the window geometry, keeping the hit-test bbox in sync unless set_bbox overrode it.
 pub fn Window.set_geometry(mut w: Window, x: i32, y: i32, width: i32, height: i32) {
     w.geometry = Rect.new(x, y, width, height)
-    if w.bbox.width == 0i32 || w.bbox.height == 0i32 {
+    if !w.has_custom_bbox {
         w.bbox = w.geometry
     }
 }
 
+/// Sets an explicit hit-test rectangle that is no longer tracked by set_geometry.
 pub fn Window.set_bbox(mut w: Window, bbox: Rect) {
     w.bbox = bbox
+    w.has_custom_bbox = true
 }
 
+/// Returns true when the window is mapped and not minimized and contains the point.
 pub fn Window.contains_point(w: Window, px: i32, py: i32) -> bool {
     if !w.mapped || w.minimized {
         return false

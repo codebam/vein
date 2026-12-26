@@ -1,0 +1,271 @@
+namespace vein
+
+test "compute_x11_floating type transient fixed size and resizable windows" {
+    let fresh = xwayland.X11WindowState.new(1u32)
+    assert !xwayland.compute_x11_floating(fresh)
+
+    let floating_type = xwayland.X11WindowState.new(2u32)
+    floating_type.type_floating = true
+    assert xwayland.compute_x11_floating(floating_type)
+
+    let transient = xwayland.X11WindowState.new(3u32)
+    transient.transient_for = 42u32
+    assert xwayland.compute_x11_floating(transient)
+
+    let transient_zero = xwayland.X11WindowState.new(4u32)
+    transient_zero.transient_for = 0u32
+    assert !xwayland.compute_x11_floating(transient_zero)
+
+    // Equal positive min/max on both axes marks a fixed-size dialog as floating.
+    let fixed = xwayland.X11WindowState.new(5u32)
+    fixed.has_min_size = true
+    fixed.has_max_size = true
+    fixed.min_width = 320i32
+    fixed.max_width = 320i32
+    fixed.min_height = 240i32
+    fixed.max_height = 240i32
+    assert xwayland.compute_x11_floating(fixed)
+
+    // Equal only horizontally with flexible height is resizable.
+    let flex_height = xwayland.X11WindowState.new(6u32)
+    flex_height.has_min_size = true
+    flex_height.has_max_size = true
+    flex_height.min_width = 320i32
+    flex_height.max_width = 320i32
+    flex_height.min_height = 200i32
+    flex_height.max_height = 400i32
+    assert !xwayland.compute_x11_floating(flex_height)
+
+    // Equal only vertically with flexible width is resizable.
+    let flex_width = xwayland.X11WindowState.new(7u32)
+    flex_width.has_min_size = true
+    flex_width.has_max_size = true
+    flex_width.min_width = 200i32
+    flex_width.max_width = 400i32
+    flex_width.min_height = 240i32
+    flex_width.max_height = 240i32
+    assert !xwayland.compute_x11_floating(flex_width)
+
+    // Both hint flags must be present; a missing max/min hint stays resizable.
+    let only_min = xwayland.X11WindowState.new(8u32)
+    only_min.has_min_size = true
+    only_min.has_max_size = false
+    only_min.min_width = 320i32
+    only_min.max_width = 320i32
+    only_min.min_height = 240i32
+    only_min.max_height = 240i32
+    assert !xwayland.compute_x11_floating(only_min)
+
+    let only_max = xwayland.X11WindowState.new(9u32)
+    only_max.has_min_size = false
+    only_max.has_max_size = true
+    only_max.min_width = 320i32
+    only_max.max_width = 320i32
+    only_max.min_height = 240i32
+    only_max.max_height = 240i32
+    assert !xwayland.compute_x11_floating(only_max)
+
+    // Equal zero or negative min/max sizes do not qualify.
+    let zero_fixed = xwayland.X11WindowState.new(10u32)
+    zero_fixed.has_min_size = true
+    zero_fixed.has_max_size = true
+    zero_fixed.min_width = 0i32
+    zero_fixed.max_width = 0i32
+    zero_fixed.min_height = 0i32
+    zero_fixed.max_height = 0i32
+    assert !xwayland.compute_x11_floating(zero_fixed)
+
+    let neg_fixed = xwayland.X11WindowState.new(11u32)
+    neg_fixed.has_min_size = true
+    neg_fixed.has_max_size = true
+    neg_fixed.min_width = -8i32
+    neg_fixed.max_width = -8i32
+    neg_fixed.min_height = -8i32
+    neg_fixed.max_height = -8i32
+    assert !xwayland.compute_x11_floating(neg_fixed)
+
+    // Normal resizable window with distinct min/max bounds.
+    let normal = xwayland.X11WindowState.new(12u32)
+    normal.has_min_size = true
+    normal.has_max_size = true
+    normal.min_width = 100i32
+    normal.max_width = 800i32
+    normal.min_height = 100i32
+    normal.max_height = 600i32
+    assert !xwayland.compute_x11_floating(normal)
+}
+
+test "scale x11 logical coords across scales zero one two three and negatives" {
+    // scale 0 falls back to 1.
+    assert xwayland.scale_x11_to_logical(0i32, 0i32) == 0i32
+    assert xwayland.scale_x11_to_logical(101i32, 0i32) == 101i32
+    assert xwayland.scale_x11_to_logical(-101i32, 0i32) == -101i32
+    assert xwayland.scale_logical_to_x11(0i32, 0i32) == 0i32
+    assert xwayland.scale_logical_to_x11(17i32, 0i32) == 17i32
+    assert xwayland.scale_logical_to_x11(-17i32, 0i32) == -17i32
+
+    // scale 1 is identity in both directions.
+    assert xwayland.scale_x11_to_logical(0i32, 1i32) == 0i32
+    assert xwayland.scale_x11_to_logical(101i32, 1i32) == 101i32
+    assert xwayland.scale_x11_to_logical(-101i32, 1i32) == -101i32
+    assert xwayland.scale_logical_to_x11(0i32, 1i32) == 0i32
+    assert xwayland.scale_logical_to_x11(960i32, 1i32) == 960i32
+    assert xwayland.scale_logical_to_x11(-960i32, 1i32) == -960i32
+
+    // scale 2 rounds halves away from zero for positive and negative coords.
+    assert xwayland.scale_x11_to_logical(0i32, 2i32) == 0i32
+    assert xwayland.scale_x11_to_logical(1i32, 2i32) == 1i32
+    assert xwayland.scale_x11_to_logical(2i32, 2i32) == 1i32
+    assert xwayland.scale_x11_to_logical(3i32, 2i32) == 2i32
+    assert xwayland.scale_x11_to_logical(1920i32, 2i32) == 960i32
+    assert xwayland.scale_x11_to_logical(1921i32, 2i32) == 961i32
+    assert xwayland.scale_x11_to_logical(-1i32, 2i32) == -1i32
+    assert xwayland.scale_x11_to_logical(-2i32, 2i32) == -1i32
+    assert xwayland.scale_x11_to_logical(-3i32, 2i32) == -2i32
+    assert xwayland.scale_x11_to_logical(-101i32, 2i32) == -51i32
+    assert xwayland.scale_x11_to_logical(-200i32, 2i32) == -100i32
+
+    assert xwayland.scale_logical_to_x11(0i32, 2i32) == 0i32
+    assert xwayland.scale_logical_to_x11(1i32, 2i32) == 2i32
+    assert xwayland.scale_logical_to_x11(960i32, 2i32) == 1920i32
+    assert xwayland.scale_logical_to_x11(-1i32, 2i32) == -2i32
+    assert xwayland.scale_logical_to_x11(-200i32, 2i32) == -400i32
+
+    // scale 3 has sp=1; negative half-steps truncate toward zero.
+    assert xwayland.scale_x11_to_logical(0i32, 3i32) == 0i32
+    assert xwayland.scale_x11_to_logical(1i32, 3i32) == 0i32
+    assert xwayland.scale_x11_to_logical(2i32, 3i32) == 1i32
+    assert xwayland.scale_x11_to_logical(3i32, 3i32) == 1i32
+    assert xwayland.scale_x11_to_logical(4i32, 3i32) == 1i32
+    assert xwayland.scale_x11_to_logical(5i32, 3i32) == 2i32
+    assert xwayland.scale_x11_to_logical(101i32, 3i32) == 34i32
+    assert xwayland.scale_x11_to_logical(1920i32, 3i32) == 640i32
+    assert xwayland.scale_x11_to_logical(1921i32, 3i32) == 640i32
+    assert xwayland.scale_x11_to_logical(1922i32, 3i32) == 641i32
+    assert xwayland.scale_x11_to_logical(-1i32, 3i32) == 0i32
+    assert xwayland.scale_x11_to_logical(-2i32, 3i32) == -1i32
+    assert xwayland.scale_x11_to_logical(-3i32, 3i32) == -1i32
+    assert xwayland.scale_x11_to_logical(-4i32, 3i32) == -1i32
+    assert xwayland.scale_x11_to_logical(-5i32, 3i32) == -2i32
+    assert xwayland.scale_x11_to_logical(-100i32, 3i32) == -33i32
+    assert xwayland.scale_x11_to_logical(-101i32, 3i32) == -34i32
+
+    assert xwayland.scale_logical_to_x11(0i32, 3i32) == 0i32
+    assert xwayland.scale_logical_to_x11(7i32, 3i32) == 21i32
+    assert xwayland.scale_logical_to_x11(1920i32, 3i32) == 5760i32
+    assert xwayland.scale_logical_to_x11(-1i32, 3i32) == -3i32
+    assert xwayland.scale_logical_to_x11(-200i32, 3i32) == -600i32
+
+    // Negative scale values fall back to 1.
+    assert xwayland.scale_x11_to_logical(7i32, -2i32) == 7i32
+    assert xwayland.scale_x11_to_logical(-7i32, -2i32) == -7i32
+    assert xwayland.scale_logical_to_x11(5i32, -3i32) == 5i32
+    assert xwayland.scale_logical_to_x11(-5i32, -3i32) == -5i32
+}
+
+test "scale x11 sizes and dpi across scales zero one two three and negatives" {
+    // scale 0 falls back to 1; zero size clamps to 1.
+    assert xwayland.scale_x11_size_to_logical(0u32, 0i32) == 1u32
+    assert xwayland.scale_x11_size_to_logical(1u32, 0i32) == 1u32
+    assert xwayland.scale_x11_size_to_logical(7u32, 0i32) == 7u32
+    assert xwayland.scale_x11_size_to_logical(1920u32, 0i32) == 1920u32
+    assert xwayland.scale_x11_size_to_logical(0u32, -4i32) == 1u32
+    assert xwayland.scale_x11_size_to_logical(7u32, -4i32) == 7u32
+
+    // scale 1 is identity, clamped at minimum 1.
+    assert xwayland.scale_x11_size_to_logical(0u32, 1i32) == 1u32
+    assert xwayland.scale_x11_size_to_logical(1u32, 1i32) == 1u32
+    assert xwayland.scale_x11_size_to_logical(1920u32, 1i32) == 1920u32
+    assert xwayland.scale_x11_size_to_logical(1921u32, 1i32) == 1921u32
+
+    // scale 2 ceils to the nearest logical pixel.
+    assert xwayland.scale_x11_size_to_logical(0u32, 2i32) == 1u32
+    assert xwayland.scale_x11_size_to_logical(1u32, 2i32) == 1u32
+    assert xwayland.scale_x11_size_to_logical(2u32, 2i32) == 1u32
+    assert xwayland.scale_x11_size_to_logical(3u32, 2i32) == 2u32
+    assert xwayland.scale_x11_size_to_logical(4u32, 2i32) == 2u32
+    assert xwayland.scale_x11_size_to_logical(5u32, 2i32) == 3u32
+    assert xwayland.scale_x11_size_to_logical(1920u32, 2i32) == 960u32
+    assert xwayland.scale_x11_size_to_logical(1921u32, 2i32) == 961u32
+
+    // scale 3 covers all boundary remainders and minimum clamp.
+    assert xwayland.scale_x11_size_to_logical(0u32, 3i32) == 1u32
+    assert xwayland.scale_x11_size_to_logical(1u32, 3i32) == 1u32
+    assert xwayland.scale_x11_size_to_logical(2u32, 3i32) == 1u32
+    assert xwayland.scale_x11_size_to_logical(3u32, 3i32) == 1u32
+    assert xwayland.scale_x11_size_to_logical(4u32, 3i32) == 2u32
+    assert xwayland.scale_x11_size_to_logical(5u32, 3i32) == 2u32
+    assert xwayland.scale_x11_size_to_logical(6u32, 3i32) == 2u32
+    assert xwayland.scale_x11_size_to_logical(7u32, 3i32) == 3u32
+    assert xwayland.scale_x11_size_to_logical(1920u32, 3i32) == 640u32
+    assert xwayland.scale_x11_size_to_logical(1921u32, 3i32) == 641u32
+    assert xwayland.scale_x11_size_to_logical(1922u32, 3i32) == 641u32
+    assert xwayland.scale_x11_size_to_logical(1923u32, 3i32) == 641u32
+
+    // DPI constants and Xft/DPI scaling.
+    assert xwayland.unscaled_dpi_constant() == 98304i32
+    assert xwayland.xft_dpi_for_scale(0i32) == 98304i32
+    assert xwayland.xft_dpi_for_scale(1i32) == 98304i32
+    assert xwayland.xft_dpi_for_scale(2i32) == 196608i32
+    assert xwayland.xft_dpi_for_scale(3i32) == 294912i32
+    assert xwayland.xft_dpi_for_scale(-4i32) == 98304i32
+}
+
+test "encode_xsettings_hidpi header padding serial and dpi entries" {
+    // Serial 0x11223344, scale 2: total blob is 12-byte header + 36 + 28 + 20 bytes.
+    let blob = xwayland.encode_xsettings_hidpi(0x11223344u32, 2i32)
+    assert blob.len() == 96u64
+
+    // Header: byte-order LSBFirst 0, 3 pad bytes, serial LE, n_settings=3 LE.
+    assert blob[0] == 0u8 && blob[1] == 0u8 && blob[2] == 0u8 && blob[3] == 0u8
+    assert blob[4] == 0x44u8 && blob[5] == 0x33u8 && blob[6] == 0x22u8 && blob[7] == 0x11u8
+    assert blob[8] == 3u8 && blob[9] == 0u8 && blob[10] == 0u8 && blob[11] == 0u8
+
+    // Entry 1: Gdk/WindowScalingFactor (len 23, 1 pad byte) at offset 12.
+    assert blob[12] == 0u8 && blob[13] == 0u8
+    assert blob[14] == 23u8 && blob[15] == 0u8
+    assert blob[16] == 71u8 && blob[19] == 47u8 && blob[20] == 87u8 && blob[38] == 114u8
+    assert blob[39] == 0u8
+    assert blob[40] == 0x44u8 && blob[41] == 0x33u8 && blob[42] == 0x22u8 && blob[43] == 0x11u8
+    assert blob[44] == 2u8 && blob[45] == 0u8 && blob[46] == 0u8 && blob[47] == 0u8
+
+    // Entry 2: Gdk/UnscaledDPI (len 15, 1 pad byte) at offset 48, value 98304.
+    assert blob[48] == 0u8 && blob[49] == 0u8
+    assert blob[50] == 15u8 && blob[51] == 0u8
+    assert blob[52] == 71u8 && blob[55] == 47u8 && blob[56] == 85u8 && blob[66] == 73u8
+    assert blob[67] == 0u8
+    assert blob[68] == 0x44u8 && blob[69] == 0x33u8 && blob[70] == 0x22u8 && blob[71] == 0x11u8
+    assert blob[72] == 0u8 && blob[73] == 128u8 && blob[74] == 1u8 && blob[75] == 0u8
+
+    // Entry 3: Xft/DPI (len 7, 1 pad byte) at offset 76, value 98304*2=196608.
+    assert blob[76] == 0u8 && blob[77] == 0u8
+    assert blob[78] == 7u8 && blob[79] == 0u8
+    assert blob[80] == 88u8 && blob[81] == 102u8 && blob[82] == 116u8
+    assert blob[83] == 47u8 && blob[84] == 68u8 && blob[85] == 80u8 && blob[86] == 73u8
+    assert blob[87] == 0u8
+    assert blob[88] == 0x44u8 && blob[89] == 0x33u8 && blob[90] == 0x22u8 && blob[91] == 0x11u8
+    assert blob[92] == 0u8 && blob[93] == 0u8 && blob[94] == 3u8 && blob[95] == 0u8
+
+    // Serial 0 and scale 0 fallback to factor 1 and Xft/DPI 98304.
+    let blob0 = xwayland.encode_xsettings_hidpi(0u32, 0i32)
+    assert blob0.len() == 96u64
+    assert blob0[4] == 0u8 && blob0[5] == 0u8 && blob0[6] == 0u8 && blob0[7] == 0u8
+    assert blob0[40] == 0u8 && blob0[41] == 0u8 && blob0[42] == 0u8 && blob0[43] == 0u8
+    assert blob0[44] == 1u8 && blob0[45] == 0u8 && blob0[46] == 0u8 && blob0[47] == 0u8
+    assert blob0[72] == 0u8 && blob0[73] == 128u8 && blob0[74] == 1u8 && blob0[75] == 0u8
+    assert blob0[92] == 0u8 && blob0[93] == 128u8 && blob0[94] == 1u8 && blob0[95] == 0u8
+
+    // Negative scale also falls back to 1 while preserving serial.
+    let blob_neg = xwayland.encode_xsettings_hidpi(5u32, -3i32)
+    assert blob_neg.len() == 96u64
+    assert blob_neg[4] == 5u8 && blob_neg[5] == 0u8
+    assert blob_neg[44] == 1u8 && blob_neg[45] == 0u8
+    assert blob_neg[92] == 0u8 && blob_neg[93] == 128u8 && blob_neg[94] == 1u8 && blob_neg[95] == 0u8
+
+    // Scale 3 sets factor 3 and Xft/DPI 98304*3=294912.
+    let blob3 = xwayland.encode_xsettings_hidpi(9u32, 3i32)
+    assert blob3.len() == 96u64
+    assert blob3[4] == 9u8 && blob3[8] == 3u8
+    assert blob3[44] == 3u8 && blob3[45] == 0u8 && blob3[46] == 0u8 && blob3[47] == 0u8
+    assert blob3[92] == 0u8 && blob3[93] == 128u8 && blob3[94] == 4u8 && blob3[95] == 0u8
+}

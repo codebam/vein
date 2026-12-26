@@ -111,7 +111,7 @@ pub struct RawDrmConnectorInfo {
     pub hdr_max_cll: u32
     pub hdr_max_fall: u32
     pub hdr_min_luma_0001: u32
-    pub _pad: u32
+    pub vrr_capable: u32
     pub make: [u8; 32]
     pub model: [u8; 32]
     pub serial: [u8; 32]
@@ -231,7 +231,15 @@ pub shareable extern service VeinBackendSys {
     fn drm_get_connector_modes(drm_id: u64, connector_id: u32, @ptr mut out_modes: [RawDrmMode], max_modes: u32) -> i32 = "vein_drm_get_connector_modes"
     fn drm_enum_crtcs(drm_id: u64, @ptr mut out_crtcs: [RawDrmCrtcInfo], max_crtcs: u32) -> i32 = "vein_drm_enum_crtcs"
     fn drm_enum_planes(drm_id: u64, @ptr mut out_planes: [RawDrmPlaneInfo], max_planes: u32) -> i32 = "vein_drm_enum_planes"
+    fn drm_enum_plane_formats(
+        drm_id: u64,
+        plane_id: u32,
+        @ptr mut out_fourccs: [u32],
+        @ptr mut out_mods: [u64],
+        max_pairs: u32,
+    ) -> i32 = "vein_drm_enum_plane_formats"
     fn drm_set_vrr(drm_id: u64, crtc_id: u32, enabled: u32) -> i32 = "vein_drm_set_vrr"
+    fn drm_set_dpms(drm_id: u64, connector_id: u32, crtc_id: u32, on: i32) -> i32 = "vein_drm_set_dpms"
     fn drm_set_hdr_metadata(drm_id: u64, connector_id: u32, colorspace: u32, @ptr meta: [RawHdrStaticMeta]) -> i32 = "vein_drm_set_hdr_metadata"
     fn drm_set_gamma_lut(drm_id: u64, crtc_id: u32, @ptr rgb: [u16], lut_size: u32) -> i32 = "vein_drm_set_gamma_lut"
     fn drm_set_ctm(drm_id: u64, crtc_id: u32, @ptr matrix9: [i64]) -> i32 = "vein_drm_set_ctm"
@@ -251,6 +259,87 @@ pub shareable extern service VeinBackendSys {
     fn drm_create_lease(drm_id: u64, @ptr object_ids: [u32], object_count: u32, mut out_lessee_id: u32) -> i32 = "vein_drm_create_lease"
     fn drm_revoke_lease(drm_id: u64, lessee_id: u32) -> i32 = "vein_drm_revoke_lease"
     fn drm_drop_master_safe(drm_id: u64) -> i32 = "vein_drm_drop_master_safe"
+    fn drm_present_dumb(
+        drm_id: u64,
+        connector_id: u32,
+        crtc_id: u32,
+        mode_index: u32,
+        @ptr bgra: [u8],
+        width: u32,
+        height: u32,
+        stride: u32,
+    ) -> i32 = "vein_drm_present_dumb"
+    fn drm_present_dumb_region(
+        drm_id: u64,
+        connector_id: u32,
+        crtc_id: u32,
+        mode_index: u32,
+        @ptr bgra: [u8],
+        fb_width: u32,
+        fb_height: u32,
+        fb_stride: u32,
+        src_x: u32,
+        src_y: u32,
+        out_w: u32,
+        out_h: u32,
+    ) -> i32 = "vein_drm_present_dumb_region"
+    fn drm_move_cursor(
+        drm_id: u64,
+        crtc_id: u32,
+        x: i32,
+        y: i32,
+        visible: i32,
+    ) -> i32 = "vein_drm_move_cursor"
+    fn drm_set_cursor_image(
+        drm_id: u64,
+        crtc_id: u32,
+        @ptr bgra: [u8],
+        width: u32,
+        height: u32,
+        hot_x: i32,
+        hot_y: i32,
+    ) -> i32 = "vein_drm_set_cursor_image"
+    fn drm_get_gamma_size(drm_id: u64, crtc_id: u32) -> i32 = "vein_drm_get_gamma_size"
+    fn drm_device_rdev(drm_id: u64) -> u64 = "vein_drm_device_rdev"
+    fn drm_add_fb_from_dmabuf(
+        drm_id: u64,
+        width: u32,
+        height: u32,
+        fourcc: u32,
+        stride: u32,
+        offset: u32,
+        modifier: u64,
+        dmabuf_fd: i32,
+    ) -> u32 = "vein_drm_add_fb_from_dmabuf"
+    fn drm_add_fb_from_dmabuf_planes(
+        drm_id: u64,
+        width: u32,
+        height: u32,
+        fourcc: u32,
+        plane_count: u32,
+        @ptr strides: [u32],
+        @ptr offsets: [u32],
+        @ptr modifiers: [u64],
+        @ptr fds: [i32],
+    ) -> u32 = "vein_drm_add_fb_from_dmabuf_planes"
+    fn drm_rm_fb(drm_id: u64, fb_id: u32) = "vein_drm_rm_fb"
+    fn drm_present_fb(
+        drm_id: u64,
+        connector_id: u32,
+        crtc_id: u32,
+        mode_index: u32,
+        fb_id: u32,
+    ) -> i32 = "vein_drm_present_fb"
+    fn drm_try_page_flip(drm_id: u64, crtc_id: u32, fb_id: u32) -> i32 = "vein_drm_try_page_flip"
+    fn drm_try_page_flip_ex(drm_id: u64, crtc_id: u32, fb_id: u32, allow_tearing: i32) -> i32 = "vein_drm_try_page_flip_ex"
+    fn drm_has_async_page_flip(drm_id: u64) -> i32 = "vein_drm_has_async_page_flip"
+    fn drm_has_syncobj_timeline(drm_id: u64) -> i32 = "vein_drm_has_syncobj_timeline"
+    fn drm_syncobj_import(drm_id: u64, syncobj_fd: i32) -> u32 = "vein_drm_syncobj_import"
+    fn drm_syncobj_destroy(drm_id: u64, handle: u32) = "vein_drm_syncobj_destroy"
+    fn drm_syncobj_wait(drm_id: u64, handle: u32, point: u64, timeout_ms: i64) -> i32 = "vein_drm_syncobj_wait"
+    fn drm_syncobj_wait_poll(drm_id: u64, handle: u32, point: u64) -> i32 = "vein_drm_syncobj_wait_poll"
+    fn drm_syncobj_export_eventfd(drm_id: u64, handle: u32, point: u64) -> i32 = "vein_drm_syncobj_export_eventfd"
+    fn drm_syncobj_signal(drm_id: u64, handle: u32, point: u64) -> i32 = "vein_drm_syncobj_signal"
     fn drm_parse_edid(@ptr edid: [u8], len: std.ffi.CSize, mut out_info: RawDrmConnectorInfo) -> i32 = "vein_drm_parse_edid"
 
     // libgbm

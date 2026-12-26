@@ -48,7 +48,7 @@ typedef struct {
     uint32_t hdr_max_cll;
     uint32_t hdr_max_fall;
     uint32_t hdr_min_luma_0001;
-    uint32_t _pad;
+    uint32_t vrr_capable;
     uint8_t  make[32];
     uint8_t  model[32];
     uint8_t  serial[32];
@@ -109,7 +109,9 @@ int32_t  vein_drm_enum_connectors(uint64_t drm_id, VeinDrmConnectorInfo *out_con
 int32_t  vein_drm_get_connector_modes(uint64_t drm_id, uint32_t connector_id, VeinDrmMode *out_modes, uint32_t max_modes);
 int32_t  vein_drm_enum_crtcs(uint64_t drm_id, VeinDrmCrtcInfo *out_crtcs, uint32_t max_crtcs);
 int32_t  vein_drm_enum_planes(uint64_t drm_id, VeinDrmPlaneInfo *out_planes, uint32_t max_planes);
+int32_t  vein_drm_enum_plane_formats(uint64_t drm_id, uint32_t plane_id, uint32_t *out_fourccs, uint64_t *out_mods, uint32_t max_pairs);
 int32_t  vein_drm_set_vrr(uint64_t drm_id, uint32_t crtc_id, uint32_t enabled);
+int32_t  vein_drm_set_dpms(uint64_t drm_id, uint32_t connector_id, uint32_t crtc_id, int32_t on);
 int32_t  vein_drm_set_hdr_metadata(uint64_t drm_id, uint32_t connector_id, uint32_t colorspace, const VeinHdrStaticMeta *meta);
 int32_t  vein_drm_set_gamma_lut(uint64_t drm_id, uint32_t crtc_id, const uint16_t *rgb, uint32_t lut_size);
 int32_t  vein_drm_set_ctm(uint64_t drm_id, uint32_t crtc_id, const int64_t *matrix9);
@@ -130,6 +132,89 @@ int32_t  vein_drm_create_lease(uint64_t drm_id, const uint32_t *object_ids, uint
 int32_t  vein_drm_revoke_lease(uint64_t drm_id, uint32_t lessee_id);
 int32_t  vein_drm_drop_master_safe(uint64_t drm_id);
 int32_t  vein_drm_parse_edid(const uint8_t *edid, size_t len, VeinDrmConnectorInfo *out_info);
+int32_t  vein_drm_present_dumb(
+    uint64_t drm_id,
+    uint32_t connector_id,
+    uint32_t crtc_id,
+    uint32_t mode_index,
+    const uint8_t *bgra,
+    uint32_t width,
+    uint32_t height,
+    uint32_t stride
+);
+int32_t  vein_drm_present_dumb_region(
+    uint64_t drm_id,
+    uint32_t connector_id,
+    uint32_t crtc_id,
+    uint32_t mode_index,
+    const uint8_t *bgra,
+    uint32_t fb_width,
+    uint32_t fb_height,
+    uint32_t fb_stride,
+    uint32_t src_x,
+    uint32_t src_y,
+    uint32_t out_w,
+    uint32_t out_h
+);
+int32_t  vein_drm_move_cursor(
+    uint64_t drm_id,
+    uint32_t crtc_id,
+    int32_t x,
+    int32_t y,
+    int32_t visible
+);
+int32_t  vein_drm_set_cursor_image(
+    uint64_t drm_id,
+    uint32_t crtc_id,
+    const uint8_t *bgra,
+    uint32_t width,
+    uint32_t height,
+    int32_t hot_x,
+    int32_t hot_y
+);
+int32_t  vein_drm_get_gamma_size(uint64_t drm_id, uint32_t crtc_id);
+uint64_t vein_drm_device_rdev(uint64_t drm_id);
+uint32_t vein_drm_add_fb_from_dmabuf(
+    uint64_t drm_id,
+    uint32_t width,
+    uint32_t height,
+    uint32_t fourcc,
+    uint32_t stride,
+    uint32_t offset,
+    uint64_t modifier,
+    int32_t dmabuf_fd
+);
+uint32_t vein_drm_add_fb_from_dmabuf_planes(
+    uint64_t drm_id,
+    uint32_t width,
+    uint32_t height,
+    uint32_t fourcc,
+    uint32_t plane_count,
+    const uint32_t *strides,
+    const uint32_t *offsets,
+    const uint64_t *modifiers,
+    const int32_t *fds
+);
+void     vein_drm_rm_fb(uint64_t drm_id, uint32_t fb_id);
+int32_t  vein_drm_present_fb(
+    uint64_t drm_id,
+    uint32_t connector_id,
+    uint32_t crtc_id,
+    uint32_t mode_index,
+    uint32_t fb_id
+);
+int32_t  vein_drm_try_page_flip(uint64_t drm_id, uint32_t crtc_id, uint32_t fb_id);
+int32_t  vein_drm_try_page_flip_ex(uint64_t drm_id, uint32_t crtc_id, uint32_t fb_id, int32_t allow_tearing);
+int32_t  vein_drm_has_async_page_flip(uint64_t drm_id);
+
+// DRM timeline syncobj (wp_linux_drm_syncobj_v1)
+int32_t  vein_drm_has_syncobj_timeline(uint64_t drm_id);
+uint32_t vein_drm_syncobj_import(uint64_t drm_id, int32_t syncobj_fd);
+void     vein_drm_syncobj_destroy(uint64_t drm_id, uint32_t handle);
+int32_t  vein_drm_syncobj_wait(uint64_t drm_id, uint32_t handle, uint64_t point, int64_t timeout_ms);
+int32_t  vein_drm_syncobj_wait_poll(uint64_t drm_id, uint32_t handle, uint64_t point);
+int32_t  vein_drm_syncobj_export_eventfd(uint64_t drm_id, uint32_t handle, uint64_t point);
+int32_t  vein_drm_syncobj_signal(uint64_t drm_id, uint32_t handle, uint64_t point);
 
 // libgbm buffer objects
 uint64_t vein_gbm_create_device(int32_t drm_fd);

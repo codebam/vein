@@ -9,9 +9,11 @@
 #include <drm_fourcc.h>
 #include <gbm.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #ifndef EGL_PLATFORM_SURFACELESS_MESA
 #define EGL_PLATFORM_SURFACELESS_MESA 0x31DD
@@ -38,6 +40,20 @@
 #define EGL_GL_TEXTURE_2D_KHR 0x30B1
 #endif
 
+#ifndef EGL_YUV_COLOR_SPACE_HINT_EXT
+#define EGL_YUV_COLOR_SPACE_HINT_EXT              0x327B
+#define EGL_SAMPLE_RANGE_HINT_EXT                 0x327C
+#define EGL_YUV_CHROMA_HORIZONTAL_SITING_HINT_EXT 0x327D
+#define EGL_YUV_CHROMA_VERTICAL_SITING_HINT_EXT   0x327E
+#define EGL_ITU_REC601_EXT                        0x327F
+#define EGL_ITU_REC709_EXT                        0x3280
+#define EGL_ITU_REC2020_EXT                       0x3281
+#define EGL_YUV_FULL_RANGE_EXT                    0x3282
+#define EGL_YUV_NARROW_RANGE_EXT                  0x3283
+#define EGL_YUV_CHROMA_SITING_0_EXT               0x3284
+#define EGL_YUV_CHROMA_SITING_0_5_EXT             0x3285
+#endif
+
 #define MAX_GLES_CTXS 8u
 #define MAX_GLES_FBOS 64u
 #define MAX_GLES_TEXS 1024u
@@ -48,10 +64,14 @@ typedef PFNEGLDESTROYIMAGEKHRPROC         FnEglDestroyImageKHR;
 typedef PFNGLEGLIMAGETARGETTEXTURE2DOESPROC FnGlEGLImageTargetTexture2DOES;
 typedef EGLBoolean (*FnEglExportDMABUFImageQueryMESA)(EGLDisplay dpy, EGLImageKHR image, int *fourcc, int *num_planes, EGLuint64KHR *modifiers);
 typedef EGLBoolean (*FnEglExportDMABUFImageMESA)(EGLDisplay dpy, EGLImageKHR image, int *fds, EGLint *strides, EGLint *offsets);
+typedef EGLBoolean (*FnEglQueryDmaBufFormatsEXT)(EGLDisplay dpy, EGLint max_formats, EGLint *formats, EGLint *num_formats);
+typedef EGLBoolean (*FnEglQueryDmaBufModifiersEXT)(EGLDisplay dpy, EGLint format, EGLint max_modifiers, EGLuint64KHR *modifiers, EGLBoolean *external_only, EGLint *num_modifiers);
 
 typedef struct {
     GLuint fbo;
     GLuint tex;
+    EGLImageKHR egl_image;
+    struct gbm_bo *gbm_bo;
     int32_t width;
     int32_t height;
     uint32_t fourcc;
@@ -91,6 +111,8 @@ typedef struct {
     FnGlEGLImageTargetTexture2DOES  p_glEGLImageTargetTexture2DOES;
     FnEglExportDMABUFImageQueryMESA p_eglExportDMABUFImageQueryMESA;
     FnEglExportDMABUFImageMESA      p_eglExportDMABUFImageMESA;
+    FnEglQueryDmaBufFormatsEXT      p_eglQueryDmaBufFormatsEXT;
+    FnEglQueryDmaBufModifiersEXT    p_eglQueryDmaBufModifiersEXT;
 
     GLuint vao;
 
@@ -445,7 +467,11 @@ static int init_gles_programs(GlesCtx *c) {
     glGenVertexArrays(1, &c->vao);
 
     c->prog_solid = link_program(k_rect_vs, k_solid_fs);
-    if (!c->prog_solid) return -1;
+    if (!c->prog_solid) {
+        if (c->vao) glDeleteVertexArrays(1, &c->vao);
+        c->vao = 0;
+        return -1;
+    }
     c->u_solid_rect  = glGetUniformLocation(c->prog_solid, "u_rect");
     c->u_solid_fb    = glGetUniformLocation(c->prog_solid, "u_fb");
     c->u_solid_color = glGetUniformLocation(c->prog_solid, "u_color");
@@ -453,7 +479,13 @@ static int init_gles_programs(GlesCtx *c) {
     c->u_solid_alpha = glGetUniformLocation(c->prog_solid, "u_alpha");
 
     c->prog_tex = link_program(k_rect_vs, k_tex_fs);
-    if (!c->prog_tex) return -1;
+    if (!c->prog_tex) {
+        if (c->prog_solid) glDeleteProgram(c->prog_solid);
+        c->prog_solid = 0;
+        if (c->vao) glDeleteVertexArrays(1, &c->vao);
+        c->vao = 0;
+        return -1;
+    }
     c->u_tex_dst       = glGetUniformLocation(c->prog_tex, "u_rect");
     c->u_tex_src       = glGetUniformLocation(c->prog_tex, "u_src");
     c->u_tex_fb        = glGetUniformLocation(c->prog_tex, "u_fb");
@@ -580,6 +612,8 @@ static uint64_t finish_ctx_init(GlesCtx *c, uint32_t slot_idx) {
     c->p_glEGLImageTargetTexture2DOES = (FnGlEGLImageTargetTexture2DOES)eglGetProcAddress("glEGLImageTargetTexture2DOES");
     c->p_eglExportDMABUFImageQueryMESA = (FnEglExportDMABUFImageQueryMESA)eglGetProcAddress("eglExportDMABUFImageQueryMESA");
     c->p_eglExportDMABUFImageMESA = (FnEglExportDMABUFImageMESA)eglGetProcAddress("eglExportDMABUFImageMESA");
+    c->p_eglQueryDmaBufFormatsEXT = (FnEglQueryDmaBufFormatsEXT)eglGetProcAddress("eglQueryDmaBufFormatsEXT");
+    c->p_eglQueryDmaBufModifiersEXT = (FnEglQueryDmaBufModifiersEXT)eglGetProcAddress("eglQueryDmaBufModifiersEXT");
 
     if (ext_has(egl_exts, "EGL_EXT_image_dma_buf_import") &&
         c->p_eglCreateImageKHR && c->p_eglDestroyImageKHR && c->p_glEGLImageTargetTexture2DOES) {
@@ -589,7 +623,8 @@ static uint64_t finish_ctx_init(GlesCtx *c, uint32_t slot_idx) {
         }
     }
     if (ext_has(egl_exts, "EGL_MESA_image_dma_buf_export") &&
-        c->p_eglCreateImageKHR && c->p_eglExportDMABUFImageQueryMESA && c->p_eglExportDMABUFImageMESA) {
+        c->p_eglCreateImageKHR && c->p_eglDestroyImageKHR &&
+        c->p_eglExportDMABUFImageQueryMESA && c->p_eglExportDMABUFImageMESA) {
         c->has_dmabuf_export = 1;
     }
 
@@ -693,6 +728,14 @@ void vein_gles_destroy(uint64_t ctx_id) {
         if (c->fbos[i].in_use) {
             if (c->fbos[i].fbo) glDeleteFramebuffers(1, &c->fbos[i].fbo);
             if (c->fbos[i].tex) glDeleteTextures(1, &c->fbos[i].tex);
+            if (c->fbos[i].egl_image && c->p_eglDestroyImageKHR) {
+                c->p_eglDestroyImageKHR(c->dpy, c->fbos[i].egl_image);
+            }
+            if (c->fbos[i].gbm_bo) {
+                gbm_bo_destroy(c->fbos[i].gbm_bo);
+            }
+            c->fbos[i].egl_image = EGL_NO_IMAGE_KHR;
+            c->fbos[i].gbm_bo = NULL;
             c->fbos[i].in_use = 0;
         }
     }
@@ -768,11 +811,285 @@ uint64_t vein_gles_create_fbo(uint64_t ctx_id, int32_t width, int32_t height, ui
     GlesFboSlot *s = &c->fbos[idx];
     s->fbo = fbo;
     s->tex = tex;
+    s->egl_image = EGL_NO_IMAGE_KHR;
+    s->gbm_bo = NULL;
     s->width = width;
     s->height = height;
     s->fourcc = fourcc;
     s->gen = (s->gen + 1u) ? (s->gen + 1u) : 1u;
     s->in_use = 1;
+    return mk_h(s->gen, idx);
+}
+
+static int pair_already_emitted(
+    const uint32_t *fourccs,
+    const uint64_t *mods,
+    uint32_t count,
+    uint32_t fourcc,
+    uint64_t mod
+) {
+    for (uint32_t i = 0; i < count; i++) {
+        if (fourccs[i] == fourcc && mods[i] == mod) return 1;
+    }
+    return 0;
+}
+
+static void emit_dmabuf_format_mods(
+    GlesCtx *c,
+    uint32_t fmt,
+    uint32_t *out_fourccs,
+    uint64_t *out_modifiers,
+    uint32_t max_pairs,
+    uint32_t *io_count
+) {
+    if (*io_count >= max_pairs) return;
+    if (!c->p_eglQueryDmaBufModifiersEXT) {
+        if (!pair_already_emitted(out_fourccs, out_modifiers, *io_count, fmt, DRM_FORMAT_MOD_LINEAR)) {
+            out_fourccs[*io_count] = fmt;
+            out_modifiers[*io_count] = DRM_FORMAT_MOD_LINEAR;
+            (*io_count)++;
+        }
+        return;
+    }
+
+    EGLint num_mods = 0;
+    if (!c->p_eglQueryDmaBufModifiersEXT(c->dpy, (EGLint)fmt, 0, NULL, NULL, &num_mods) || num_mods <= 0) {
+        if (!pair_already_emitted(out_fourccs, out_modifiers, *io_count, fmt, DRM_FORMAT_MOD_LINEAR)) {
+            out_fourccs[*io_count] = fmt;
+            out_modifiers[*io_count] = DRM_FORMAT_MOD_LINEAR;
+            (*io_count)++;
+        }
+        return;
+    }
+
+    EGLuint64KHR *mods = (EGLuint64KHR *)malloc((size_t)num_mods * sizeof(EGLuint64KHR));
+    EGLBoolean *ext_only = (EGLBoolean *)malloc((size_t)num_mods * sizeof(EGLBoolean));
+    if (!mods || !ext_only) {
+        free(mods);
+        free(ext_only);
+        return;
+    }
+
+    EGLint got = 0;
+    if (c->p_eglQueryDmaBufModifiersEXT(c->dpy, (EGLint)fmt, num_mods, mods, ext_only, &got) && got > 0) {
+        // Prioritize DRM_FORMAT_MOD_LINEAR first if present and non-external-only.
+        for (EGLint i = 0; i < got && *io_count < max_pairs; i++) {
+            if (mods[i] == DRM_FORMAT_MOD_LINEAR && !ext_only[i]) {
+                if (!pair_already_emitted(out_fourccs, out_modifiers, *io_count, fmt, DRM_FORMAT_MOD_LINEAR)) {
+                    out_fourccs[*io_count] = fmt;
+                    out_modifiers[*io_count] = DRM_FORMAT_MOD_LINEAR;
+                    (*io_count)++;
+                }
+                break;
+            }
+        }
+        for (EGLint i = 0; i < got && *io_count < max_pairs; i++) {
+            if (ext_only[i]) continue;
+            uint64_t m = (uint64_t)mods[i];
+            if (!pair_already_emitted(out_fourccs, out_modifiers, *io_count, fmt, m)) {
+                out_fourccs[*io_count] = fmt;
+                out_modifiers[*io_count] = m;
+                (*io_count)++;
+            }
+        }
+    }
+    free(mods);
+    free(ext_only);
+}
+
+int32_t vein_gles_query_dmabuf_formats(
+    uint64_t ctx_id,
+    uint32_t *out_fourccs,
+    uint64_t *out_modifiers,
+    uint32_t max_pairs
+) {
+    GlesCtx *c = get_ctx(ctx_id);
+    if (!c || !out_fourccs || !out_modifiers || max_pairs == 0u) return 0;
+
+    static const uint32_t k_priority_fourccs[] = {
+        DRM_FORMAT_XRGB8888,
+        DRM_FORMAT_ARGB8888,
+        DRM_FORMAT_XBGR8888,
+        DRM_FORMAT_ABGR8888,
+        DRM_FORMAT_XRGB2101010,
+        DRM_FORMAT_ARGB2101010,
+    };
+    const size_t n_prio = sizeof(k_priority_fourccs) / sizeof(k_priority_fourccs[0]);
+    uint32_t count = 0u;
+
+    if (c->has_dmabuf_modifiers && c->p_eglQueryDmaBufFormatsEXT) {
+        EGLint num_fmts = 0;
+        if (c->p_eglQueryDmaBufFormatsEXT(c->dpy, 0, NULL, &num_fmts) && num_fmts > 0) {
+            EGLint *fmts = (EGLint *)malloc((size_t)num_fmts * sizeof(EGLint));
+            if (fmts) {
+                EGLint got = 0;
+                if (c->p_eglQueryDmaBufFormatsEXT(c->dpy, num_fmts, fmts, &got) && got > 0) {
+                    // Priority formats first.
+                    for (size_t p = 0; p < n_prio && count < max_pairs; p++) {
+                        uint32_t target = k_priority_fourccs[p];
+                        for (EGLint i = 0; i < got; i++) {
+                            if ((uint32_t)fmts[i] == target) {
+                                emit_dmabuf_format_mods(c, target, out_fourccs, out_modifiers, max_pairs, &count);
+                                break;
+                            }
+                        }
+                    }
+                    // Remaining driver-advertised formats.
+                    for (EGLint i = 0; i < got && count < max_pairs; i++) {
+                        uint32_t fmt = (uint32_t)fmts[i];
+                        int is_prio = 0;
+                        for (size_t p = 0; p < n_prio; p++) {
+                            if (k_priority_fourccs[p] == fmt) { is_prio = 1; break; }
+                        }
+                        if (is_prio) continue;
+                        emit_dmabuf_format_mods(c, fmt, out_fourccs, out_modifiers, max_pairs, &count);
+                    }
+                }
+                free(fmts);
+            }
+        }
+    }
+
+    if (count == 0u) {
+        if (count < max_pairs) {
+            out_fourccs[count] = DRM_FORMAT_XRGB8888;
+            out_modifiers[count] = DRM_FORMAT_MOD_LINEAR;
+            count++;
+        }
+        if (count < max_pairs) {
+            out_fourccs[count] = DRM_FORMAT_ARGB8888;
+            out_modifiers[count] = DRM_FORMAT_MOD_LINEAR;
+            count++;
+        }
+    }
+    return (int32_t)count;
+}
+
+uint64_t vein_gles_create_scanout_fbo(
+    uint64_t ctx_id,
+    int32_t width,
+    int32_t height,
+    uint32_t fourcc,
+    int32_t *out_dmabuf_fd,
+    uint32_t *out_stride,
+    uint64_t *out_modifier
+) {
+    GlesCtx *c = get_ctx(ctx_id);
+    if (!c || !c->gbm || width <= 0 || height <= 0 ||
+        !out_dmabuf_fd || !out_stride || !out_modifier) {
+        return 0u;
+    }
+    if (!c->p_eglCreateImageKHR || !c->p_eglDestroyImageKHR || !c->p_glEGLImageTargetTexture2DOES) {
+        return 0u;
+    }
+    if (vein_gles_make_current(ctx_id) != 0) return 0u;
+
+    uint32_t idx = MAX_GLES_FBOS;
+    for (uint32_t i = 0; i < MAX_GLES_FBOS; i++) {
+        if (!c->fbos[i].in_use) { idx = i; break; }
+    }
+    if (idx >= MAX_GLES_FBOS) return 0u;
+
+    uint32_t fmt = (fourcc != 0u) ? fourcc : DRM_FORMAT_XRGB8888;
+    // Allocate a scanout+rendering linear BO so KMS gets a guaranteed single-plane scanout buffer
+    // without multi-plane DCC/tiling corruption on amdgpu/intel.
+    struct gbm_bo *bo = gbm_bo_create(
+        c->gbm,
+        (uint32_t)width,
+        (uint32_t)height,
+        fmt,
+        GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR
+    );
+    if (!bo) {
+        uint64_t linear_mod = DRM_FORMAT_MOD_LINEAR;
+        bo = gbm_bo_create_with_modifiers(
+            c->gbm,
+            (uint32_t)width,
+            (uint32_t)height,
+            fmt,
+            &linear_mod,
+            1u
+        );
+    }
+    if (!bo) return 0u;
+
+    int fd = gbm_bo_get_fd(bo);
+    uint32_t stride = gbm_bo_get_stride(bo);
+    uint32_t offset = gbm_bo_get_offset(bo, 0);
+    uint64_t modifier = gbm_bo_get_modifier(bo);
+    if (fd < 0 || stride == 0u) {
+        if (fd >= 0) close(fd);
+        gbm_bo_destroy(bo);
+        return 0u;
+    }
+
+    EGLint attribs[24];
+    int n = 0;
+    attribs[n++] = EGL_WIDTH;
+    attribs[n++] = (EGLint)width;
+    attribs[n++] = EGL_HEIGHT;
+    attribs[n++] = (EGLint)height;
+    attribs[n++] = EGL_LINUX_DRM_FOURCC_EXT;
+    attribs[n++] = (EGLint)fmt;
+    attribs[n++] = EGL_DMA_BUF_PLANE0_FD_EXT;
+    attribs[n++] = (EGLint)fd;
+    attribs[n++] = EGL_DMA_BUF_PLANE0_OFFSET_EXT;
+    attribs[n++] = (EGLint)offset;
+    attribs[n++] = EGL_DMA_BUF_PLANE0_PITCH_EXT;
+    attribs[n++] = (EGLint)stride;
+    if (c->has_dmabuf_modifiers && modifier != DRM_FORMAT_MOD_INVALID) {
+        attribs[n++] = EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT;
+        attribs[n++] = (EGLint)(modifier & 0xFFFFFFFFu);
+        attribs[n++] = EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT;
+        attribs[n++] = (EGLint)((modifier >> 32) & 0xFFFFFFFFu);
+    }
+    attribs[n++] = EGL_NONE;
+
+    EGLImageKHR img = c->p_eglCreateImageKHR(c->dpy, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, attribs);
+    if (img == EGL_NO_IMAGE_KHR) {
+        close(fd);
+        gbm_bo_destroy(bo);
+        return 0u;
+    }
+
+    GLuint tex = 0, fbo = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    c->p_glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, img);
+
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        glDeleteFramebuffers(1, &fbo);
+        glDeleteTextures(1, &tex);
+        c->p_eglDestroyImageKHR(c->dpy, img);
+        close(fd);
+        gbm_bo_destroy(bo);
+        return 0u;
+    }
+
+    GlesFboSlot *s = &c->fbos[idx];
+    s->fbo = fbo;
+    s->tex = tex;
+    s->egl_image = img;
+    s->gbm_bo = bo;
+    s->width = width;
+    s->height = height;
+    s->fourcc = fmt;
+    s->gen = (s->gen + 1u) ? (s->gen + 1u) : 1u;
+    s->in_use = 1;
+
+    *out_dmabuf_fd = fd;
+    *out_stride = stride;
+    *out_modifier = modifier;
     return mk_h(s->gen, idx);
 }
 
@@ -784,7 +1101,25 @@ void vein_gles_destroy_fbo(uint64_t ctx_id, uint64_t fbo_id) {
         if (s->fbo) glDeleteFramebuffers(1, &s->fbo);
         if (s->tex) glDeleteTextures(1, &s->tex);
     }
+    if (s->egl_image && c->p_eglDestroyImageKHR) {
+        c->p_eglDestroyImageKHR(c->dpy, s->egl_image);
+    }
+    if (s->gbm_bo) {
+        gbm_bo_destroy(s->gbm_bo);
+    }
+    s->fbo = 0;
+    s->tex = 0;
+    s->egl_image = EGL_NO_IMAGE_KHR;
+    s->gbm_bo = NULL;
     s->in_use = 0;
+}
+
+void vein_gles_finish(uint64_t ctx_id) {
+    GlesCtx *c = get_ctx(ctx_id);
+    if (!c) return;
+    if (vein_gles_make_current(ctx_id) == 0) {
+        glFinish();
+    }
 }
 
 int32_t vein_gles_bind_fbo(uint64_t ctx_id, uint64_t fbo_id, int32_t width, int32_t height) {
@@ -800,12 +1135,19 @@ int32_t vein_gles_bind_fbo(uint64_t ctx_id, uint64_t fbo_id, int32_t width, int3
     if (!s) return -1;
     glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
     glViewport(0, 0, s->width, s->height);
+    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     return 0;
 }
 
 uint64_t vein_gles_upload_shm(uint64_t ctx_id, const uint8_t *pixels, uint32_t width, uint32_t height, uint32_t stride, uint32_t fourcc) {
     GlesCtx *c = get_ctx(ctx_id);
-    if (!c || !pixels || width == 0u || height == 0u || stride < width * 4u) return 0u;
+    if (!c || !pixels || width == 0u || height == 0u) return 0u;
+    if (width > (uint32_t)INT32_MAX / 4u || height > (uint32_t)INT32_MAX) return 0u;
+    size_t row_bytes = (size_t)width * 4u;
+    if ((size_t)stride < row_bytes) return 0u;
+    if ((size_t)height > SIZE_MAX / row_bytes) return 0u;
     if (vein_gles_make_current(ctx_id) != 0) return 0u;
 
     uint32_t idx = MAX_GLES_TEXS;
@@ -813,43 +1155,6 @@ uint64_t vein_gles_upload_shm(uint64_t ctx_id, const uint8_t *pixels, uint32_t w
         if (!c->texs[i].in_use) { idx = i; break; }
     }
     if (idx >= MAX_GLES_TEXS) return 0u;
-
-    size_t row_bytes = (size_t)width * 4u;
-    uint8_t *rgba = (uint8_t *)malloc(row_bytes * (size_t)height);
-    if (!rgba) return 0u;
-
-    // Convert DRM fourcc byte order to GL_RGBA8 tightly packed.
-    for (uint32_t y = 0; y < height; y++) {
-        const uint8_t *src = pixels + (size_t)y * (size_t)stride;
-        uint8_t *dst = rgba + (size_t)y * row_bytes;
-        if (fourcc == DRM_FORMAT_ARGB8888) {
-            for (uint32_t x = 0; x < width; x++) {
-                dst[x*4+0] = src[x*4+2];
-                dst[x*4+1] = src[x*4+1];
-                dst[x*4+2] = src[x*4+0];
-                dst[x*4+3] = src[x*4+3];
-            }
-        } else if (fourcc == DRM_FORMAT_XRGB8888) {
-            for (uint32_t x = 0; x < width; x++) {
-                dst[x*4+0] = src[x*4+2];
-                dst[x*4+1] = src[x*4+1];
-                dst[x*4+2] = src[x*4+0];
-                dst[x*4+3] = 255u;
-            }
-        } else if (fourcc == DRM_FORMAT_XBGR8888) {
-            for (uint32_t x = 0; x < width; x++) {
-                dst[x*4+0] = src[x*4+0];
-                dst[x*4+1] = src[x*4+1];
-                dst[x*4+2] = src[x*4+2];
-                dst[x*4+3] = 255u;
-            }
-        } else if (fourcc == DRM_FORMAT_ABGR8888) {
-            memcpy(dst, src, row_bytes);
-        } else {
-            free(rgba);
-            return 0u;
-        }
-    }
 
     GLuint tex = 0;
     glGenTextures(1, &tex);
@@ -859,9 +1164,74 @@ uint64_t vein_gles_upload_shm(uint64_t ctx_id, const uint8_t *pixels, uint32_t w
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)width, (GLsizei)height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+
+    // Fast zero-swizzle direct upload via GL_BGRA_EXT / GL_RGBA when stride is 4-byte aligned.
+    int uploaded = 0;
+    if ((stride & 3u) == 0u &&
+        (fourcc == DRM_FORMAT_ARGB8888 || fourcc == DRM_FORMAT_XRGB8888)) {
+        while (glGetError() != GL_NO_ERROR) {}
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)(stride / 4u));
+        glTexImage2D(GL_TEXTURE_2D, 0, 0x80E1 /* GL_BGRA_EXT */, (GLsizei)width, (GLsizei)height, 0, 0x80E1 /* GL_BGRA_EXT */, GL_UNSIGNED_BYTE, pixels);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        if (glGetError() == GL_NO_ERROR) {
+            uploaded = 1;
+        }
+    } else if ((stride & 3u) == 0u &&
+               (fourcc == DRM_FORMAT_ABGR8888 || fourcc == DRM_FORMAT_XBGR8888)) {
+        while (glGetError() != GL_NO_ERROR) {}
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)(stride / 4u));
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)width, (GLsizei)height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        if (glGetError() == GL_NO_ERROR) {
+            uploaded = 1;
+        }
+    }
+
+    if (!uploaded) {
+        size_t row_bytes = (size_t)width * 4u;
+        uint8_t *rgba = (uint8_t *)malloc(row_bytes * (size_t)height);
+        if (!rgba) {
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glDeleteTextures(1, &tex);
+            return 0u;
+        }
+        for (uint32_t y = 0; y < height; y++) {
+            const uint8_t *src = pixels + (size_t)y * (size_t)stride;
+            uint8_t *dst = rgba + (size_t)y * row_bytes;
+            if (fourcc == DRM_FORMAT_ARGB8888) {
+                for (uint32_t x = 0; x < width; x++) {
+                    dst[x*4+0] = src[x*4+2];
+                    dst[x*4+1] = src[x*4+1];
+                    dst[x*4+2] = src[x*4+0];
+                    dst[x*4+3] = src[x*4+3];
+                }
+            } else if (fourcc == DRM_FORMAT_XRGB8888) {
+                for (uint32_t x = 0; x < width; x++) {
+                    dst[x*4+0] = src[x*4+2];
+                    dst[x*4+1] = src[x*4+1];
+                    dst[x*4+2] = src[x*4+0];
+                    dst[x*4+3] = 255u;
+                }
+            } else if (fourcc == DRM_FORMAT_XBGR8888) {
+                for (uint32_t x = 0; x < width; x++) {
+                    dst[x*4+0] = src[x*4+0];
+                    dst[x*4+1] = src[x*4+1];
+                    dst[x*4+2] = src[x*4+2];
+                    dst[x*4+3] = 255u;
+                }
+            } else if (fourcc == DRM_FORMAT_ABGR8888) {
+                memcpy(dst, src, row_bytes);
+            } else {
+                free(rgba);
+                glBindTexture(GL_TEXTURE_2D, 0);
+                glDeleteTextures(1, &tex);
+                return 0u;
+            }
+        }
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)width, (GLsizei)height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        free(rgba);
+    }
     glBindTexture(GL_TEXTURE_2D, 0);
-    free(rgba);
 
     GlesTexSlot *s = &c->texs[idx];
     s->tex = tex;
@@ -881,6 +1251,10 @@ uint64_t vein_gles_import_dmabuf(uint64_t ctx_id, const VeinGlesDmabuf *desc) {
     if (!c || !desc || !c->has_dmabuf_import) return 0u;
     if (desc->num_planes == 0u || desc->num_planes > VEIN_GLES_MAX_PLANES) return 0u;
     if (desc->width == 0u || desc->height == 0u) return 0u;
+    if (desc->width > (uint32_t)INT32_MAX || desc->height > (uint32_t)INT32_MAX) return 0u;
+    for (uint32_t p = 0; p < desc->num_planes; p++) {
+        if (desc->fds[p] < 0) return 0u;
+    }
     if (vein_gles_make_current(ctx_id) != 0) return 0u;
 
     uint32_t idx = MAX_GLES_TEXS;
@@ -889,7 +1263,13 @@ uint64_t vein_gles_import_dmabuf(uint64_t ctx_id, const VeinGlesDmabuf *desc) {
     }
     if (idx >= MAX_GLES_TEXS) return 0u;
 
-    EGLint attribs[48];
+    int is_yuv = (desc->fourcc == DRM_FORMAT_NV12 || desc->fourcc == DRM_FORMAT_NV21 ||
+                  desc->fourcc == DRM_FORMAT_NV16 || desc->fourcc == DRM_FORMAT_YUV420 ||
+                  desc->fourcc == DRM_FORMAT_YVU420 || desc->fourcc == DRM_FORMAT_YUV422 ||
+                  desc->fourcc == DRM_FORMAT_YUV444 || desc->fourcc == DRM_FORMAT_P010 ||
+                  desc->fourcc == DRM_FORMAT_P016);
+
+    EGLint attribs[64];
     int n = 0;
     attribs[n++] = EGL_WIDTH;
     attribs[n++] = (EGLint)desc->width;
@@ -933,16 +1313,45 @@ uint64_t vein_gles_import_dmabuf(uint64_t ctx_id, const VeinGlesDmabuf *desc) {
             attribs[n++] = (EGLint)((desc->modifiers[p] >> 32) & 0xFFFFFFFFu);
         }
     }
+    if (is_yuv && (desc->flags & VEIN_GLES_DMABUF_FLAG_HAS_YCBCR)) {
+        uint32_t mat = (desc->flags & VEIN_GLES_DMABUF_MATRIX_MASK) >> VEIN_GLES_DMABUF_MATRIX_SHIFT;
+        uint32_t rng = (desc->flags & VEIN_GLES_DMABUF_RANGE_MASK) >> VEIN_GLES_DMABUF_RANGE_SHIFT;
+        uint32_t sit = (desc->flags & VEIN_GLES_DMABUF_SITING_MASK) >> VEIN_GLES_DMABUF_SITING_SHIFT;
+
+        EGLint egl_mat = (desc->height <= 576u) ? EGL_ITU_REC601_EXT : EGL_ITU_REC709_EXT;
+        if (mat == 1u) egl_mat = EGL_ITU_REC709_EXT;
+        else if (mat == 2u) egl_mat = EGL_ITU_REC601_EXT;
+        else if (mat == 3u) egl_mat = EGL_ITU_REC2020_EXT;
+
+        EGLint egl_rng = (rng == 2u) ? EGL_YUV_FULL_RANGE_EXT : EGL_YUV_NARROW_RANGE_EXT;
+
+        EGLint sit_x = EGL_YUV_CHROMA_SITING_0_EXT;
+        EGLint sit_y = EGL_YUV_CHROMA_SITING_0_EXT;
+        if (sit == 2u) {
+            sit_x = EGL_YUV_CHROMA_SITING_0_5_EXT;
+            sit_y = EGL_YUV_CHROMA_SITING_0_EXT;
+        } else if (sit == 3u) {
+            sit_x = EGL_YUV_CHROMA_SITING_0_EXT;
+            sit_y = EGL_YUV_CHROMA_SITING_0_5_EXT;
+        } else if (sit == 4u) {
+            sit_x = EGL_YUV_CHROMA_SITING_0_5_EXT;
+            sit_y = EGL_YUV_CHROMA_SITING_0_5_EXT;
+        }
+
+        attribs[n++] = EGL_YUV_COLOR_SPACE_HINT_EXT;
+        attribs[n++] = egl_mat;
+        attribs[n++] = EGL_SAMPLE_RANGE_HINT_EXT;
+        attribs[n++] = egl_rng;
+        attribs[n++] = EGL_YUV_CHROMA_HORIZONTAL_SITING_HINT_EXT;
+        attribs[n++] = sit_x;
+        attribs[n++] = EGL_YUV_CHROMA_VERTICAL_SITING_HINT_EXT;
+        attribs[n++] = sit_y;
+    }
     attribs[n++] = EGL_NONE;
 
     EGLImageKHR img = c->p_eglCreateImageKHR(c->dpy, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, attribs);
     if (img == EGL_NO_IMAGE_KHR) return 0u;
 
-    int is_yuv = (desc->fourcc == DRM_FORMAT_NV12 || desc->fourcc == DRM_FORMAT_NV21 ||
-                  desc->fourcc == DRM_FORMAT_NV16 || desc->fourcc == DRM_FORMAT_YUV420 ||
-                  desc->fourcc == DRM_FORMAT_YVU420 || desc->fourcc == DRM_FORMAT_YUV422 ||
-                  desc->fourcc == DRM_FORMAT_YUV444 || desc->fourcc == DRM_FORMAT_P010 ||
-                  desc->fourcc == DRM_FORMAT_P016);
     GLenum target = (is_yuv && c->has_oes_external) ? GL_TEXTURE_EXTERNAL_OES : GL_TEXTURE_2D;
 
     GLuint tex = 0;
@@ -984,6 +1393,7 @@ void vein_gles_destroy_texture(uint64_t ctx_id, uint64_t tex_id) {
 void vein_gles_clear(uint64_t ctx_id, float r, float g, float b, float a) {
     GlesCtx *c = get_ctx(ctx_id);
     if (!c) return;
+    if (vein_gles_make_current(ctx_id) != 0) return;
     glClearColor(r, g, b, a);
     glClear(GL_COLOR_BUFFER_BIT);
 }
@@ -992,6 +1402,7 @@ void vein_gles_set_scissor(uint64_t ctx_id, int32_t x, int32_t y, int32_t w, int
     (void)fb_h;
     GlesCtx *c = get_ctx(ctx_id);
     if (!c) return;
+    if (vein_gles_make_current(ctx_id) != 0) return;
     if (w < 0) w = 0;
     if (h < 0) h = 0;
     glEnable(GL_SCISSOR_TEST);
@@ -1001,6 +1412,7 @@ void vein_gles_set_scissor(uint64_t ctx_id, int32_t x, int32_t y, int32_t w, int
 void vein_gles_disable_scissor(uint64_t ctx_id) {
     GlesCtx *c = get_ctx(ctx_id);
     if (!c) return;
+    if (vein_gles_make_current(ctx_id) != 0) return;
     glDisable(GL_SCISSOR_TEST);
 }
 
@@ -1014,6 +1426,7 @@ int32_t vein_gles_draw_solid(
 ) {
     GlesCtx *c = get_ctx(ctx_id);
     if (!c || !c->prog_solid || fb_w <= 0 || fb_h <= 0) return -1;
+    if (vein_gles_make_current(ctx_id) != 0) return -1;
     glUseProgram(c->prog_solid);
     glBindVertexArray(c->vao);
     glUniform4f(c->u_solid_rect, x, y, w, h);
@@ -1040,6 +1453,7 @@ int32_t vein_gles_draw_texture(
     GlesCtx *c = get_ctx(ctx_id);
     GlesTexSlot *t = get_tex(c, tex_id);
     if (!c || !t || fb_w <= 0 || fb_h <= 0) return -1;
+    if (vein_gles_make_current(ctx_id) != 0) return -1;
 
     int use_ext = t->is_external && c->has_oes_external && c->prog_tex_ext;
     GLuint prog = use_ext ? c->prog_tex_ext : c->prog_tex;
@@ -1048,6 +1462,7 @@ int32_t vein_gles_draw_texture(
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(t->target, t->tex);
 
+    int eff_opaque = (opaque_override || t->fourcc == DRM_FORMAT_XRGB8888 || t->fourcc == DRM_FORMAT_XBGR8888) ? 1 : 0;
     if (use_ext) {
         glUniform1i(c->u_ext_sampler, 0);
         glUniform4f(c->u_ext_dst, dst_x, dst_y, dst_w, dst_h);
@@ -1056,7 +1471,7 @@ int32_t vein_gles_draw_texture(
         glUniform4f(c->u_ext_radii, rad_tl, rad_tr, rad_br, rad_bl);
         glUniform1f(c->u_ext_alpha, alpha);
         glUniform1i(c->u_ext_transform, (GLint)(transform & 7u));
-        glUniform1i(c->u_ext_opaque, opaque_override ? 1 : 0);
+        glUniform1i(c->u_ext_opaque, eff_opaque);
     } else {
         glUniform1i(c->u_tex_sampler, 0);
         glUniform4f(c->u_tex_dst, dst_x, dst_y, dst_w, dst_h);
@@ -1065,7 +1480,7 @@ int32_t vein_gles_draw_texture(
         glUniform4f(c->u_tex_radii, rad_tl, rad_tr, rad_br, rad_bl);
         glUniform1f(c->u_tex_alpha, alpha);
         glUniform1i(c->u_tex_transform, (GLint)(transform & 7u));
-        glUniform1i(c->u_tex_opaque, opaque_override ? 1 : 0);
+        glUniform1i(c->u_tex_opaque, eff_opaque);
     }
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glBindTexture(t->target, 0);
@@ -1082,6 +1497,8 @@ static int ensure_blur_fbos(GlesCtx *c, int32_t qw, int32_t qh) {
     for (int i = 0; i < 2; i++) {
         if (c->blur_fbo[i]) glDeleteFramebuffers(1, &c->blur_fbo[i]);
         if (c->blur_tex[i]) glDeleteTextures(1, &c->blur_tex[i]);
+        c->blur_fbo[i] = 0;
+        c->blur_tex[i] = 0;
         glGenTextures(1, &c->blur_tex[i]);
         glBindTexture(GL_TEXTURE_2D, c->blur_tex[i]);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -1094,6 +1511,16 @@ static int ensure_blur_fbos(GlesCtx *c, int32_t qw, int32_t qh) {
         glBindFramebuffer(GL_FRAMEBUFFER, c->blur_fbo[i]);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c->blur_tex[i], 0);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            for (int j = 0; j < 2; j++) {
+                if (c->blur_fbo[j]) glDeleteFramebuffers(1, &c->blur_fbo[j]);
+                if (c->blur_tex[j]) glDeleteTextures(1, &c->blur_tex[j]);
+                c->blur_fbo[j] = 0;
+                c->blur_tex[j] = 0;
+            }
+            c->blur_w = 0;
+            c->blur_h = 0;
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
             return -1;
         }
     }
@@ -1115,6 +1542,7 @@ int32_t vein_gles_blur_region(
     GlesCtx *c = get_ctx(ctx_id);
     GlesFboSlot *src = get_fbo(c, src_fbo_id);
     if (!c || !src || !c->bg_effects_ok || fb_w <= 0 || fb_h <= 0) return -1;
+    if (vein_gles_make_current(ctx_id) != 0) return -1;
 
     int32_t qw = (src->width + 3) / 4;
     int32_t qh = (src->height + 3) / 4;
@@ -1171,6 +1599,8 @@ int32_t vein_gles_blur_region(
 int32_t vein_gles_read_pixels(uint64_t ctx_id, uint64_t fbo_id, int32_t x, int32_t y, int32_t w, int32_t h, uint8_t *out_rgba, size_t out_cap) {
     GlesCtx *c = get_ctx(ctx_id);
     if (!c || !out_rgba || w <= 0 || h <= 0) return -1;
+    if ((size_t)w > (size_t)INT32_MAX / 4u) return -1;
+    if ((size_t)h > (size_t)INT32_MAX / ((size_t)w * 4u)) return -1;
     size_t needed = (size_t)w * (size_t)h * 4u;
     if (out_cap < needed) return -1;
     if (vein_gles_make_current(ctx_id) != 0) return -1;
@@ -1203,21 +1633,28 @@ int32_t vein_gles_export_dmabuf(uint64_t ctx_id, uint64_t fbo_id, int32_t *out_f
 
     int fourcc = 0, num_planes = 0;
     EGLuint64KHR mod = DRM_FORMAT_MOD_INVALID;
-    if (!c->p_eglExportDMABUFImageQueryMESA(c->dpy, img, &fourcc, &num_planes, &mod) || num_planes < 1) {
-        c->p_eglDestroyImageKHR(c->dpy, img);
+    if (!c->p_eglExportDMABUFImageQueryMESA(c->dpy, img, &fourcc, &num_planes, &mod) || num_planes != 1) {
+        if (c->p_eglDestroyImageKHR) c->p_eglDestroyImageKHR(c->dpy, img);
         return -1;
     }
 
-    int fd = -1;
-    EGLint stride = 0, offset = 0;
-    if (!c->p_eglExportDMABUFImageMESA(c->dpy, img, &fd, &stride, &offset) || fd < 0) {
-        c->p_eglDestroyImageKHR(c->dpy, img);
+    int fds[4] = {-1, -1, -1, -1};
+    EGLint strides[4] = {0, 0, 0, 0};
+    EGLint offsets[4] = {0, 0, 0, 0};
+    if (!c->p_eglExportDMABUFImageMESA(c->dpy, img, fds, strides, offsets) || fds[0] < 0) {
+        for (int i = 0; i < 4; i++) {
+            if (fds[i] >= 0) close(fds[i]);
+        }
+        if (c->p_eglDestroyImageKHR) c->p_eglDestroyImageKHR(c->dpy, img);
         return -1;
     }
 
-    c->p_eglDestroyImageKHR(c->dpy, img);
-    *out_fd = fd;
-    *out_stride = (uint32_t)stride;
+    if (c->p_eglDestroyImageKHR) c->p_eglDestroyImageKHR(c->dpy, img);
+    for (int i = 1; i < 4; i++) {
+        if (fds[i] >= 0) close(fds[i]);
+    }
+    *out_fd = fds[0];
+    *out_stride = (uint32_t)strides[0];
     *out_fourcc = (uint32_t)fourcc;
     *out_modifier = (uint64_t)mod;
     return 0;

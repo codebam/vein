@@ -19,16 +19,14 @@ pub struct ShmCopyResult {
 
 /// Manages Wayland wl_shm state backed by VeinSys.wl_shm_init / wl_shm_copy_buffer.
 /// Catches SIGBUS faults cleanly and surfaces them as ShmFault.Sigbus.
+@derive(Copy, std.Default)
 pub struct ShmState {
     pub initialized: bool
     pub sigbus_count: u64
 }
 
 pub fn ShmState.new() -> ShmState {
-    ShmState {
-        initialized: false,
-        sigbus_count: 0u64,
-    }
+    std.Default.default()
 }
 
 pub fn ShmState.init(mut s: ShmState, disp_id: u64) needs { vein.VeinSys } fails { ShmFault } {

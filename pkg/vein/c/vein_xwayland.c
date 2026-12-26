@@ -11,6 +11,7 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <xcb/xcb.h>
@@ -118,6 +119,9 @@ static int set_nonblock(int fd) {
 }
 
 int32_t vein_xw_probe_ei_portal(void) {
+    const char *env_bin = getenv("VEIN_XWAYLAND_BIN");
+    const char *bin = (env_bin && env_bin[0] != '\0') ? env_bin : "Xwayland";
+
     int pfd[2];
     if (pipe(pfd) < 0) return 0;
 
@@ -132,29 +136,40 @@ int32_t vein_xw_probe_ei_portal(void) {
         dup2(pfd[1], STDOUT_FILENO);
         dup2(pfd[1], STDERR_FILENO);
         close(pfd[1]);
-        char *const argv[] = { "Xwayland", "-help", NULL };
-        execvp("Xwayland", argv);
+        char *const argv[] = { (char *)bin, "-help", NULL };
+        execvp(bin, argv);
         _exit(127);
     }
 
     close(pfd[1]);
-    char buf[8192];
+    static const char k_needle[] = "-enable-ei-portal";
+    const size_t needle_len = sizeof(k_needle) - 1u;
+    char buf[4096];
     size_t used = 0;
-    while (used + 1 < sizeof(buf)) {
-        ssize_t n = read(pfd[0], buf + used, sizeof(buf) - 1 - used);
+    int found = 0;
+    for (;;) {
+        ssize_t n = read(pfd[0], buf + used, sizeof(buf) - used);
         if (n <= 0) {
             if (n < 0 && errno == EINTR) continue;
             break;
         }
         used += (size_t)n;
+        if (memmem(buf, used, k_needle, needle_len) != NULL) {
+            found = 1;
+            break;
+        }
+        if (used > needle_len - 1u) {
+            size_t keep = needle_len - 1u;
+            memmove(buf, buf + used - keep, keep);
+            used = keep;
+        }
     }
-    buf[used] = '\0';
     close(pfd[0]);
 
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
 
-    return strstr(buf, "-enable-ei-portal") != NULL ? 1 : 0;
+    return found;
 }
 
 int32_t vein_xw_socketpair(int32_t *out_fd0, int32_t *out_fd1) {
@@ -171,12 +186,14 @@ int32_t vein_xw_socketpair(int32_t *out_fd0, int32_t *out_fd1) {
 int32_t vein_xw_pipe(int32_t *out_read_fd, int32_t *out_write_fd) {
     if (!out_read_fd || !out_write_fd) return -1;
     int fds[2];
-    if (pipe(fds) < 0) {
+    if (pipe2(fds, O_CLOEXEC) < 0) {
         return -1;
     }
-    fcntl(fds[0], F_SETFD, FD_CLOEXEC);
-    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
-    set_nonblock(fds[0]);
+    if (set_nonblock(fds[0]) < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
     *out_read_fd = fds[0];
     *out_write_fd = fds[1];
     return 0;
@@ -302,12 +319,30 @@ int32_t vein_xw_read_display_fd(int32_t read_fd, int32_t timeout_ms, uint8_t *ou
     pfd.events = POLLIN;
     pfd.revents = 0;
 
-    int pr = poll(&pfd, 1, timeout_ms);
-    if (pr <= 0) return pr == 0 ? 0 : -1;
+    struct timespec start;
+    if (timeout_ms >= 0) {
+        if (clock_gettime(CLOCK_MONOTONIC, &start) != 0) return -1;
+    }
+    int remaining = timeout_ms;
+    for (;;) {
+        int pr = poll(&pfd, 1, remaining);
+        if (pr > 0) break;
+        if (pr == 0) return 0;
+        if (errno != EINTR) return -1;
+        if (timeout_ms < 0) continue;
+        struct timespec now;
+        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
+        long elapsed_ms = (long)(now.tv_sec - start.tv_sec) * 1000L
+                        + (long)(now.tv_nsec - start.tv_nsec) / 1000000L;
+        long rem = (long)timeout_ms - elapsed_ms;
+        if (rem <= 0) return 0;
+        remaining = (int)rem;
+    }
 
+    size_t max_data = out_cap - 1u;
     size_t used = 0;
-    while (used < out_cap) {
-        ssize_t n = read(read_fd, out_buf + used, out_cap - used);
+    while (used < max_data) {
+        ssize_t n = read(read_fd, out_buf + used, max_data - used);
         if (n > 0) {
             used += (size_t)n;
             if (memchr(out_buf, '\n', used) != NULL) break;
@@ -316,12 +351,14 @@ int32_t vein_xw_read_display_fd(int32_t read_fd, int32_t timeout_ms, uint8_t *ou
         } else {
             if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            out_buf[used] = '\0';
             return -1;
         }
     }
     while (used > 0 && (out_buf[used - 1] == '\n' || out_buf[used - 1] == '\r')) {
         used--;
     }
+    out_buf[used] = '\0';
     return (int32_t)used;
 }
 
@@ -559,6 +596,13 @@ int32_t vein_xw_wm_poll_event(uint64_t wm_id, VeinX11Event *out_ev) {
         out_ev->parent = e->parent;
         break;
     }
+    case XCB_MAP_NOTIFY: {
+        xcb_map_notify_event_t *e = (xcb_map_notify_event_t *)ev;
+        out_ev->kind = VEIN_X11_EV_MAP_NOTIFY;
+        out_ev->window = e->window;
+        out_ev->override_redirect = e->override_redirect;
+        break;
+    }
     case XCB_CONFIGURE_REQUEST: {
         xcb_configure_request_event_t *e = (xcb_configure_request_event_t *)ev;
         out_ev->kind = VEIN_X11_EV_CONFIGURE_REQUEST;
@@ -722,8 +766,12 @@ int32_t vein_xw_wm_configure_window(uint64_t wm_id, uint32_t win, int32_t x, int
         values[n++] = h > 0u ? h : 1u;
         applied |= XCB_CONFIG_WINDOW_HEIGHT;
     }
+    const uint32_t supported = (uint32_t)(XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y
+                                          | XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT);
     if (applied != 0) {
         xcb_configure_window(wm->conn, win, applied, values);
+    } else if ((mask & ~supported) != 0) {
+        return -1;
     }
     return xcb_flush(wm->conn);
 }
@@ -788,7 +836,7 @@ int32_t vein_xw_wm_get_property_u32(uint64_t wm_id, uint32_t win, uint32_t atom_
     xcb_get_property_reply_t *rep = xcb_get_property_reply(wm->conn, ck, NULL);
     if (!rep) return -1;
     int32_t rc = -1;
-    if (xcb_get_property_value_length(rep) >= 4) {
+    if (rep->format == 32 && xcb_get_property_value_length(rep) >= 4) {
         uint32_t val = 0;
         memcpy(&val, xcb_get_property_value(rep), 4);
         *out_val = val;
@@ -806,7 +854,7 @@ int32_t vein_xw_wm_get_property_u64(uint64_t wm_id, uint32_t win, uint32_t atom_
     if (!rep) return -1;
     int32_t rc = -1;
     int len = xcb_get_property_value_length(rep);
-    if (len >= 8) {
+    if (rep->format == 32 && len >= 8) {
         uint32_t parts[2] = { 0, 0 };
         memcpy(parts, xcb_get_property_value(rep), 8);
         *out_val = ((uint64_t)parts[1] << 32) | (uint64_t)parts[0];
@@ -930,7 +978,7 @@ int32_t vein_xw_wm_convert_selection(uint64_t wm_id, uint32_t sel_atom_id, uint3
 
 int32_t vein_xw_wm_change_property_bytes(uint64_t wm_id, uint32_t win, uint32_t prop_atom, uint32_t type_atom, const uint8_t *data, size_t data_len) {
     VeinXwWm *wm = get_wm(wm_id);
-    if (!wm || !wm->conn || !win) return -1;
+    if (!wm || !wm->conn || !win || (!data && data_len > 0) || data_len > (size_t)UINT32_MAX) return -1;
     xcb_change_property(
         wm->conn, XCB_PROP_MODE_REPLACE, win, prop_atom, type_atom, 8, (uint32_t)data_len, data
     );
@@ -939,7 +987,7 @@ int32_t vein_xw_wm_change_property_bytes(uint64_t wm_id, uint32_t win, uint32_t 
 
 int32_t vein_xw_wm_change_property_atoms(uint64_t wm_id, uint32_t win, uint32_t prop_atom, const uint32_t *atoms, size_t count) {
     VeinXwWm *wm = get_wm(wm_id);
-    if (!wm || !wm->conn || !win) return -1;
+    if (!wm || !wm->conn || !win || (!atoms && count > 0) || count > (size_t)UINT32_MAX) return -1;
     xcb_change_property(
         wm->conn, XCB_PROP_MODE_REPLACE, win, prop_atom, XCB_ATOM_ATOM, 32, (uint32_t)count, atoms
     );
@@ -975,6 +1023,7 @@ int32_t vein_xw_wm_get_property_bytes(
 ) {
     VeinXwWm *wm = get_wm(wm_id);
     if (!wm || !wm->conn || !win) return -1;
+    if (out_cap > (size_t)UINT32_MAX * 4u) return -1;
     uint32_t long_len = (uint32_t)((out_cap + 3u) / 4u);
     if (long_len == 0u) long_len = 1u;
     xcb_get_property_cookie_t ck = xcb_get_property(
@@ -997,14 +1046,14 @@ int32_t vein_xw_wm_get_property_bytes(
 
 int32_t vein_xw_wm_get_property_atoms(uint64_t wm_id, uint32_t win, uint32_t prop_atom, uint32_t *out_atoms, size_t max_atoms) {
     VeinXwWm *wm = get_wm(wm_id);
-    if (!wm || !wm->conn || !win || !out_atoms || max_atoms == 0) return -1;
+    if (!wm || !wm->conn || !win || !out_atoms || max_atoms == 0 || max_atoms > (size_t)UINT32_MAX) return -1;
     xcb_get_property_cookie_t ck = xcb_get_property(
         wm->conn, 0, win, prop_atom, XCB_ATOM_ATOM, 0u, (uint32_t)max_atoms
     );
     xcb_get_property_reply_t *rep = xcb_get_property_reply(wm->conn, ck, NULL);
     if (!rep) return -1;
     int len = xcb_get_property_value_length(rep);
-    size_t count = len > 0 ? (size_t)len / 4u : 0u;
+    size_t count = (rep->format == 32 && len > 0) ? (size_t)len / 4u : 0u;
     if (count > max_atoms) count = max_atoms;
     if (count > 0) {
         memcpy(out_atoms, xcb_get_property_value(rep), count * 4u);
@@ -1152,7 +1201,7 @@ int32_t vein_xw_wm_get_fullscreen_monitors(uint64_t wm_id, uint32_t win, uint32_
     xcb_get_property_reply_t *rep = xcb_get_property_reply(wm->conn, ck, NULL);
     if (!rep) return -1;
     int32_t rc = -1;
-    if (xcb_get_property_value_length(rep) >= 16) {
+    if (rep->format == 32 && xcb_get_property_value_length(rep) >= 16) {
         uint32_t vals[4];
         memcpy(vals, xcb_get_property_value(rep), 16);
         if (out_top) *out_top = vals[0];
@@ -1178,6 +1227,10 @@ int32_t vein_xw_wm_set_active_window(uint64_t wm_id, uint32_t win) {
 int32_t vein_xw_wm_warp_pointer(uint64_t wm_id, uint32_t win, int32_t x, int32_t y) {
     VeinXwWm *wm = get_wm(wm_id);
     if (!wm || !wm->conn || !win) return -1;
+    if (x < INT16_MIN) x = INT16_MIN;
+    if (x > INT16_MAX) x = INT16_MAX;
+    if (y < INT16_MIN) y = INT16_MIN;
+    if (y > INT16_MAX) y = INT16_MAX;
     xcb_warp_pointer(wm->conn, XCB_NONE, win, 0, 0, 0, 0, (int16_t)x, (int16_t)y);
     return xcb_flush(wm->conn);
 }

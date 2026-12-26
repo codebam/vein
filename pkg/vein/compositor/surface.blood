@@ -72,7 +72,9 @@ pub struct SurfaceAttributes {
     pub surface_damage: Vec<vein.util.RectI32>
     pub buffer_damage: Vec<vein.util.RectI32>
     pub opaque_region: Option<WlRegion>
+    pub has_opaque_update: bool
     pub input_region: Option<WlRegion>
+    pub has_input_update: bool
     pub buffer_transform: vein.util.Transform
     pub buffer_scale: i32
     pub frame_callbacks: Vec<u64>
@@ -106,7 +108,9 @@ pub fn SurfaceAttributes.new() -> SurfaceAttributes {
         surface_damage: [],
         buffer_damage: [],
         opaque_region: .None,
+        has_opaque_update: false,
         input_region: .None,
+        has_input_update: false,
         buffer_transform: .Normal,
         buffer_scale: 1i32,
         frame_callbacks: [],
@@ -158,7 +162,9 @@ pub fn SurfaceAttributes.clone_attrs(a: SurfaceAttributes) -> SurfaceAttributes 
         surface_damage: a.surface_damage.clone(),
         buffer_damage: a.buffer_damage.clone(),
         opaque_region: move opq,
+        has_opaque_update: a.has_opaque_update,
         input_region: move inp,
+        has_input_update: a.has_input_update,
         buffer_transform: a.buffer_transform,
         buffer_scale: a.buffer_scale,
         frame_callbacks: a.frame_callbacks.clone(),
@@ -205,11 +211,25 @@ pub fn SurfaceAttributes.apply_from(mut dst: SurfaceAttributes, mut src: Surface
     }
     src.buffer_damage.clear()
 
-    if src.opaque_region is .Some(r) {
+    if src.has_opaque_update {
+        dst.opaque_region = if src.opaque_region is .Some(r) { .Some(r.clone_region()) } else { .None }
+        dst.has_opaque_update = true
+        src.opaque_region = .None
+        src.has_opaque_update = false
+    } else if src.opaque_region is .Some(r) {
         dst.opaque_region = .Some(r.clone_region())
+        dst.has_opaque_update = true
+        src.opaque_region = .None
     }
-    if src.input_region is .Some(r) {
+    if src.has_input_update {
+        dst.input_region = if src.input_region is .Some(r) { .Some(r.clone_region()) } else { .None }
+        dst.has_input_update = true
+        src.input_region = .None
+        src.has_input_update = false
+    } else if src.input_region is .Some(r) {
         dst.input_region = .Some(r.clone_region())
+        dst.has_input_update = true
+        src.input_region = .None
     }
     dst.buffer_transform = src.buffer_transform
     dst.buffer_scale = src.buffer_scale

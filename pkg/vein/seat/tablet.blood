@@ -4,11 +4,14 @@ namespace vein.seat
 pub struct TabletToolState {
     pub serial: u64
     pub tool_id: u64
+    pub tool_type: u32
     pub in_proximity: bool
     pub tip_down: bool
     pub focus: FocusTarget
     pub pressure_milli: u32
     pub distance_milli: u32
+    pub tilt_x_milli: i32
+    pub tilt_y_milli: i32
 }
 
 pub struct TabletHandle {
@@ -23,23 +26,59 @@ pub fn TabletHandle.new() -> TabletHandle {
     }
 }
 
+pub fn TabletHandle.add_tablet_seat(mut t: TabletHandle, obj_id: u64) {
+    if !t.wl_tablet_seats.contains(obj_id) {
+        t.wl_tablet_seats.push(obj_id)
+    }
+}
+
+pub fn TabletHandle.remove_tablet_seat(mut t: TabletHandle, obj_id: u64) {
+    t.wl_tablet_seats.retain { id => id != obj_id }
+}
+
 pub fn TabletHandle.proximity(mut t: TabletHandle, serial: u64, tool_id: u64, in_prox: bool, target: FocusTarget) {
     for i in 0..t.tools.len() {
         if t.tools[i].serial == serial && t.tools[i].tool_id == tool_id {
             t.tools[i].in_proximity = in_prox
             t.tools[i].focus = if in_prox { target } else { .None }
+            if !in_prox {
+                t.tools[i].tip_down = false
+                t.tools[i].pressure_milli = 0u32
+                t.tools[i].distance_milli = 0u32
+            }
             return
         }
     }
     t.tools.push(TabletToolState {
         serial,
         tool_id,
+        tool_type: vein.proto.ENUM_ZWP_TABLET_TOOL_V2_TYPE_PEN,
         in_proximity: in_prox,
         tip_down: false,
         focus: if in_prox { target } else { .None },
         pressure_milli: 0u32,
         distance_milli: 0u32,
+        tilt_x_milli: 0i32,
+        tilt_y_milli: 0i32,
     })
+}
+
+pub fn TabletHandle.set_tool_type(mut t: TabletHandle, serial: u64, tool_id: u64, tool_type: u32) {
+    for i in 0..t.tools.len() {
+        if t.tools[i].serial == serial && t.tools[i].tool_id == tool_id {
+            t.tools[i].tool_type = tool_type
+            return
+        }
+    }
+}
+
+pub fn TabletHandle.is_in_proximity(t: TabletHandle, serial: u64, tool_id: u64) -> bool {
+    for tool in t.tools {
+        if tool.serial == serial && tool.tool_id == tool_id {
+            return tool.in_proximity
+        }
+    }
+    false
 }
 
 pub fn TabletHandle.tip(mut t: TabletHandle, serial: u64, tool_id: u64, down: bool) {
@@ -51,13 +90,41 @@ pub fn TabletHandle.tip(mut t: TabletHandle, serial: u64, tool_id: u64, down: bo
     }
 }
 
+priv fn axis_milli(v: f64) -> u32 {
+    if v != v { return 0u32 }
+    let scaled = v * 1000.0
+    if scaled <= 0.0 { return 0u32 }
+    if scaled >= std.u32.MAX.to_f64() { return std.u32.MAX }
+    scaled.to_i64().to_u32()
+}
+
 pub fn TabletHandle.axis(mut t: TabletHandle, serial: u64, tool_id: u64, pressure: f64, distance: f64) {
-    let p_clamped = std.num.max(pressure * 1000.0, 0.0).to_u64().to_u32()
-    let d_clamped = std.num.max(distance * 1000.0, 0.0).to_u64().to_u32()
+    let p_clamped = axis_milli(pressure)
+    let d_clamped = axis_milli(distance)
     for i in 0..t.tools.len() {
         if t.tools[i].serial == serial && t.tools[i].tool_id == tool_id {
             t.tools[i].pressure_milli = p_clamped
             t.tools[i].distance_milli = d_clamped
+            return
+        }
+    }
+}
+
+priv fn tilt_milli(v: f64) -> i32 {
+    if v != v { return 0i32 }
+    let scaled = v * 1000.0
+    if scaled <= std.i32.MIN.to_f64() { return std.i32.MIN }
+    if scaled >= std.i32.MAX.to_f64() { return std.i32.MAX }
+    scaled.to_i64().to_i32()
+}
+
+pub fn TabletHandle.set_tilt(mut t: TabletHandle, serial: u64, tool_id: u64, tilt_x: f64, tilt_y: f64) {
+    let tx = tilt_milli(tilt_x)
+    let ty = tilt_milli(tilt_y)
+    for i in 0..t.tools.len() {
+        if t.tools[i].serial == serial && t.tools[i].tool_id == tool_id {
+            t.tools[i].tilt_x_milli = tx
+            t.tools[i].tilt_y_milli = ty
             return
         }
     }

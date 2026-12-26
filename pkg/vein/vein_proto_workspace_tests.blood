@@ -1,0 +1,372 @@
+namespace vein
+
+@derive(Copy)
+priv struct WpWire {
+    pub obj: u32
+    pub opcode: u32
+    pub size: u32
+    pub arg0: u32
+}
+
+priv fn wp_event_kind(kind: u32, iface_idx: u32, opcode: u32, client_id: u64, obj_id: u64) -> wl.WlEvent {
+    let raw = wl.RawEvent.zero()
+    raw.kind = kind
+    raw.iface_idx = iface_idx
+    raw.opcode = opcode
+    raw.client_id = client_id
+    raw.obj_id = obj_id
+    let payload: Vec<u8> = []
+    wl.WlEvent { raw, payload }
+}
+
+priv fn wp_req(iface_idx: u32, opcode: u32, client_id: u64, obj_id: u64) -> wl.WlEvent {
+    wp_event_kind(wl.EV_REQUEST, iface_idx, opcode, client_id, obj_id)
+}
+
+priv fn wp_req_obj(iface_idx: u32, opcode: u32, client_id: u64, obj_id: u64, arg_obj: u64) -> wl.WlEvent {
+    let ev = wp_req(iface_idx, opcode, client_id, obj_id)
+    ev.raw.arg_count = 1u32
+    ev.raw.args[0] = wl.RawArg.obj(arg_obj)
+    ev
+}
+
+priv fn wp_req_str(iface_idx: u32, opcode: u32, client_id: u64, obj_id: u64, s: str) -> wl.WlEvent {
+    let payload: Vec<u8> = []
+    payload.push_str(s)
+    let a = wl.RawArg.empty()
+    a.kind = wl.ARG_STR
+    a.offset = 0u32
+    a.len = payload.len().to_u32()
+    let raw = wl.RawEvent.zero()
+    raw.kind = wl.EV_REQUEST
+    raw.iface_idx = iface_idx
+    raw.opcode = opcode
+    raw.client_id = client_id
+    raw.obj_id = obj_id
+    raw.arg_count = 1u32
+    raw.args[0] = a
+    wl.WlEvent { raw, payload }
+}
+
+priv fn wp_disconnect(client_id: u64) -> wl.WlEvent {
+    wp_event_kind(wl.EV_CLIENT_DISCONNECT, 0u32, 0u32, client_id, 0u64)
+}
+
+priv fn wp_u32(buf: Vec<u8>, off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1u64].to_u32() << 8u32)
+        | (buf[off + 2u64].to_u32() << 16u32)
+        | (buf[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn wp_parse(buf: Vec<u8>, n: u64) -> Vec<WpWire> {
+    let out: Vec<WpWire> = []
+    let pos: u64 = 0u64
+    while pos + 8u64 <= n {
+        let obj = wp_u32(buf, pos)
+        let hdr = wp_u32(buf, pos + 4u64)
+        let size = (hdr >> 16u32).to_u64()
+        let opcode = hdr & 0xffffu32
+        if size < 8u64 || pos + size > n { break }
+        let arg0 = if size >= 12u64 { wp_u32(buf, pos + 8u64) } else { 0u32 }
+        out.push(WpWire { obj, opcode, size: size.to_u32(), arg0 })
+        pos += size
+    }
+    out
+}
+
+priv fn wp_flush_read(disp: wl.Display, cli_fd: i32) -> Vec<WpWire> needs { vein.VeinSys, std.os.Libc } {
+    disp.flush()
+    let rbuf: Vec<u8> = std.Vec.filled(65536u64, 0u8)
+    let n = std.os.Libc.read(cli_fd, mut rbuf.slice_mut(0u64, 65536u64)) ?? 0i64
+    if n <= 0i64 { return [] }
+    wp_parse(rbuf, n.to_u64())
+}
+
+test "workspace create, per-group active exclusivity, assign, commit gate and stop" {
+    provide { VeinSys } {
+        let s = handlers.WorkspaceState.new()
+        let g1 = s.create_group(100u64)
+        let g2 = s.create_group(0u64)
+        assert !s.dirty
+
+        let w1 = s.create_workspace(g1, "one", true)
+        let w2 = s.create_workspace(g1, "two", false)
+        let w3 = s.create_workspace(g2, "three", true)
+        assert s.dirty
+        assert s.workspaces.len() == 3u64
+        assert s.workspaces[0].id == w1
+        assert s.workspaces[1].id == w2
+        assert s.workspaces[2].id == w3
+
+        // Simulate bound handles without a live display client.
+        s.groups[0].handles.push(11u64)
+        s.groups[1].handles.push(12u64)
+        s.workspaces[0].handles.push(21u64)
+        s.workspaces[1].handles.push(22u64)
+        s.workspaces[2].handles.push(23u64)
+
+        // Commit clears dirty; another commit while clean is a no-op.
+        let commit = wp_req(proto.IFACE_EXT_WORKSPACE_MANAGER_V1, proto.REQ_EXT_WORKSPACE_MANAGER_V1_COMMIT, 7u64, 900u64)
+        assert s.handle_event(commit)
+        assert !s.dirty
+        assert s.handle_event(commit)
+        assert !s.dirty
+
+        // Activate w2: only w2 is active within g1, w3 remains active in g2.
+        let act = wp_req(proto.IFACE_EXT_WORKSPACE_HANDLE_V1, proto.REQ_EXT_WORKSPACE_HANDLE_V1_ACTIVATE, 7u64, 22u64)
+        assert s.handle_event(act)
+        assert !s.workspaces[0].active
+        assert s.workspaces[1].active
+        assert s.workspaces[2].active
+        assert s.dirty
+
+        // Deactivate w2.
+        let deact = wp_req(proto.IFACE_EXT_WORKSPACE_HANDLE_V1, proto.REQ_EXT_WORKSPACE_HANDLE_V1_DEACTIVATE, 7u64, 22u64)
+        assert s.handle_event(deact)
+        assert !s.workspaces[1].active
+        assert s.dirty
+
+        // Assign w2 from g1 to g2 via g2's group handle.
+        let assign = wp_req_obj(proto.IFACE_EXT_WORKSPACE_HANDLE_V1, proto.REQ_EXT_WORKSPACE_HANDLE_V1_ASSIGN, 7u64, 22u64, 12u64)
+        assert s.handle_event(assign)
+        assert s.workspaces[1].group_id == g2
+        assert s.dirty
+
+        // Create workspace through group handle g1.
+        let cw = wp_req_str(proto.IFACE_EXT_WORKSPACE_GROUP_HANDLE_V1, proto.REQ_EXT_WORKSPACE_GROUP_HANDLE_V1_CREATE_WORKSPACE, 7u64, 11u64, "four")
+        assert s.handle_event(cw)
+        assert s.workspaces.len() == 4u64
+        assert s.workspaces[3].name == "four"
+        assert s.workspaces[3].group_id == g1
+
+        // Stop removes manager id.
+        s.managers.push(900u64)
+        let stop = wp_req(proto.IFACE_EXT_WORKSPACE_MANAGER_V1, proto.REQ_EXT_WORKSPACE_MANAGER_V1_STOP, 7u64, 900u64)
+        assert s.handle_event(stop)
+        assert s.managers.len() == 0u64
+    }
+}
+
+test "workspace snapshot emits enter events, state bitmask, and remove mutation" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+        let mgr = 0u64
+        let srv_fd: i32 = -1i32
+        let cli_fd: i32 = -1i32
+        assert vein.loop.VeinLoopSys.test_socketpair(mut srv_fd, mut cli_fd) == 0i32
+
+        let cid = disp.create_client_fd(srv_fd, wl.CAP_DEFAULT)
+        assert cid != 0u64
+        mgr = wl.create_server_resource(cid, proto.IFACE_EXT_WORKSPACE_MANAGER_V1, 1u32)
+        assert mgr != 0u64
+        let out_obj = wl.create_server_resource(cid, proto.IFACE_WL_OUTPUT, 4u32)
+        assert out_obj != 0u64
+
+        let s = handlers.WorkspaceState.new()
+        let g1 = s.create_group(out_obj)
+        let g2 = s.create_group(0u64)
+        let _w1 = s.create_workspace(g1, "one", true)
+        s.workspaces[0].urgent = true
+        s.workspaces[0].hidden = true
+        let w2 = s.create_workspace(g1, "two", false)
+        let w3 = s.create_workspace(g2, "three", true)
+
+        let bind = wp_event_kind(wl.EV_GLOBAL_BIND, proto.IFACE_EXT_WORKSPACE_MANAGER_V1, 0u32, cid, mgr)
+        assert s.handle_event(bind)
+        assert s.managers.len() == 1u64
+        assert s.groups[0].handles.len() == 1u64
+        assert s.groups[1].handles.len() == 1u64
+        assert s.workspaces[0].handles.len() == 1u64
+        assert s.workspaces[1].handles.len() == 1u64
+        assert s.workspaces[2].handles.len() == 1u64
+
+        let events = wp_flush_read(disp, cli_fd)
+        assert events.len() > 0u64
+        let mgr_wire = events[0u64].obj
+
+        let group_wires: Vec<u32> = []
+        let ws_wires: Vec<u32> = []
+        let saw_done = false
+        for e in events {
+            if e.obj == mgr_wire && e.opcode == proto.EV_EXT_WORKSPACE_MANAGER_V1_WORKSPACE_GROUP {
+                group_wires.push(e.arg0)
+            } else if e.obj == mgr_wire && e.opcode == proto.EV_EXT_WORKSPACE_MANAGER_V1_WORKSPACE {
+                ws_wires.push(e.arg0)
+            } else if e.obj == mgr_wire && e.opcode == proto.EV_EXT_WORKSPACE_MANAGER_V1_DONE {
+                saw_done = true
+            }
+        }
+        assert group_wires.len() == 2u64
+        assert ws_wires.len() == 3u64
+        assert saw_done
+        assert group_wires[0] != 0u32
+        assert group_wires[1] != 0u32
+        assert ws_wires[0] != 0u32
+        assert ws_wires[1] != 0u32
+        assert ws_wires[2] != 0u32
+
+        let g1_out_enters = 0u64
+        let g1_ws_enters = 0u64
+        let g2_out_enters = 0u64
+        let g2_ws_enters = 0u64
+        let g1_enter_ws0 = false
+        let g1_enter_ws1 = false
+        let g2_enter_ws2 = false
+        let saw_state_0 = false
+        let saw_state_1 = false
+        let saw_state_2 = false
+        let saw_caps = false
+        for e in events {
+            if e.obj == group_wires[0] {
+                if e.opcode == proto.EV_EXT_WORKSPACE_GROUP_HANDLE_V1_OUTPUT_ENTER {
+                    g1_out_enters += 1u64
+                    assert e.arg0 != 0u32
+                } else if e.opcode == proto.EV_EXT_WORKSPACE_GROUP_HANDLE_V1_WORKSPACE_ENTER {
+                    g1_ws_enters += 1u64
+                    if e.arg0 == ws_wires[0] { g1_enter_ws0 = true }
+                    if e.arg0 == ws_wires[1] { g1_enter_ws1 = true }
+                    assert e.arg0 != ws_wires[2]
+                }
+            } else if e.obj == group_wires[1] {
+                if e.opcode == proto.EV_EXT_WORKSPACE_GROUP_HANDLE_V1_OUTPUT_ENTER {
+                    g2_out_enters += 1u64
+                } else if e.opcode == proto.EV_EXT_WORKSPACE_GROUP_HANDLE_V1_WORKSPACE_ENTER {
+                    g2_ws_enters += 1u64
+                    if e.arg0 == ws_wires[2] { g2_enter_ws2 = true }
+                }
+            } else if e.obj == ws_wires[0] {
+                if e.opcode == proto.EV_EXT_WORKSPACE_HANDLE_V1_STATE {
+                    saw_state_0 = true
+                    assert e.arg0 == (proto.ENUM_EXT_WORKSPACE_HANDLE_V1_STATE_ACTIVE
+                        | proto.ENUM_EXT_WORKSPACE_HANDLE_V1_STATE_URGENT
+                        | proto.ENUM_EXT_WORKSPACE_HANDLE_V1_STATE_HIDDEN)
+                } else if e.opcode == proto.EV_EXT_WORKSPACE_HANDLE_V1_CAPABILITIES {
+                    saw_caps = true
+                    assert e.arg0 == (proto.ENUM_EXT_WORKSPACE_HANDLE_V1_WORKSPACE_CAPABILITIES_ACTIVATE
+                        | proto.ENUM_EXT_WORKSPACE_HANDLE_V1_WORKSPACE_CAPABILITIES_DEACTIVATE
+                        | proto.ENUM_EXT_WORKSPACE_HANDLE_V1_WORKSPACE_CAPABILITIES_REMOVE
+                        | proto.ENUM_EXT_WORKSPACE_HANDLE_V1_WORKSPACE_CAPABILITIES_ASSIGN)
+                }
+            } else if e.obj == ws_wires[1] {
+                if e.opcode == proto.EV_EXT_WORKSPACE_HANDLE_V1_STATE {
+                    saw_state_1 = true
+                    assert e.arg0 == 0u32
+                }
+            } else if e.obj == ws_wires[2] {
+                if e.opcode == proto.EV_EXT_WORKSPACE_HANDLE_V1_STATE {
+                    saw_state_2 = true
+                    assert e.arg0 == proto.ENUM_EXT_WORKSPACE_HANDLE_V1_STATE_ACTIVE
+                }
+            }
+        }
+        assert g1_out_enters == 1u64
+        assert g2_out_enters == 0u64
+        assert g1_ws_enters == 2u64
+        assert g2_ws_enters == 1u64
+        assert g1_enter_ws0 && g1_enter_ws1 && g2_enter_ws2
+        assert saw_state_0 && saw_state_1 && saw_state_2 && saw_caps
+
+        // Remove workspace w2: all its handles get REMOVED and state row disappears.
+        let wh1 = s.workspaces[1].handles[0u64]
+        let rem = wp_req(proto.IFACE_EXT_WORKSPACE_HANDLE_V1, proto.REQ_EXT_WORKSPACE_HANDLE_V1_REMOVE, cid, wh1)
+        assert s.handle_event(rem)
+        assert s.dirty
+        assert s.workspaces.len() == 2u64
+        let still_has_w2 = false
+        for w in s.workspaces {
+            if w.id == w2 { still_has_w2 = true }
+        }
+        assert !still_has_w2
+        assert s.workspaces[0].id != w2
+        assert s.workspaces[1].id == w3
+        assert !s.handle_clients.contains(wh1)
+
+        let events2 = wp_flush_read(disp, cli_fd)
+        let w2_removed_count = 0u64
+        for e in events2 {
+            if e.obj == ws_wires[1] && e.opcode == proto.EV_EXT_WORKSPACE_HANDLE_V1_REMOVED {
+                w2_removed_count += 1u64
+            }
+        }
+        assert w2_removed_count == 1u64
+
+        // Destroying a workspace handle prunes it from state.
+        let wh0 = s.workspaces[0].handles[0u64]
+        let destroy0 = wp_req(proto.IFACE_EXT_WORKSPACE_HANDLE_V1, proto.REQ_EXT_WORKSPACE_HANDLE_V1_DESTROY, cid, wh0)
+        assert s.handle_event(destroy0)
+        assert s.workspaces[0].handles.len() == 0u64
+        assert !s.handle_clients.contains(wh0)
+        assert VeinSys.wl_obj_client(wh0) == 0u64
+
+        vein.loop.VeinLoopSys.close_fd(cli_fd)
+        disp.destroy()
+    }
+}
+
+test "workspace group destroy and disconnect prune handles" {
+    provide { VeinSys, vein.loop.VeinLoopSys } {
+        let disp = wl.Display.create()?
+        let srv_a: i32 = -1i32
+        let cli_a: i32 = -1i32
+        let srv_b: i32 = -1i32
+        let cli_b: i32 = -1i32
+        assert vein.loop.VeinLoopSys.test_socketpair(mut srv_a, mut cli_a) == 0i32
+        assert vein.loop.VeinLoopSys.test_socketpair(mut srv_b, mut cli_b) == 0i32
+        let cid_a = disp.create_client_fd(srv_a, wl.CAP_DEFAULT)
+        let cid_b = disp.create_client_fd(srv_b, wl.CAP_DEFAULT)
+        assert cid_a != 0u64 && cid_b != 0u64
+        let mgr_a = wl.create_server_resource(cid_a, proto.IFACE_EXT_WORKSPACE_MANAGER_V1, 1u32)
+        let mgr_b = wl.create_server_resource(cid_b, proto.IFACE_EXT_WORKSPACE_MANAGER_V1, 1u32)
+        assert mgr_a != 0u64 && mgr_b != 0u64
+
+        let s = handlers.WorkspaceState.new()
+        let g = s.create_group(0u64)
+        let _w = s.create_workspace(g, "shared", true)
+        assert s.handle_event(wp_event_kind(wl.EV_GLOBAL_BIND, proto.IFACE_EXT_WORKSPACE_MANAGER_V1, 0u32, cid_a, mgr_a))
+        assert s.handle_event(wp_event_kind(wl.EV_GLOBAL_BIND, proto.IFACE_EXT_WORKSPACE_MANAGER_V1, 0u32, cid_b, mgr_b))
+        assert s.managers.len() == 2u64
+        assert s.groups[0].handles.len() == 2u64
+        assert s.workspaces[0].handles.len() == 2u64
+        let ha_g = s.groups[0].handles[0u64]
+        let hb_g = s.groups[0].handles[1u64]
+        let ha_w = s.workspaces[0].handles[0u64]
+        let hb_w = s.workspaces[0].handles[1u64]
+
+        // Destruct group handle from client A only removes that handle.
+        let dg = wp_req(proto.IFACE_EXT_WORKSPACE_GROUP_HANDLE_V1, proto.REQ_EXT_WORKSPACE_GROUP_HANDLE_V1_DESTROY, cid_a, ha_g)
+        assert s.handle_event(dg)
+        assert s.groups[0].handles.len() == 1u64
+        assert s.groups[0].handles[0] == hb_g
+        assert !s.handle_clients.contains(ha_g)
+        assert VeinSys.wl_obj_client(ha_g) == 0u64
+
+        // Recreate a handle by snapshotting client A again? Simpler: client A's
+        // remaining workspace handle must be pruned on disconnect.
+        let handled = s.handle_event(wp_disconnect(cid_a))
+        assert !handled
+        assert s.managers.len() == 1u64
+        assert s.managers[0] == mgr_b
+        assert !s.manager_clients.contains(mgr_a)
+        assert s.manager_clients.contains(mgr_b)
+        assert s.groups[0].handles.len() == 1u64
+        assert s.groups[0].handles[0] == hb_g
+        assert s.workspaces[0].handles.len() == 1u64
+        assert s.workspaces[0].handles[0] == hb_w
+        assert !s.handle_clients.contains(ha_w)
+        assert s.handle_clients.contains(hb_g)
+        assert s.handle_clients.contains(hb_w)
+
+        // Disconnect client B prunes the remaining manager and handles.
+        assert !s.handle_event(wp_disconnect(cid_b))
+        assert s.managers.len() == 0u64
+        assert s.manager_clients.len() == 0u64
+        assert s.groups[0].handles.len() == 0u64
+        assert s.workspaces[0].handles.len() == 0u64
+        assert s.handle_clients.len() == 0u64
+
+        vein.loop.VeinLoopSys.close_fd(cli_a)
+        vein.loop.VeinLoopSys.close_fd(cli_b)
+        disp.destroy()
+    }
+}

@@ -130,6 +130,47 @@ test "ycbcr fallback and vulkan push constant color conversion" {
     assert p_hdr.csc0[3] == 1.0f32
     assert p_hdr.misc[1] == 4.0f32
     assert p_hdr.misc[2] == 1.0f32
+    // PQ -> SDR: lum_scale = 10000 / 203 (~49.26), tm_ratio = 203 / 10000 (~0.0203 < 1.0 -> tonemap active)
+    assert p_hdr.misc[3] > 49.0f32 && p_hdr.misc[3] < 49.6f32
+    assert p_hdr.csc2[3] > 0.020f32 && p_hdr.csc2[3] < 0.021f32
+
+    // SDR -> PQ: lum_scale = 203 / 10000 (~0.0203) so SDR windows stay at 203 nits, not 10,000 nits
+    let p_sdr_to_pq = render.build_vk_push(
+        desktop.Rect.new(0i32, 0i32, 100i32, 100i32),
+        100i32, 100i32,
+        0.0f32, 0.0f32, 1.0f32, 1.0f32,
+        render.Color4.rgb(1.0f32, 1.0f32, 1.0f32),
+        1.0f32,
+        true,
+        .Srgb,
+        render.ColorDescription.Bt2020Pq { max_luminance: 1000.0f32, ref_white: 203.0f32 },
+        .On,
+    )
+    assert p_sdr_to_pq.misc[1] == 1.0f32
+    assert p_sdr_to_pq.misc[2] == 4.0f32
+    assert p_sdr_to_pq.misc[3] > 0.020f32 && p_sdr_to_pq.misc[3] < 0.021f32
+    assert p_sdr_to_pq.csc2[3] > 49.0f32
+
+    // PQ -> PQ: exact identity pass-through (lum_scale == 1.0, identity CSC)
+    let p_pq_to_pq = render.build_vk_push(
+        desktop.Rect.new(0i32, 0i32, 100i32, 100i32),
+        100i32, 100i32,
+        0.0f32, 0.0f32, 1.0f32, 1.0f32,
+        render.Color4.rgb(1.0f32, 1.0f32, 1.0f32),
+        1.0f32,
+        true,
+        render.ColorDescription.Bt2020Pq { max_luminance: 1000.0f32, ref_white: 203.0f32 },
+        render.ColorDescription.Bt2020Pq { max_luminance: 1000.0f32, ref_white: 203.0f32 },
+        .On,
+    )
+    assert p_pq_to_pq.csc0[0] == 1.0f32
+    assert p_pq_to_pq.csc1[1] == 1.0f32
+    assert p_pq_to_pq.csc2[2] == 1.0f32
+    assert p_pq_to_pq.misc[3] == 1.0f32
+    assert render.fourcc_is_opaque(render.FOURCC_XBGR2101010)
+    assert render.fourcc_is_opaque(render.FOURCC_XRGB2101010)
+    assert !render.fourcc_is_opaque(render.FOURCC_ABGR2101010)
+    assert !render.fourcc_is_opaque(render.FOURCC_ARGB2101010)
 }
 
 test "headless backend virtual outputs and monotonic vblank pacing" {
