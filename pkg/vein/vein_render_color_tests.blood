@@ -232,18 +232,21 @@ test "build_vk_push NDC mapping lum_scale tonemap and color packing" {
     assert p.color[0] == 0.25f32 && p.color[1] == 0.125f32
     assert p.color[2] == 0.25f32 && p.color[3] == 0.5f32
 
-    // misc = [alpha, src_tf(Pq=4), dst_tf(Linear=0), lum_scale(300/200=1.5)].
+    // misc = [alpha, src_tf(Pq=4), dst_tf(Linear=0), lum_scale].
+    // PQ is absolute (peak 10,000 nits) while scRGB is relative to its
+    // reference white, so lum_scale = 10000 / 200 = 50.
     assert p.misc[0] == 0.75f32
     assert p.misc[1] == 4.0f32 && p.misc[2] == 0.0f32
-    assert p.misc[3] == 1.5f32
+    assert p.misc[3] == 50.0f32
 
-    // Bt2020 -> Srgb matrix, opaque flag, tonemap On=1, tm_ratio 200/800=0.25.
+    // Bt2020 -> Srgb matrix, opaque flag, tonemap On=1, tm_ratio 200/10000=0.02.
     assert p.csc0[0] == 1.660491f32 && p.csc0[3] == 1.0f32
     assert p.csc1[3] == 1.0f32
     assert p.csc2[2] == 1.118730f32
-    assert p.csc2[3] == 0.25f32
+    assert p.csc2[3] == 0.02f32
 
-    // Zero ref_white/max luminance fall back to unit scaling; Limited tonemap = 3.
+    // Zero ref_white/max luminance fall back to the 203-nit default reference
+    // white; Limited tonemap = 3.
     let p2 = render.build_vk_push(
         desktop.Rect.new(0i32, 0i32, 100i32, 100i32),
         100i32, 100i32,
@@ -257,10 +260,11 @@ test "build_vk_push NDC mapping lum_scale tonemap and color packing" {
     )
     assert p2.pos_b[0] == -1.0f32 && p2.pos_b[1] == -1.0f32
     assert p2.pos_a[0] == 2.0f32 && p2.pos_a[3] == 2.0f32
-    assert p2.misc[3] == 1.0f32
+    // src is PQ (peak 10,000 nits); dst falls back to the 203-nit reference white.
+    assert p2.misc[3] > 49.0f32 && p2.misc[3] < 49.6f32
     assert p2.csc0[3] == 0.0f32
     assert p2.csc1[3] == 3.0f32
-    assert p2.csc2[3] == 1.0f32
+    assert p2.csc2[3] > 0.020f32 && p2.csc2[3] < 0.021f32
 
     // Degenerate framebuffer dimensions clamp to 1 to avoid division by zero.
     let p3 = render.build_vk_push(

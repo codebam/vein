@@ -1,8 +1,8 @@
 namespace vein
 
-test "window set_geometry updates bbox only when unset and set_bbox overrides" {
+test "window set_geometry syncs bbox until set_bbox overrides" {
     let w = desktop.Window.new_wayland(1u64, 100u64)
-    // Initially bbox is zero-sized, so set_geometry mirrors into bbox.
+    // bbox starts synced with geometry and no custom bbox is set.
     w.set_geometry(10i32, 20i32, 100i32, 50i32)
     assert w.geometry.x == 10i32
     assert w.geometry.y == 20i32
@@ -12,19 +12,21 @@ test "window set_geometry updates bbox only when unset and set_bbox overrides" {
     assert w.bbox.y == 20i32
     assert w.bbox.width == 100i32
     assert w.bbox.height == 50i32
+    assert !w.has_custom_bbox
 
-    // Once bbox is non-zero, set_geometry leaves bbox untouched.
+    // set_geometry keeps bbox in sync while no custom bbox has been set.
     w.set_geometry(30i32, 40i32, 200i32, 150i32)
     assert w.geometry.x == 30i32
     assert w.geometry.y == 40i32
     assert w.geometry.width == 200i32
     assert w.geometry.height == 150i32
-    assert w.bbox.x == 10i32
-    assert w.bbox.y == 20i32
-    assert w.bbox.width == 100i32
-    assert w.bbox.height == 50i32
+    assert w.bbox.x == 30i32
+    assert w.bbox.y == 40i32
+    assert w.bbox.width == 200i32
+    assert w.bbox.height == 150i32
+    assert !w.has_custom_bbox
 
-    // set_bbox updates only the bbox.
+    // set_bbox updates only the bbox and marks it custom.
     w.set_bbox(desktop.Rect.new(0i32, 0i32, 10i32, 10i32))
     assert w.bbox.x == 0i32
     assert w.bbox.y == 0i32
@@ -34,6 +36,18 @@ test "window set_geometry updates bbox only when unset and set_bbox overrides" {
     assert w.geometry.y == 40i32
     assert w.geometry.width == 200i32
     assert w.geometry.height == 150i32
+    assert w.has_custom_bbox
+
+    // Once a custom bbox is set, set_geometry leaves bbox untouched.
+    w.set_geometry(50i32, 60i32, 300i32, 250i32)
+    assert w.geometry.x == 50i32
+    assert w.geometry.y == 60i32
+    assert w.geometry.width == 300i32
+    assert w.geometry.height == 250i32
+    assert w.bbox.x == 0i32
+    assert w.bbox.y == 0i32
+    assert w.bbox.width == 10i32
+    assert w.bbox.height == 10i32
 
     // contains_point requires mapped and prefers a non-empty bbox over geometry.
     assert !w.contains_point(5i32, 5i32)
@@ -46,11 +60,15 @@ test "window set_geometry updates bbox only when unset and set_bbox overrides" {
     assert w.contains_point(100i32, 100i32)
     assert !w.contains_point(5i32, 5i32)
 
-    // X11 constructor initializes geometry and bbox together.
+    // X11 constructor initializes geometry and bbox together without a custom bbox.
     let xw = desktop.Window.new_x11(2u64, 0x1234u32, 7i32, 8i32, 90i32, 70i32)
     assert xw.geometry.x == 7i32 && xw.geometry.y == 8i32
     assert xw.bbox.x == 7i32 && xw.bbox.y == 8i32
     assert xw.bbox.width == 90i32 && xw.bbox.height == 70i32
+    assert !xw.has_custom_bbox
+    xw.set_geometry(1i32, 2i32, 3i32, 4i32)
+    assert xw.bbox.x == 1i32 && xw.bbox.y == 2i32
+    assert xw.bbox.width == 3i32 && xw.bbox.height == 4i32
 }
 
 test "space raise unmap and remove update active window and minimized windows are unhittable" {
