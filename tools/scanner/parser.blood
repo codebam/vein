@@ -2,13 +2,15 @@ namespace vein.scanner
 
 priv fn attr_str(t: xml.Token, buf: [u8], key: str) -> Option<str> fails { ScanError } {
     if t.attr(buf, key) is .Some(a) {
-        let raw = a.value(buf)
-        let s = try {
+        // Validate the raw attribute bytes before decoding entities; Attribute.value
+        // itself decodes with lossy UTF-8 replacement and cannot report malformed input.
+        let raw = a.raw_value(buf)
+        let _ = try {
             std.text.from_utf8_slice(raw)?
         } catch {
-            std.Malformed { .. } => fail ScanError.Xml { msg: "invalid utf-8 in xml attribute" },
+            std.Malformed { .. } => fail ScanError.Xml { msg: "invalid utf-8 in xml attribute at offset ${t.start}" },
         }
-        return .Some(s)
+        return .Some(a.value(buf))
     }
     .None
 }
@@ -173,7 +175,7 @@ pub fn parse_protocol(xml_bytes: [u8]) -> Protocol fails { ScanError } {
         let step = try {
             sc.next()?
         } catch {
-            e => fail ScanError.Xml { msg: "xml scan error: $e" },
+            e => fail ScanError.Xml { msg: "xml scan error at offset ${sc.offset()}: $e" },
         }
         match step {
             .Token { token } => {
@@ -380,7 +382,8 @@ pub fn parse_protocol(xml_bytes: [u8]) -> Protocol fails { ScanError } {
                     .Text | .Comment | .Cdata | .Pi | .Declaration => {},
                 }
             },
-            .NeedMore | .Eof => break,
+            .NeedMore => fail ScanError.Xml { msg: "xml scanner requested more input after finish at offset ${sc.offset()}" },
+            .Eof => break,
         }
     }
 

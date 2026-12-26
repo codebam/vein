@@ -1,0 +1,245 @@
+namespace vein.scanner
+
+test "edge emit header and zero-message interface" {
+    let ifaces: Vec<Interface> = [
+        Interface { name: "wl_empty", version: 7u32, requests: [], events: [], enums: [] },
+    ]
+    let hdr = emit_c_header(ifaces.view_of())
+    assert hdr.contains("#define VEIN_WL_IFACE_COUNT 1u")
+    assert hdr.contains("#define VEIN_IFACE_wl_empty 0u")
+    assert hdr.contains("extern const VeinWlIfaceDesc vein_wl_ifaces[VEIN_WL_IFACE_COUNT];")
+
+    let c_src = emit_c_source(ifaces.view_of())
+    assert c_src.contains("static const struct wl_interface vein_iface_wl_empty;\n")
+    assert c_src.contains("static const struct wl_interface * const vein_types_wl_empty[] = {\n    NULL,\n};\n")
+    assert !c_src.contains("vein_reqs_wl_empty")
+    assert !c_src.contains("vein_req_meta_wl_empty")
+    assert !c_src.contains("vein_evs_wl_empty")
+    assert c_src.contains("static const struct wl_interface vein_iface_wl_empty = {\n    \"wl_empty\", 7, 0, NULL, 0, NULL,\n};")
+    assert c_src.contains("    { &vein_iface_wl_empty, NULL, 0u, 0u, 7u },\n")
+
+    let b_src = emit_blood_protocols(ifaces.view_of())
+    assert b_src.contains("pub const IFACE_COUNT: u32 = 1u32")
+    assert b_src.contains("pub const IFACE_WL_EMPTY: u32 = 0u32")
+    assert b_src.contains("pub const VERSION_WL_EMPTY: u32 = 7u32")
+    assert !b_src.contains("REQ_WL_EMPTY")
+    assert !b_src.contains("EV_WL_EMPTY")
+    assert b_src.contains("        0u32 => \"wl_empty\",\n")
+    assert !b_src.contains("0u32 => match opcode {")
+}
+
+test "edge emit entirely empty interface list" {
+    let ifaces: Vec<Interface> = []
+    let hdr = emit_c_header(ifaces.view_of())
+    assert hdr.contains("#define VEIN_WL_IFACE_COUNT 0u")
+    assert !hdr.contains("#define VEIN_IFACE_")
+
+    let c_src = emit_c_source(ifaces.view_of())
+    assert c_src.contains("const VeinWlIfaceDesc vein_wl_ifaces[VEIN_WL_IFACE_COUNT] = {\n};\n")
+    assert !c_src.contains("vein_types_")
+    assert !c_src.contains("vein_iface_")
+
+    let b_src = emit_blood_protocols(ifaces.view_of())
+    assert b_src.contains("pub const IFACE_COUNT: u32 = 0u32")
+    assert !b_src.contains("pub const IFACE_WL")
+    assert !b_src.contains("pub const VERSION_")
+    assert !b_src.contains("=> match opcode {")
+}
+
+test "edge events with since greater than one and slot offsets" {
+    let req_args: Vec<Arg> = [
+        Arg { name: "n", kind: .Uint, iface: .None, allow_null: false, enum_name: .None },
+    ]
+    let ev1_args: Vec<Arg> = [
+        Arg { name: "a", kind: .Uint, iface: .None, allow_null: false, enum_name: .None },
+        Arg { name: "b", kind: .Str, iface: .None, allow_null: false, enum_name: .None },
+    ]
+    let ev2_args: Vec<Arg> = [
+        Arg { name: "c", kind: .Fd, iface: .None, allow_null: false, enum_name: .None },
+    ]
+    let reqs: Vec<Message> = [
+        Message { name: "start", opcode: 0u32, is_destructor: false, since: 1u32, args: req_args },
+    ]
+    let evs: Vec<Message> = [
+        Message { name: "ev_v3", opcode: 0u32, is_destructor: false, since: 3u32, args: ev1_args },
+        Message { name: "ev_plain", opcode: 1u32, is_destructor: false, since: 1u32, args: ev2_args },
+    ]
+    let ifaces: Vec<Interface> = [
+        Interface { name: "wl_evs", version: 2u32, requests: reqs, events: evs, enums: [] },
+    ]
+    let hdr = emit_c_header(ifaces.view_of())
+    assert hdr.contains("#define VEIN_WL_IFACE_COUNT 1u")
+    assert hdr.contains("#define VEIN_IFACE_wl_evs 0u")
+    let c_src = emit_c_source(ifaces.view_of())
+    assert c_src.contains("static const struct wl_interface * const vein_types_wl_evs[] = {\n    NULL,\n    NULL,\n    NULL,\n    NULL,\n};\n")
+    assert c_src.contains("    { \"start\", \"u\", vein_types_wl_evs + 0 },\n")
+    assert c_src.contains("static const struct wl_message vein_evs_wl_evs[] = {\n    { \"ev_v3\", \"3us\", vein_types_wl_evs + 1 },\n    { \"ev_plain\", \"h\", vein_types_wl_evs + 3 },\n};\n")
+    assert c_src.contains("    { &vein_iface_wl_evs, vein_req_meta_wl_evs, 1u, 2u, 2u },\n")
+
+    let b_src = emit_blood_protocols(ifaces.view_of())
+    assert b_src.contains("pub const REQ_WL_EVS_START: u32 = 0u32")
+    assert b_src.contains("pub const EV_WL_EVS_EV_V3: u32 = 0u32")
+    assert b_src.contains("pub const EV_WL_EVS_EV_PLAIN: u32 = 1u32")
+}
+
+test "edge allow-null only prefixes string and object signatures" {
+    let req_args: Vec<Arg> = [
+        Arg { name: "s_null", kind: .Str, iface: .None, allow_null: true, enum_name: .None },
+        Arg { name: "o_null", kind: .Object, iface: .Some("wl_target"), allow_null: true, enum_name: .None },
+        Arg { name: "i_null", kind: .Int, iface: .None, allow_null: true, enum_name: .None },
+        Arg { name: "u_null", kind: .Uint, iface: .None, allow_null: true, enum_name: .None },
+        Arg { name: "s_plain", kind: .Str, iface: .None, allow_null: false, enum_name: .None },
+        Arg { name: "o_plain", kind: .Object, iface: .Some("wl_target"), allow_null: false, enum_name: .None },
+        Arg { name: "f_null", kind: .Fixed, iface: .None, allow_null: true, enum_name: .None },
+        Arg { name: "a_null", kind: .Array, iface: .None, allow_null: true, enum_name: .None },
+        Arg { name: "h_null", kind: .Fd, iface: .None, allow_null: true, enum_name: .None },
+        Arg { name: "id_null", kind: .NewId, iface: .Some("wl_target"), allow_null: true, enum_name: .None },
+    ]
+    let reqs: Vec<Message> = [
+        Message { name: "nulls", opcode: 0u32, is_destructor: false, since: 1u32, args: req_args },
+    ]
+    let ifaces: Vec<Interface> = [
+        Interface { name: "wl_nulls", version: 1u32, requests: reqs, events: [], enums: [] },
+        Interface { name: "wl_target", version: 1u32, requests: [], events: [], enums: [] },
+    ]
+    let hdr = emit_c_header(ifaces.view_of())
+    assert hdr.contains("#define VEIN_WL_IFACE_COUNT 2u")
+    assert hdr.contains("#define VEIN_IFACE_wl_nulls 0u")
+    assert hdr.contains("#define VEIN_IFACE_wl_target 1u")
+    let c_src = emit_c_source(ifaces.view_of())
+    assert c_src.contains("    { \"nulls\", \"?s?oiusofahn\", vein_types_wl_nulls + 0 },\n")
+    assert c_src.contains("static const struct wl_interface * const vein_types_wl_nulls[] = {\n    NULL,\n    &vein_iface_wl_target,\n    NULL,\n    NULL,\n    NULL,\n    &vein_iface_wl_target,\n    NULL,\n    NULL,\n    NULL,\n    &vein_iface_wl_target,\n};\n")
+    assert c_src.contains("    { 0, 9, 1, 0 },\n")
+    assert c_src.contains("    { &vein_iface_wl_target, NULL, 0u, 0u, 1u },\n")
+    let b_src = emit_blood_protocols(ifaces.view_of())
+    assert b_src.contains("pub const REQ_WL_NULLS_NULLS: u32 = 0u32")
+    assert b_src.contains("pub const IFACE_WL_TARGET: u32 = 1u32")
+}
+
+test "edge multiple enums emit ordered blood constants" {
+    let errors_entries: Vec<EnumEntry> = [
+        EnumEntry { name: "bad", value: "0", since: 1u32 },
+        EnumEntry { name: "bad_input", value: "1", since: 2u32 },
+    ]
+    let flags_entries: Vec<EnumEntry> = [
+        EnumEntry { name: "none", value: "0x0", since: 1u32 },
+        EnumEntry { name: "high", value: "0xffffffff", since: 1u32 },
+    ]
+    let enums: Vec<EnumDef> = [
+        EnumDef { name: "errors", bitfield: false, entries: errors_entries },
+        EnumDef { name: "flags", bitfield: true, entries: flags_entries },
+    ]
+    let ifaces: Vec<Interface> = [
+        Interface { name: "wl_enums", version: 1u32, requests: [], events: [], enums: enums },
+    ]
+    let b_src = emit_blood_protocols(ifaces.view_of())
+    assert b_src.contains("pub const ENUM_WL_ENUMS_ERRORS_BAD: u32 = 0u32")
+    assert b_src.contains("pub const ENUM_WL_ENUMS_ERRORS_BAD_INPUT: u32 = 1u32")
+    assert b_src.contains("pub const ENUM_WL_ENUMS_FLAGS_NONE: u32 = 0x0u32")
+    assert b_src.contains("pub const ENUM_WL_ENUMS_FLAGS_HIGH: u32 = 0xffffffffu32")
+    let p_bad = b_src.find("pub const ENUM_WL_ENUMS_ERRORS_BAD:")?
+    let p_input = b_src.find("pub const ENUM_WL_ENUMS_ERRORS_BAD_INPUT:")?
+    let p_high = b_src.find("pub const ENUM_WL_ENUMS_FLAGS_HIGH:")?
+    assert p_bad < p_input && p_input < p_high
+
+    let hdr = emit_c_header(ifaces.view_of())
+    assert hdr.contains("#define VEIN_IFACE_wl_enums 0u")
+    let c_src = emit_c_source(ifaces.view_of())
+    assert c_src.contains("static const struct wl_interface * const vein_types_wl_enums[] = {\n    NULL,\n};\n")
+}
+
+test "edge untyped new_id emits sun and bind metadata" {
+    let create_args: Vec<Arg> = [
+        Arg { name: "name", kind: .Uint, iface: .None, allow_null: false, enum_name: .None },
+        Arg { name: "id", kind: .NewId, iface: .None, allow_null: false, enum_name: .None },
+    ]
+    let any_args: Vec<Arg> = [
+        Arg { name: "id", kind: .NewId, iface: .None, allow_null: false, enum_name: .None },
+        Arg { name: "flags", kind: .Fixed, iface: .None, allow_null: false, enum_name: .None },
+    ]
+    let reqs: Vec<Message> = [
+        Message { name: "create", opcode: 0u32, is_destructor: false, since: 1u32, args: create_args },
+        Message { name: "make_any", opcode: 1u32, is_destructor: false, since: 1u32, args: any_args },
+    ]
+    let ifaces: Vec<Interface> = [
+        Interface { name: "wl_bind", version: 1u32, requests: reqs, events: [], enums: [] },
+    ]
+    let hdr = emit_c_header(ifaces.view_of())
+    assert hdr.contains("#define VEIN_WL_IFACE_COUNT 1u")
+    assert hdr.contains("#define VEIN_IFACE_wl_bind 0u")
+    let c_src = emit_c_source(ifaces.view_of())
+    assert c_src.contains("static const struct wl_interface * const vein_types_wl_bind[] = {\n    NULL,\n    NULL, NULL, NULL,\n    NULL, NULL, NULL,\n    NULL,\n};\n")
+    assert c_src.contains("static const struct wl_message vein_reqs_wl_bind[] = {\n    { \"create\", \"usun\", vein_types_wl_bind + 0 },\n    { \"make_any\", \"sunf\", vein_types_wl_bind + 4 },\n};\n")
+    assert c_src.contains("static const VeinWlReqMeta vein_req_meta_wl_bind[] = {\n    { 0, 1, -1, 1 },\n    { 0, 0, -1, 1 },\n};\n")
+    assert c_src.contains("static const struct wl_interface vein_iface_wl_bind = {\n    \"wl_bind\", 1, 2, vein_reqs_wl_bind, 0, NULL,\n};")
+    assert c_src.contains("    { &vein_iface_wl_bind, vein_req_meta_wl_bind, 2u, 0u, 1u },\n")
+
+    let b_src = emit_blood_protocols(ifaces.view_of())
+    assert b_src.contains("pub const REQ_WL_BIND_CREATE: u32 = 0u32")
+    assert b_src.contains("pub const REQ_WL_BIND_MAKE_ANY: u32 = 1u32")
+    assert b_src.contains("0u32 => \"create\",")
+    assert b_src.contains("1u32 => \"make_any\",")
+}
+
+test "edge cross-interface refs resolve known and null unresolved" {
+    let r0_args: Vec<Arg> = [
+        Arg { name: "child", kind: .Object, iface: .Some("wl_child"), allow_null: false, enum_name: .None },
+        Arg { name: "id", kind: .NewId, iface: .Some("wl_child"), allow_null: false, enum_name: .None },
+    ]
+    let r1_args: Vec<Arg> = [
+        Arg { name: "ghost", kind: .Object, iface: .Some("wl_missing"), allow_null: false, enum_name: .None },
+        Arg { name: "ghost_id", kind: .NewId, iface: .Some("wl_missing"), allow_null: false, enum_name: .None },
+    ]
+    let e0_args: Vec<Arg> = [
+        Arg { name: "child", kind: .Object, iface: .Some("wl_child"), allow_null: false, enum_name: .None },
+        Arg { name: "sink_id", kind: .NewId, iface: .Some("wl_sink"), allow_null: false, enum_name: .None },
+    ]
+    let e1_args: Vec<Arg> = [
+        Arg { name: "ghost", kind: .Object, iface: .Some("wl_missing"), allow_null: false, enum_name: .None },
+    ]
+    let parent_reqs: Vec<Message> = [
+        Message { name: "attach_child", opcode: 0u32, is_destructor: false, since: 1u32, args: r0_args },
+        Message { name: "attach_missing", opcode: 1u32, is_destructor: false, since: 1u32, args: r1_args },
+    ]
+    let parent_evs: Vec<Message> = [
+        Message { name: "child_changed", opcode: 0u32, is_destructor: false, since: 1u32, args: e0_args },
+        Message { name: "missing_ev", opcode: 1u32, is_destructor: false, since: 1u32, args: e1_args },
+    ]
+    let child_reqs: Vec<Message> = [
+        Message { name: "release", opcode: 0u32, is_destructor: true, since: 1u32, args: [] },
+    ]
+    let ifaces: Vec<Interface> = [
+        Interface { name: "wl_parent", version: 2u32, requests: parent_reqs, events: parent_evs, enums: [] },
+        Interface { name: "wl_child", version: 1u32, requests: child_reqs, events: [], enums: [] },
+        Interface { name: "wl_sink", version: 1u32, requests: [], events: [], enums: [] },
+    ]
+    let hdr = emit_c_header(ifaces.view_of())
+    assert hdr.contains("#define VEIN_WL_IFACE_COUNT 3u")
+    assert hdr.contains("#define VEIN_IFACE_wl_parent 0u")
+    assert hdr.contains("#define VEIN_IFACE_wl_child 1u")
+    assert hdr.contains("#define VEIN_IFACE_wl_sink 2u")
+    assert !hdr.contains("WL_MISSING")
+
+    let c_src = emit_c_source(ifaces.view_of())
+    assert c_src.contains("static const struct wl_interface * const vein_types_wl_parent[] = {\n    &vein_iface_wl_child,\n    &vein_iface_wl_child,\n    NULL,\n    NULL,\n    &vein_iface_wl_child,\n    &vein_iface_wl_sink,\n    NULL,\n};\n")
+    assert c_src.contains("static const struct wl_message vein_reqs_wl_parent[] = {\n    { \"attach_child\", \"on\", vein_types_wl_parent + 0 },\n    { \"attach_missing\", \"on\", vein_types_wl_parent + 2 },\n};\n")
+    assert c_src.contains("static const VeinWlReqMeta vein_req_meta_wl_parent[] = {\n    { 0, 1, 1, 0 },\n    { 0, 1, -1, 0 },\n};\n")
+    assert c_src.contains("static const struct wl_message vein_evs_wl_parent[] = {\n    { \"child_changed\", \"on\", vein_types_wl_parent + 4 },\n    { \"missing_ev\", \"o\", vein_types_wl_parent + 6 },\n};\n")
+    assert !c_src.contains("vein_iface_wl_missing")
+    assert c_src.contains("    { &vein_iface_wl_parent, vein_req_meta_wl_parent, 2u, 2u, 2u },\n")
+    assert c_src.contains("    { &vein_iface_wl_child, vein_req_meta_wl_child, 1u, 0u, 1u },\n")
+    assert c_src.contains("    { &vein_iface_wl_sink, NULL, 0u, 0u, 1u },\n")
+
+    let b_src = emit_blood_protocols(ifaces.view_of())
+    assert b_src.contains("pub const IFACE_WL_PARENT: u32 = 0u32")
+    assert b_src.contains("pub const IFACE_WL_CHILD: u32 = 1u32")
+    assert b_src.contains("pub const IFACE_WL_SINK: u32 = 2u32")
+    assert b_src.contains("pub const EV_WL_PARENT_CHILD_CHANGED: u32 = 0u32")
+    assert b_src.contains("pub const EV_WL_PARENT_MISSING_EV: u32 = 1u32")
+    assert b_src.contains("0u32 => \"wl_parent\",")
+    assert b_src.contains("1u32 => \"wl_child\",")
+    assert b_src.contains("2u32 => \"wl_sink\",")
+    assert b_src.contains("0u32 => match opcode {")
+    assert b_src.contains("1u32 => match opcode {")
+    assert !b_src.contains("2u32 => match opcode {")
+}
