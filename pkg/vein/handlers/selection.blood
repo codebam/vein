@@ -482,6 +482,13 @@ pub fn SelectionState.handle_event(mut s: SelectionState, ev: vein.wl.WlEvent) -
     if r.iface_idx == vein.proto.IFACE_ZWP_PRIMARY_SELECTION_DEVICE_V1 {
         if r.opcode == vein.proto.REQ_ZWP_PRIMARY_SELECTION_DEVICE_V1_SET_SELECTION {
             let src = r.args[0].obj_id
+            let serial = r.args[1].u
+            if s.last_input_serial != 0u32 && serial < s.last_input_serial {
+                return true
+            }
+            if serial > s.last_input_serial {
+                s.last_input_serial = serial
+            }
             if s.primary_source != 0u64 && s.primary_source != src {
                 s.cancel_source(s.primary_source)
             }
@@ -538,6 +545,13 @@ pub fn SelectionState.handle_event(mut s: SelectionState, ev: vein.wl.WlEvent) -
     if r.iface_idx == vein.proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE {
         if r.opcode == vein.proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_SET_SELECTION {
             let src = r.args[0].obj_id
+            let serial = r.args[1].u
+            if s.last_input_serial != 0u32 && serial < s.last_input_serial {
+                return true
+            }
+            if serial > s.last_input_serial {
+                s.last_input_serial = serial
+            }
             if s.primary_source != 0u64 && s.primary_source != src {
                 s.cancel_source(s.primary_source)
             }
