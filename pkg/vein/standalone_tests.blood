@@ -1,0 +1,647 @@
+namespace vein
+
+test "headless output vblank pacing interval fallback wrap and late drift" {
+    let o60 = desktop.Output.new(1u64, "OUT-60", "Vein", "Mock", "s1", 500i32, 300i32, 1920i32, 1080i32, 60000i32)
+    let ho = backend.HeadlessOutput.new(move o60, 123u64, 1000u64)
+    assert ho.render_target == 123u64
+    assert ho.frame_interval_ns == 16_666_666u64
+    assert ho.last_vblank_ns == 1000u64
+    assert ho.next_vblank_ns == 1000u64 + 16_666_666u64
+    assert ho.frame_count == 0u64
+    assert ho.output.id == 1u64
+
+    // Due boundary is inclusive at next_vblank_ns.
+    assert !ho.is_vblank_due(ho.next_vblank_ns - 1u64)
+    assert ho.is_vblank_due(ho.next_vblank_ns)
+    assert ho.is_vblank_due(ho.next_vblank_ns + 5u64)
+
+    // On-time presentation advances along the exact grid without drift.
+    ho.mark_presented(ho.next_vblank_ns)
+    assert ho.frame_count == 1u64
+    assert ho.last_vblank_ns == 1000u64 + 16_666_666u64
+    assert ho.next_vblank_ns == 1000u64 + 2u64 * 16_666_666u64
+
+    // Early presentation still schedules the next tick one interval after next_vblank.
+    let grid_next = ho.next_vblank_ns
+    ho.mark_presented(grid_next - 5u64)
+    assert ho.frame_count == 2u64
+    assert ho.next_vblank_ns == grid_next + ho.frame_interval_ns
+
+    // Zero and negative refresh rates fall back to 60 Hz.
+    let o0 = desktop.Output.new(2u64, "OUT-0", "Vein", "Mock", "s2", 500i32, 300i32, 1920i32, 1080i32, 0i32)
+    let h0 = backend.HeadlessOutput.new(move o0, 0u64, 500u64)
+    assert h0.frame_interval_ns == 16_666_666u64
+    assert h0.next_vblank_ns == 500u64 + 16_666_666u64
+    let oneg = desktop.Output.new(3u64, "OUT-NEG", "Vein", "Mock", "s3", 500i32, 300i32, 1920i32, 1080i32, -120000i32)
+    let hneg = backend.HeadlessOutput.new(move oneg, 0u64, 500u64)
+    assert hneg.frame_interval_ns == 16_666_666u64
+
+    // 100 Hz gives an exact 10 ms interval for clean wrap/drift checks.
+    let o100 = desktop.Output.new(4u64, "OUT-100", "Vein", "Mock", "s4", 500i32, 300i32, 1920i32, 1080i32, 100000i32)
+    let fast = backend.HeadlessOutput.new(move o100, 0u64, 0u64)
+    assert fast.frame_interval_ns == 10_000_000u64
+    assert fast.next_vblank_ns == 10_000_000u64
+
+    // Late within the current period keeps the original grid.
+    fast.mark_presented(14_000_000u64)
+    assert fast.frame_count == 1u64
+    assert fast.last_vblank_ns == 14_000_000u64
+    assert fast.next_vblank_ns == 20_000_000u64
+
+    // Late beyond one or more periods skips missed ticks and resyncs from now.
+    fast.mark_presented(35_000_000u64)
+    assert fast.frame_count == 2u64
+    assert fast.last_vblank_ns == 35_000_000u64
+    assert fast.next_vblank_ns == 45_000_000u64
+    assert !fast.is_vblank_due(44_999_999u64)
+    assert fast.is_vblank_due(45_000_000u64)
+
+    // Repeated on-time ticks produce no cumulative drift.
+    let o120 = desktop.Output.new(5u64, "OUT-120", "Vein", "Mock", "s5", 500i32, 300i32, 1920i32, 1080i32, 120000i32)
+    let steady = backend.HeadlessOutput.new(move o120, 0u64, 7u64)
+    assert steady.frame_interval_ns == 8_333_333u64
+    let tick = steady.next_vblank_ns
+    for _ in 0..100u64 {
+        steady.mark_presented(tick)
+        tick = tick + steady.frame_interval_ns
+    }
+    assert steady.frame_count == 100u64
+    assert steady.next_vblank_ns == 7u64 + 101u64 * 8_333_333u64
+    assert steady.next_vblank_ns == steady.last_vblank_ns + steady.frame_interval_ns
+}
+
+test "headless backend multi-output vblank scheduling and error paths" {
+    provide { render.VeinRenderSys } {
+        let b = backend.HeadlessBackend.create(.Mock)
+        assert b.kind == backend.HeadlessRendererKind.Mock
+        assert b.gles_handle == 0u64
+        assert b.vk_handle == 0u64
+        assert b.next_output_id == 1u64
+        assert b.outputs.len() == 0u64
+        assert b.mock.width == 1280i32
+        assert b.mock.height == 720i32
+
+        let o1 = b.add_output("HEADLESS-60", 1280i32, 720i32, 60000i32, 0u64)
+        let o2 = b.add_output("HEADLESS-120", 640i32, 480i32, 120000i32, 5_000_000u64)
+        assert o1 == 1u64
+        assert o2 == 2u64
+        assert b.next_output_id == 3u64
+        assert b.outputs.len() == 2u64
+        assert b.outputs[0].output.id == o1
+        assert b.outputs[1].output.id == o2
+        assert b.outputs[0].render_target == 0u64
+        assert b.outputs[1].render_target == 0u64
+        assert b.outputs[0].frame_interval_ns == 16_666_666u64
+        assert b.outputs[0].next_vblank_ns == 16_666_666u64
+        assert b.outputs[1].frame_interval_ns == 8_333_333u64
+        assert b.outputs[1].next_vblank_ns == 5_000_000u64 + 8_333_333u64
+
+        // Nobody is due before the first deadline.
+        assert b.poll_vblanks(0u64).len() == 0u64
+        // At 13.33ms only the 120 Hz output is due.
+        let due_a = b.poll_vblanks(13_333_333u64)
+        assert due_a.len() == 1u64
+        assert due_a[0] == o2
+        // At 16.67ms both outputs are due in registration order.
+        let due_b = b.poll_vblanks(16_666_666u64)
+        assert due_b.len() == 2u64
+        assert due_b[0] == o1
+        assert due_b[1] == o2
+
+        // Rendering o2 advances only o2's vblank pacing and frame count.
+        let ctx2 = render.FrameContext.new(640i32, 480i32)
+        ctx2.clear_color = render.Color4.rgba(0.1f32, 0.2f32, 0.3f32, 1.0f32)
+        let frame2 = render.OutputFrame.new(o2, ctx2)
+        b.render_output(o2, frame2, 13_333_333u64)?
+        assert b.outputs[1].frame_count == 1u64
+        assert b.outputs[1].last_vblank_ns == 13_333_333u64
+        assert b.outputs[1].next_vblank_ns == 21_666_666u64
+        assert b.outputs[0].frame_count == 0u64
+        assert b.outputs[0].next_vblank_ns == 16_666_666u64
+
+        // A late render for o1 skips missed ticks and resyncs from now.
+        let ctx1 = render.FrameContext.new(1280i32, 720i32)
+        let frame1 = render.OutputFrame.new(o1, ctx1)
+        b.render_output(o1, frame1, 100_000_000u64)?
+        assert b.outputs[0].frame_count == 1u64
+        assert b.outputs[0].last_vblank_ns == 100_000_000u64
+        assert b.outputs[0].next_vblank_ns == 116_666_666u64
+        assert b.outputs[1].next_vblank_ns == 21_666_666u64
+
+        // Unknown output id fails cleanly and does not mutate any output.
+        let ctxx = render.FrameContext.new(16i32, 16i32)
+        let framex = render.OutputFrame.new(999u64, ctxx)
+        let unknown_failed = try {
+            b.render_output(999u64, framex, 200_000_000u64)?
+            false
+        } catch {
+            _ => true
+        }
+        assert unknown_failed
+        assert b.outputs.len() == 2u64
+        assert b.outputs[0].frame_count == 1u64
+        assert b.outputs[1].frame_count == 1u64
+
+        // Output removal lifecycle.
+        assert !b.remove_output(999u64)
+        assert b.remove_output(o1)
+        assert !b.remove_output(o1)
+        assert b.outputs.len() == 1u64
+        assert b.outputs[0].output.id == o2
+        assert b.remove_output(o2)
+        assert b.outputs.len() == 0u64
+        b.destroy()
+    }
+}
+
+test "mock renderer clamps dimensions tracks texture ids and resize bounds" {
+    let tiny = render.MockRenderer.new(0i32, -7i32)
+    assert tiny.width == 1i32
+    assert tiny.height == 1i32
+    assert tiny.pixels.len() == 4u64
+    assert tiny.next_tex_id == 1u64
+
+    let t1 = tiny.upload_shm([], 1u32, 1u32, 4u32, render.FOURCC_ABGR8888)
+    let t2 = tiny.upload_shm([], 2u32, 2u32, 8u32, render.FOURCC_ABGR8888)
+    let desc = render.DmabufDesc.single_plane(4u32, 4u32, render.FOURCC_ABGR8888, 0i32, 0u32, 16u32, render.DRM_MOD_INVALID)
+    let t3 = tiny.import_dmabuf(desc)
+    assert t1.raw == 1u64
+    assert t2.raw == 2u64
+    assert t3.raw == 3u64
+    assert t1.is_valid() && t2.is_valid() && t3.is_valid()
+    assert tiny.next_tex_id == 4u64
+
+    // Same-size resize keeps pixels; clamping resize reallocates and clears.
+    let m = render.MockRenderer.new(8i32, 8i32)
+    let ctx = render.FrameContext.new(8i32, 8i32)
+    ctx.clear_color = render.Color4.rgba(0.0f32, 0.0f32, 1.0f32, 1.0f32)
+    let frame = render.OutputFrame.new(1u64, ctx)
+    m.render_frame(frame)
+    let (cr, cg, cb, ca) = m.read_pixel(7i32, 7i32)
+    assert cr == 0u8 && cg == 0u8 && cb == 255u8 && ca == 255u8
+    m.resize(8i32, 8i32)
+    let (sr, sg, sb, sa) = m.read_pixel(7i32, 7i32)
+    assert sr == 0u8 && sg == 0u8 && sb == 255u8 && sa == 255u8
+    m.resize(0i32, -3i32)
+    assert m.width == 1i32
+    assert m.height == 1i32
+    assert m.pixels.len() == 4u64
+    let (zr, zg, zb, za) = m.read_pixel(0i32, 0i32)
+    assert zr == 0u8 && zg == 0u8 && zb == 0u8 && za == 0u8
+    m.resize(5i32, 4i32)
+    assert m.width == 5i32
+    assert m.height == 4i32
+    assert m.pixels.len() == 80u64
+}
+
+test "mock renderer clips solids and records clip blur texture bounds" {
+    let m = render.MockRenderer.new(16i32, 12i32)
+    let tex = m.upload_shm([], 2u32, 2u32, 8u32, render.FOURCC_ABGR8888)
+    assert tex.raw == 1u64
+
+    let ctx = render.FrameContext.new(16i32, 12i32)
+    ctx.clear_color = render.Color4.rgba(0.0f32, 0.0f32, 1.0f32, 1.0f32)
+    let frame = render.OutputFrame.new(1u64, ctx)
+
+    // Partially off-screen top-left solid clips to 4x4.
+    frame.push(render.RenderElement.Solid {
+        rect: desktop.Rect.new(-4i32, -4i32, 8i32, 8i32),
+        color: render.Color4.rgba(1.0f32, 0.0f32, 0.0f32, 1.0f32),
+        radii: render.CornerRadii.zero(),
+        alpha: 1.0f32,
+    })
+    // Fully off-screen solid must be ignored without touching pixels.
+    frame.push(render.RenderElement.Solid {
+        rect: desktop.Rect.new(50i32, 50i32, 4i32, 4i32),
+        color: render.Color4.rgba(0.0f32, 1.0f32, 0.0f32, 1.0f32),
+        radii: render.CornerRadii.zero(),
+        alpha: 1.0f32,
+    })
+    // Partially off-screen bottom-right solid clips to x=10..15,y=8..11 with alpha.
+    frame.push(render.RenderElement.Solid {
+        rect: desktop.Rect.new(10i32, 8i32, 10i32, 10i32),
+        color: render.Color4.rgba(0.0f32, 1.0f32, 0.0f32, 1.0f32),
+        radii: render.CornerRadii.zero(),
+        alpha: 0.5f32,
+    })
+    // Zero-width solid contributes no pixels.
+    frame.push(render.RenderElement.Solid {
+        rect: desktop.Rect.new(5i32, 5i32, 0i32, 4i32),
+        color: render.Color4.rgba(1.0f32, 0.0f32, 0.0f32, 1.0f32),
+        radii: render.CornerRadii.zero(),
+        alpha: 1.0f32,
+    })
+    frame.push(render.RenderElement.Blur {
+        rect: desktop.Rect.new(6i32, 1i32, 4i32, 4i32),
+        radii: render.CornerRadii.uniform(2.0f32),
+        alpha: 0.75f32,
+        radius: 3.0f32,
+    })
+    frame.push(render.RenderElement.Texture {
+        tex,
+        dst: desktop.Rect.new(-2i32, -1i32, 6i32, 6i32),
+        src_x: 0.0f32,
+        src_y: 0.0f32,
+        src_w: 1.0f32,
+        src_h: 1.0f32,
+        radii: render.CornerRadii.uniform(1.0f32),
+        alpha: 0.4f32,
+        transform: 0u32,
+        opaque: false,
+        color_desc: .Srgb,
+    })
+    // Crop records clip then recurses through Rounded/Relocate into the inner solid.
+    frame.push(render.RenderElement.Crop {
+        clip: desktop.Rect.new(11i32, 1i32, 4i32, 4i32),
+        inner: render.RenderElement.Rounded {
+            radii: render.CornerRadii.uniform(3.0f32),
+            inner: render.RenderElement.Relocate {
+                dx: 12i32,
+                dy: 2i32,
+                inner: render.RenderElement.Solid {
+                    rect: desktop.Rect.new(0i32, 0i32, 2i32, 2i32),
+                    color: render.Color4.rgba(1.0f32, 1.0f32, 0.0f32, 1.0f32),
+                    radii: render.CornerRadii.zero(),
+                    alpha: 1.0f32,
+                },
+            },
+        },
+    })
+
+    m.render_frame(frame)
+    assert m.frames_rendered == 1u64
+    assert m.ops.len() == 9u64
+
+    // Clear op matches the frame context.
+    assert m.ops[0].kind is .Clear
+    assert m.ops[0].rect.width == 16i32
+    assert m.ops[0].rect.height == 12i32
+
+    // Recorded ops preserve original bounds (including off-screen rects).
+    let oob_solid = m.ops[2]
+    assert oob_solid.kind is .Solid
+    assert oob_solid.rect.x == 50i32
+    assert oob_solid.rect.y == 50i32
+    let bottom_solid = m.ops[3]
+    assert bottom_solid.rect.x == 10i32
+    assert bottom_solid.rect.y == 8i32
+    assert bottom_solid.rect.width == 10i32
+    assert bottom_solid.rect.height == 10i32
+    assert bottom_solid.alpha == 0.5f32
+
+    let blur_op = m.ops[5]
+    assert blur_op.kind is .Blur
+    assert blur_op.rect.x == 6i32
+    assert blur_op.rect.y == 1i32
+    assert blur_op.rect.width == 4i32
+    assert blur_op.rect.height == 4i32
+    assert blur_op.radii.tl == 2.0f32
+    assert blur_op.alpha == 0.75f32
+    assert blur_op.blur_radius == 3.0f32
+
+    let tex_op = m.ops[6]
+    assert tex_op.kind is .Texture
+    assert tex_op.tex_id == tex.raw
+    assert tex_op.rect.x == -2i32
+    assert tex_op.rect.y == -1i32
+    assert tex_op.rect.width == 6i32
+    assert tex_op.rect.height == 6i32
+    assert tex_op.radii.tl == 1.0f32
+    assert tex_op.alpha == 0.4f32
+
+    let clip_op = m.ops[7]
+    assert clip_op.kind is .Clip
+    assert clip_op.rect.x == 11i32
+    assert clip_op.rect.y == 1i32
+    assert clip_op.rect.width == 4i32
+    assert clip_op.rect.height == 4i32
+
+    let rounded_solid = m.ops[8]
+    assert rounded_solid.kind is .Solid
+    assert rounded_solid.rect.x == 12i32
+    assert rounded_solid.rect.y == 2i32
+    assert rounded_solid.rect.width == 2i32
+    assert rounded_solid.rect.height == 2i32
+    assert rounded_solid.radii.tl == 3.0f32
+    assert rounded_solid.color.r == 1.0f32 && rounded_solid.color.g == 1.0f32 && rounded_solid.color.b == 0.0f32
+
+    // Rasterized pixels: clipped solids fill only the in-bounds intersection.
+    let (r0, g0, b0, a0) = m.read_pixel(0i32, 0i32)
+    assert r0 == 255u8 && g0 == 0u8 && b0 == 0u8 && a0 == 255u8
+    let (r3, g3, b3, a3) = m.read_pixel(3i32, 3i32)
+    assert r3 == 255u8 && g3 == 0u8 && b3 == 0u8 && a3 == 255u8
+    let (r4, g4, b4, a4) = m.read_pixel(4i32, 0i32)
+    assert r4 == 0u8 && g4 == 0u8 && b4 == 255u8 && a4 == 255u8
+    let (r0b, g0b, b0b, a0b) = m.read_pixel(0i32, 4i32)
+    assert r0b == 0u8 && g0b == 0u8 && b0b == 255u8 && a0b == 255u8
+
+    // Bottom-right solid fills clipped region with alpha composited into byte 128.
+    let (rb, gb, bb, ab) = m.read_pixel(15i32, 11i32)
+    assert rb == 0u8 && gb == 255u8 && bb == 0u8 && ab == 128u8
+    let (r9, g9, b9, a9) = m.read_pixel(9i32, 8i32)
+    assert r9 == 0u8 && g9 == 0u8 && b9 == 255u8 && a9 == 255u8
+
+    // Blur, texture, and zero-width solid do not rasterize.
+    let (r5, g5, b5, a5) = m.read_pixel(5i32, 5i32)
+    assert r5 == 0u8 && g5 == 0u8 && b5 == 255u8 && a5 == 255u8
+    let (r7, g7, b7, a7) = m.read_pixel(7i32, 2i32)
+    assert r7 == 0u8 && g7 == 0u8 && b7 == 255u8 && a7 == 255u8
+    let (rt, gt, bt, at) = m.read_pixel(0i32, 5i32)
+    assert rt == 0u8 && gt == 0u8 && bt == 255u8 && at == 255u8
+
+    // Crop inner solid rasterizes at the relocated in-bounds position.
+    let (ry, gy, by, ay) = m.read_pixel(12i32, 2i32)
+    assert ry == 255u8 && gy == 255u8 && by == 0u8 && ay == 255u8
+    let (ry2, gy2, by2, ay2) = m.read_pixel(13i32, 3i32)
+    assert ry2 == 255u8 && gy2 == 255u8 && by2 == 0u8 && ay2 == 255u8
+    let (r14, g14, b14, a14) = m.read_pixel(14i32, 2i32)
+    assert r14 == 0u8 && g14 == 0u8 && b14 == 255u8 && a14 == 255u8
+
+    // Out-of-bounds reads return zeroed RGBA.
+    let (ox, gx, bx, ax) = m.read_pixel(-1i32, 0i32)
+    assert ox == 0u8 && gx == 0u8 && bx == 0u8 && ax == 0u8
+    let (ox2, gx2, bx2, ax2) = m.read_pixel(16i32, 0i32)
+    assert ox2 == 0u8 && gx2 == 0u8 && bx2 == 0u8 && ax2 == 0u8
+    let (oy, gy2, by3, ay3) = m.read_pixel(0i32, 12i32)
+    assert oy == 0u8 && gy2 == 0u8 && by3 == 0u8 && ay3 == 0u8
+}
+
+test "event loop fd lifecycle timers wakeups and destroy cleanup" {
+    provide { vein.loop.VeinLoopSys } {
+        let evloop = vein.loop.EventLoop.create(false)?
+        assert evloop.epfd >= 0i32
+        assert evloop.timer_fd >= 0i32
+        assert evloop.wake_fd >= 0i32
+        assert evloop.signal_fd == -1i32
+        assert evloop.next_token == 1u64
+
+        // Empty poll with zero timeout yields no events.
+        let empty = evloop.poll(0i32)?
+        assert empty.len() == 0u64
+
+        // Cross-thread-style eventfd wake accumulates and drains.
+        let waker = evloop.waker()
+        assert waker.fd == evloop.wake_fd
+        waker.wake()?
+        waker.wake()?
+        assert waker.drain() == 2u64
+        assert waker.drain() == 0u64
+
+        waker.wake()?
+        let wake_events = evloop.poll(100i32)?
+        let saw_wake = false
+        for ev in wake_events {
+            if ev.kind is .Wake && ev.token == vein.loop.TOKEN_WAKE && ev.timer_expirations == 1u64 {
+                saw_wake = true
+            }
+        }
+        assert saw_wake
+        assert waker.drain() == 0u64
+
+        // Socketpair fds exercise register/modify/delete lifecycle and token allocation.
+        let srv_fd: i32 = -1i32
+        let cli_fd: i32 = -1i32
+        assert vein.loop.VeinLoopSys.test_socketpair(mut srv_fd, mut cli_fd) == 0i32
+        assert srv_fd >= 0i32 && cli_fd >= 0i32
+        let tok1 = evloop.register_fd(srv_fd, vein.loop.MASK_IN)?
+        assert tok1 == 1u64
+        assert evloop.next_token == 2u64
+        let tok2 = evloop.register_fd(cli_fd, vein.loop.MASK_IN | vein.loop.MASK_OUT)?
+        assert tok2 == 2u64
+        assert evloop.next_token == 3u64
+        evloop.mod_fd(srv_fd, vein.loop.MASK_OUT, tok1)?
+        evloop.del_fd(srv_fd)?
+        evloop.del_fd(cli_fd)?
+
+        // Deleting an already-removed fd reports epoll_del failure with negative errno.
+        let del_err = try {
+            evloop.del_fd(srv_fd)?
+            false
+        } catch {
+            vein.loop.LoopError.SyscallFailed { op, errno_neg } => op == "epoll_del" && errno_neg < 0i32
+            vein.loop.LoopError.InvalidFd => false
+        }
+        assert del_err
+
+        // Explicit add_fd with an arbitrary token can be removed cleanly.
+        evloop.add_fd(srv_fd, vein.loop.MASK_IN, 777u64)?
+        evloop.del_fd(srv_fd)?
+        vein.loop.VeinLoopSys.close_fd(srv_fd)
+        vein.loop.VeinLoopSys.close_fd(cli_fd)
+
+        // Zero one-shot delay is clamped to 1ns and still fires.
+        evloop.arm_timer_once_ns(0u64)?
+        let timer_events = evloop.poll(200i32)?
+        let saw_timer = false
+        for ev in timer_events {
+            if ev.kind is .Timer && ev.token == vein.loop.TOKEN_TIMER && ev.timer_expirations >= 1u64 {
+                saw_timer = true
+            }
+        }
+        assert saw_timer
+        evloop.disarm_timer()?
+
+        // Zero initial periodic delay is clamped, with a 1ms interval.
+        evloop.arm_timer_periodic_ns(0u64, 1_000_000u64)?
+        let periodic_events = evloop.poll(200i32)?
+        let saw_periodic = false
+        for ev in periodic_events {
+            if ev.kind is .Timer && ev.token == vein.loop.TOKEN_TIMER && ev.timer_expirations >= 1u64 {
+                saw_periodic = true
+            }
+        }
+        assert saw_periodic
+        evloop.disarm_timer()?
+
+        // Signal-enabled loop allocates a signalfd and still handles wakeups.
+        let sigloop = vein.loop.EventLoop.create(true)?
+        assert sigloop.signal_fd >= 0i32
+        assert sigloop.epfd >= 0i32
+        let sigw = sigloop.waker()
+        sigw.wake()?
+        let sig_events = sigloop.poll(100i32)?
+        let saw_sig_wake = false
+        for ev in sig_events {
+            if ev.kind is .Wake && ev.token == vein.loop.TOKEN_WAKE {
+                saw_sig_wake = true
+            }
+        }
+        assert saw_sig_wake
+        sigloop.destroy()
+
+        // Destroy closes wake_fd; stale waker write fails with eventfd_write and drains 0.
+        let stale = evloop.waker()
+        evloop.destroy()
+        let stale_err = try {
+            stale.wake()?
+            false
+        } catch {
+            vein.loop.LoopError.SyscallFailed { op, errno_neg } => op == "eventfd_write" && errno_neg < 0i32
+            vein.loop.LoopError.InvalidFd => false
+        }
+        assert stale_err
+        assert stale.drain() == 0u64
+    }
+}
+
+test "event loop syscall error paths with invalid fds" {
+    provide { vein.loop.VeinLoopSys } {
+        let bad_waker = vein.loop.Waker { fd: -1i32 }
+        let invalid_waker = try {
+            bad_waker.wake()?
+            false
+        } catch {
+            vein.loop.LoopError.InvalidFd => true
+            vein.loop.LoopError.SyscallFailed { .. } => false
+        }
+        assert invalid_waker
+        assert bad_waker.drain() == 0u64
+
+        let dead = vein.loop.EventLoop {
+            epfd: -1i32,
+            timer_fd: -1i32,
+            signal_fd: -1i32,
+            wake_fd: -1i32,
+            next_token: 9u64,
+        }
+        let dead_w = dead.waker()
+        assert dead_w.fd == -1i32
+
+        let add_err = try {
+            dead.add_fd(0i32, vein.loop.MASK_IN, 1u64)?
+            false
+        } catch {
+            vein.loop.LoopError.SyscallFailed { op, errno_neg } => op == "epoll_add" && errno_neg < 0i32
+            vein.loop.LoopError.InvalidFd => false
+        }
+        assert add_err
+
+        let reg_err = try {
+            dead.register_fd(0i32, vein.loop.MASK_IN)?
+            false
+        } catch {
+            vein.loop.LoopError.SyscallFailed { op, errno_neg } => op == "epoll_add" && errno_neg < 0i32
+            vein.loop.LoopError.InvalidFd => false
+        }
+        assert reg_err
+
+        let mod_err = try {
+            dead.mod_fd(0i32, vein.loop.MASK_IN, 1u64)?
+            false
+        } catch {
+            vein.loop.LoopError.SyscallFailed { op, errno_neg } => op == "epoll_mod" && errno_neg < 0i32
+            vein.loop.LoopError.InvalidFd => false
+        }
+        assert mod_err
+
+        let del_err = try {
+            dead.del_fd(0i32)?
+            false
+        } catch {
+            vein.loop.LoopError.SyscallFailed { op, errno_neg } => op == "epoll_del" && errno_neg < 0i32
+            vein.loop.LoopError.InvalidFd => false
+        }
+        assert del_err
+
+        let once_err = try {
+            dead.arm_timer_once_ns(0u64)?
+            false
+        } catch {
+            vein.loop.LoopError.SyscallFailed { op, errno_neg } => op == "timerfd_settime(once)" && errno_neg < 0i32
+            vein.loop.LoopError.InvalidFd => false
+        }
+        assert once_err
+
+        let periodic_err = try {
+            dead.arm_timer_periodic_ns(0u64, 1_000_000u64)?
+            false
+        } catch {
+            vein.loop.LoopError.SyscallFailed { op, errno_neg } => op == "timerfd_settime(periodic)" && errno_neg < 0i32
+            vein.loop.LoopError.InvalidFd => false
+        }
+        assert periodic_err
+
+        let disarm_err = try {
+            dead.disarm_timer()?
+            false
+        } catch {
+            vein.loop.LoopError.SyscallFailed { op, errno_neg } => op == "timerfd_settime(disarm)" && errno_neg < 0i32
+            vein.loop.LoopError.InvalidFd => false
+        }
+        assert disarm_err
+
+        let poll_err = try {
+            dead.poll(0i32)?
+            false
+        } catch {
+            vein.loop.LoopError.SyscallFailed { op, errno_neg } => op == "epoll_wait" && errno_neg < 0i32
+            vein.loop.LoopError.InvalidFd => false
+        }
+        assert poll_err
+
+        dead.destroy()
+    }
+}
+
+test "x11wm floating and hidpi rounding edge cases" {
+    let plain = xwayland.X11WindowState.new(10u32)
+    assert !xwayland.compute_x11_floating(plain)
+    plain.type_floating = true
+    assert xwayland.compute_x11_floating(plain)
+
+    let transient = xwayland.X11WindowState.new(11u32)
+    transient.transient_for = 7u32
+    assert xwayland.compute_x11_floating(transient)
+
+    let fixed = xwayland.X11WindowState.new(12u32)
+    fixed.has_min_size = true
+    fixed.has_max_size = true
+    fixed.min_width = 320i32
+    fixed.max_width = 320i32
+    fixed.min_height = 240i32
+    fixed.max_height = 240i32
+    assert xwayland.compute_x11_floating(fixed)
+
+    // Equal only one axis is resizable, not floating.
+    fixed.min_height = 200i32
+    fixed.max_height = 260i32
+    assert !xwayland.compute_x11_floating(fixed)
+    fixed.min_height = 240i32
+    fixed.max_height = 240i32
+    fixed.min_width = 300i32
+    fixed.max_width = 340i32
+    assert !xwayland.compute_x11_floating(fixed)
+
+    // HiDPI coordinate rounding edges across explicit and fallback scales.
+    assert xwayland.scale_x11_to_logical(1i32, 2i32) == 1i32
+    assert xwayland.scale_x11_to_logical(2i32, 2i32) == 1i32
+    assert xwayland.scale_x11_to_logical(3i32, 2i32) == 2i32
+    assert xwayland.scale_x11_to_logical(-1i32, 2i32) == -1i32
+    assert xwayland.scale_x11_to_logical(-2i32, 2i32) == -1i32
+    assert xwayland.scale_x11_to_logical(-3i32, 2i32) == -2i32
+    assert xwayland.scale_x11_to_logical(-200i32, 2i32) == -100i32
+    assert xwayland.scale_x11_to_logical(1i32, 3i32) == 0i32
+    assert xwayland.scale_x11_to_logical(2i32, 3i32) == 1i32
+    assert xwayland.scale_x11_to_logical(-1i32, 3i32) == 0i32
+    assert xwayland.scale_x11_to_logical(-2i32, 3i32) == -1i32
+    assert xwayland.scale_x11_to_logical(-101i32, 3i32) == -34i32
+    assert xwayland.scale_x11_to_logical(-101i32, 0i32) == -101i32
+    assert xwayland.scale_x11_to_logical(1920i32, 1i32) == 1920i32
+    assert xwayland.scale_x11_to_logical(1921i32, 2i32) == 961i32
+
+    assert xwayland.scale_logical_to_x11(-17i32, 0i32) == -17i32
+    assert xwayland.scale_logical_to_x11(-17i32, -2i32) == -17i32
+    assert xwayland.scale_logical_to_x11(-17i32, 3i32) == -51i32
+    assert xwayland.scale_logical_to_x11(0i32, 3i32) == 0i32
+    assert xwayland.scale_logical_to_x11(17i32, 1i32) == 17i32
+
+    assert xwayland.scale_x11_size_to_logical(0u32, 0i32) == 1u32
+    assert xwayland.scale_x11_size_to_logical(0u32, 2i32) == 1u32
+    assert xwayland.scale_x11_size_to_logical(1u32, 3i32) == 1u32
+    assert xwayland.scale_x11_size_to_logical(4u32, 3i32) == 2u32
+    assert xwayland.scale_x11_size_to_logical(7u32, 3i32) == 3u32
+    assert xwayland.scale_x11_size_to_logical(5u32, 2i32) == 3u32
+    assert xwayland.scale_x11_size_to_logical(1921u32, 0i32) == 1921u32
+    assert xwayland.xft_dpi_for_scale(0i32) == 98304i32
+    assert xwayland.xft_dpi_for_scale(3i32) == 294912i32
+}
