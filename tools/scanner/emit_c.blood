@@ -196,7 +196,7 @@ pub fn emit_c_source(ifaces: [Interface]) -> str fails { ScanError } {
             ev_entries.push("    { \"${escape_c_string(ev.name)}\", \"${escape_c_string(sig)}\", vein_types_${iface.name} + ${offset} },\n")
         }
 
-        out.push("static const struct wl_interface * const vein_types_${iface.name}[] = {\n")
+        out.push("static const struct wl_interface *vein_types_${iface.name}[] = {\n")
         if total_slots == 0u64 {
             out.push("    NULL,\n")
         } else {
