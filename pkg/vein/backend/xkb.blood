@@ -39,6 +39,7 @@ pub struct XkbKeyOutput {
     pub utf8: str
 }
 
+@derive(Copy)
 pub struct XkbState {
     pub handle: u64
 }

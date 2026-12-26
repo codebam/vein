@@ -19,6 +19,7 @@ pub enum SessionError {
     SwitchFailed { code: i32 }
 }
 
+@derive(Copy)
 pub struct LibSeatSession {
     pub handle: u64
     pub active: bool
@@ -43,7 +44,7 @@ pub fn LibSeatSession.name(s: LibSeatSession) -> str needs { VeinBackendSys } {
     let buf: Vec<u8> = std.Vec.filled(128u64, 0u8)
     let n = VeinBackendSys.seat_name(s.handle, mut buf.slice_mut(0u64, 128u64), std.ffi.CSize.from_u64(128u64))
     if n <= 0i32 { return "seat0" }
-    let len = std.num.max(n.to_i64(), 0i64).to_u64()
+    let len = std.num.min(std.num.max(n.to_i64(), 0i64).to_u64(), 128u64)
     std.text.from_utf8_slice(buf.view_of()[0..len]) ?? "seat0"
 }
 
