@@ -328,15 +328,21 @@ static uint16_t f32_to_f16(float f) {
     uint32_t x;
     memcpy(&x, &f, sizeof(x));
     uint32_t sign = (x >> 16) & 0x8000u;
-    int32_t exp = (int32_t)((x >> 23) & 0xFFu) - 127 + 15;
+    uint32_t raw_exp = (x >> 23) & 0xFFu;
+    int32_t exp = (int32_t)raw_exp - 127 + 15;
     uint32_t mant = x & 0x007FFFFFu;
+    // NaN: preserve NaN payload as a canonical quiet NaN.
+    if (raw_exp == 0xFFu && mant != 0u) {
+        return (uint16_t)(sign | 0x7E00u);
+    }
     if (exp <= 0) {
         if (exp < -10) return (uint16_t)sign;
         mant |= 0x00800000u;
         uint32_t shift = (uint32_t)(14 - exp);
         return (uint16_t)(sign | (mant >> shift));
     } else if (exp >= 31) {
-        return (uint16_t)(sign | 0x7C00u | (mant ? 0x0200u : 0u));
+        // Overflow (finite > 65504) and +/-Infinity both round to +/-Inf.
+        return (uint16_t)(sign | 0x7C00u);
     }
     return (uint16_t)(sign | ((uint32_t)exp << 10) | (mant >> 13));
 }
@@ -549,7 +555,9 @@ static int init_vk_pipelines(VkCtx *c) {
     c->sm_tex_lut_frag   = create_shader_module(c->dev, vein_vk_spv_texture_lut_frag, vein_vk_spv_texture_lut_frag_bytes);
     c->sm_blur_frag      = create_shader_module(c->dev, vein_vk_spv_blur_frag, vein_vk_spv_blur_frag_bytes);
     c->sm_blur_lut_frag  = create_shader_module(c->dev, vein_vk_spv_blur_lut_frag, vein_vk_spv_blur_lut_frag_bytes);
-    if (!c->sm_quad_vert || !c->sm_solid_frag || !c->sm_tex_frag || !c->sm_blur_frag) return -1;
+    if (!c->sm_quad_vert || !c->sm_solid_frag || !c->sm_solid_lut_frag ||
+        !c->sm_tex_frag || !c->sm_tex_lut_frag ||
+        !c->sm_blur_frag || !c->sm_blur_lut_frag) return -1;
 
     VkSamplerCreateInfo sci;
     memset(&sci, 0, sizeof(sci));
@@ -609,7 +617,9 @@ static int init_vk_pipelines(VkCtx *c) {
         c->pipe_blur[fi]      = create_quad_pipeline_rp(c, c->pl_tex, c->sm_blur_frag, c->rp_clear[fi]);
         c->pipe_blur_lut[fi]  = create_quad_pipeline_rp(c, c->pl_tex_lut, c->sm_blur_lut_frag, c->rp_clear[fi]);
     }
-    if (!c->pipe_solid[0] || !c->pipe_tex[0] || !c->pipe_blur[0]) return -1;
+    if (!c->pipe_solid[0] || !c->pipe_solid_lut[0] ||
+        !c->pipe_tex[0] || !c->pipe_tex_lut[0] ||
+        !c->pipe_blur[0] || !c->pipe_blur_lut[0]) return -1;
 
     return 0;
 }
@@ -755,6 +765,25 @@ static int get_or_create_ycbcr_entry(
 
 static void destroy_ctx_resources(VkCtx *c);
 
+// Query device extensions, validating enumerate return codes at both stages.
+static VkExtensionProperties *query_device_exts(VkPhysicalDevice dev, uint32_t *out_count) {
+    *out_count = 0;
+    uint32_t count = 0;
+    VkResult r = vkEnumerateDeviceExtensionProperties(dev, NULL, &count, NULL);
+    if ((r != VK_SUCCESS && r != VK_INCOMPLETE) || count == 0u) return NULL;
+    VkExtensionProperties *props = (VkExtensionProperties *)calloc(count, sizeof(VkExtensionProperties));
+    if (!props) return NULL;
+    uint32_t written = count;
+    r = vkEnumerateDeviceExtensionProperties(dev, NULL, &written, props);
+    if ((r != VK_SUCCESS && r != VK_INCOMPLETE) || written == 0u) {
+        free(props);
+        return NULL;
+    }
+    if (written > count) written = count;
+    *out_count = written;
+    return props;
+}
+
 uint64_t vein_vk_create(uint64_t drm_dev_t, int32_t prefer_software) {
     uint32_t slot = MAX_VK_CTXS;
     for (uint32_t i = 0; i < MAX_VK_CTXS; i++) {
@@ -783,16 +812,24 @@ uint64_t vein_vk_create(uint64_t drm_dev_t, int32_t prefer_software) {
     }
 
     uint32_t dev_count = 0;
-    if (vkEnumeratePhysicalDevices(c->inst, &dev_count, NULL) != VK_SUCCESS || dev_count == 0) {
+    VkResult enum_res = vkEnumeratePhysicalDevices(c->inst, &dev_count, NULL);
+    if ((enum_res != VK_SUCCESS && enum_res != VK_INCOMPLETE) || dev_count == 0u) {
         vkDestroyInstance(c->inst, NULL);
         return 0u;
     }
+    uint32_t dev_cap = dev_count;
     VkPhysicalDevice *devs = (VkPhysicalDevice *)calloc(dev_count, sizeof(VkPhysicalDevice));
     if (!devs) {
         vkDestroyInstance(c->inst, NULL);
         return 0u;
     }
-    vkEnumeratePhysicalDevices(c->inst, &dev_count, devs);
+    enum_res = vkEnumeratePhysicalDevices(c->inst, &dev_count, devs);
+    if ((enum_res != VK_SUCCESS && enum_res != VK_INCOMPLETE) || dev_count == 0u) {
+        free(devs);
+        vkDestroyInstance(c->inst, NULL);
+        return 0u;
+    }
+    if (dev_count > dev_cap) dev_count = dev_cap;
 
     VkPhysicalDevice chosen = VK_NULL_HANDLE;
     int chosen_score = -1;
@@ -800,31 +837,31 @@ uint64_t vein_vk_create(uint64_t drm_dev_t, int32_t prefer_software) {
     uint32_t req_min = (drm_dev_t != 0u) ? (uint32_t)minor((dev_t)drm_dev_t) : 0u;
 
     for (uint32_t i = 0; i < dev_count; i++) {
-        uint32_t ec = 0;
-        vkEnumerateDeviceExtensionProperties(devs[i], NULL, &ec, NULL);
-        VkExtensionProperties *ep = ec ? (VkExtensionProperties *)calloc(ec, sizeof(VkExtensionProperties)) : NULL;
-        if (ep) vkEnumerateDeviceExtensionProperties(devs[i], NULL, &ec, ep);
+        VkPhysicalDeviceProperties props;
+        memset(&props, 0, sizeof(props));
+        vkGetPhysicalDeviceProperties(devs[i], &props);
 
-        VkPhysicalDeviceProperties2 p2;
-        memset(&p2, 0, sizeof(p2));
-        p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-        VkPhysicalDeviceDrmPropertiesEXT drm_p;
-        memset(&drm_p, 0, sizeof(drm_p));
-        drm_p.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT;
-        if (ep && has_dev_ext(ep, ec, VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME)) {
-            p2.pNext = &drm_p;
-        }
-        vkGetPhysicalDeviceProperties2(devs[i], &p2);
+        uint32_t ec = 0;
+        VkExtensionProperties *ep = query_device_exts(devs[i], &ec);
 
         int score = 0;
-        if (drm_dev_t != 0u && p2.pNext != NULL) {
+        if (drm_dev_t != 0u && props.apiVersion >= VK_API_VERSION_1_1 &&
+            ep && has_dev_ext(ep, ec, VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME)) {
+            VkPhysicalDeviceDrmPropertiesEXT drm_p;
+            memset(&drm_p, 0, sizeof(drm_p));
+            drm_p.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT;
+            VkPhysicalDeviceProperties2 p2;
+            memset(&p2, 0, sizeof(p2));
+            p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            p2.pNext = &drm_p;
+            vkGetPhysicalDeviceProperties2(devs[i], &p2);
             if ((drm_p.hasRender && (uint32_t)drm_p.renderMajor == req_maj && (uint32_t)drm_p.renderMinor == req_min) ||
                 (drm_p.hasPrimary && (uint32_t)drm_p.primaryMajor == req_maj && (uint32_t)drm_p.primaryMinor == req_min)) {
                 score = 1000;
             }
         }
         if (score == 0) {
-            VkPhysicalDeviceType t = p2.properties.deviceType;
+            VkPhysicalDeviceType t = props.deviceType;
             if (prefer_software && t == VK_PHYSICAL_DEVICE_TYPE_CPU) score = 500;
             else if (t == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) score = 300;
             else if (t == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) score = 200;
@@ -835,7 +872,7 @@ uint64_t vein_vk_create(uint64_t drm_dev_t, int32_t prefer_software) {
         if (score > chosen_score) {
             chosen_score = score;
             chosen = devs[i];
-            strncpy(c->dev_name, p2.properties.deviceName, sizeof(c->dev_name) - 1u);
+            strncpy(c->dev_name, props.deviceName, sizeof(c->dev_name) - 1u);
             c->dev_name[sizeof(c->dev_name) - 1u] = '\0';
         }
         free(ep);
@@ -848,6 +885,9 @@ uint64_t vein_vk_create(uint64_t drm_dev_t, int32_t prefer_software) {
     }
     c->phys = chosen;
     vkGetPhysicalDeviceMemoryProperties(c->phys, &c->mem_props);
+    VkPhysicalDeviceProperties phys_props;
+    memset(&phys_props, 0, sizeof(phys_props));
+    vkGetPhysicalDeviceProperties(c->phys, &phys_props);
 
     // Find graphics queue family
     uint32_t qf_count = 0;
@@ -871,9 +911,7 @@ uint64_t vein_vk_create(uint64_t drm_dev_t, int32_t prefer_software) {
 
     // Collect supported device extensions
     uint32_t ec = 0;
-    vkEnumerateDeviceExtensionProperties(c->phys, NULL, &ec, NULL);
-    VkExtensionProperties *ep = ec ? (VkExtensionProperties *)calloc(ec, sizeof(VkExtensionProperties)) : NULL;
-    if (ep) vkEnumerateDeviceExtensionProperties(c->phys, NULL, &ec, ep);
+    VkExtensionProperties *ep = query_device_exts(c->phys, &ec);
 
     const char *exts[8];
     uint32_t ext_n = 0;
@@ -900,12 +938,15 @@ uint64_t vein_vk_create(uint64_t drm_dev_t, int32_t prefer_software) {
     VkPhysicalDeviceSamplerYcbcrConversionFeatures ycbcr_feat;
     memset(&ycbcr_feat, 0, sizeof(ycbcr_feat));
     ycbcr_feat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES;
-    VkPhysicalDeviceFeatures2 f2;
-    memset(&f2, 0, sizeof(f2));
-    f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-    f2.pNext = &ycbcr_feat;
-    vkGetPhysicalDeviceFeatures2(c->phys, &f2);
-    c->has_ycbcr = ycbcr_feat.samplerYcbcrConversion ? 1 : 0;
+    c->has_ycbcr = 0;
+    if (phys_props.apiVersion >= VK_API_VERSION_1_1) {
+        VkPhysicalDeviceFeatures2 f2;
+        memset(&f2, 0, sizeof(f2));
+        f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        f2.pNext = &ycbcr_feat;
+        vkGetPhysicalDeviceFeatures2(c->phys, &f2);
+        c->has_ycbcr = ycbcr_feat.samplerYcbcrConversion ? 1 : 0;
+    }
 
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qci;
@@ -918,7 +959,7 @@ uint64_t vein_vk_create(uint64_t drm_dev_t, int32_t prefer_software) {
     VkDeviceCreateInfo dci;
     memset(&dci, 0, sizeof(dci));
     dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    dci.pNext = &ycbcr_feat;
+    dci.pNext = c->has_ycbcr ? &ycbcr_feat : NULL;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
     dci.enabledExtensionCount = ext_n;
@@ -1254,9 +1295,22 @@ static int create_image_2d(
 }
 
 uint64_t vein_vk_create_target(uint64_t ctx_id, int32_t width, int32_t height, uint32_t fourcc) {
-    (void)fourcc;
     VkCtx *c = get_vk(ctx_id);
     if (!c || width <= 0 || height <= 0) return 0u;
+
+    uint8_t fmt_idx = 0u;
+    VkFormat tgt_fmt = c->rp_format;
+    if (fourcc != 0u) {
+        tgt_fmt = fourcc_to_vk(fourcc);
+        int fi = vk_fmt_to_target_idx(tgt_fmt);
+        if (fi < 0 || fi >= (int)VK_TARGET_FMT_COUNT) return 0u;
+        fmt_idx = (uint8_t)fi;
+    }
+    if (!c->rp_clear[fmt_idx] || !c->rp_load[fmt_idx] ||
+        !c->pipe_solid[fmt_idx] || !c->pipe_tex[fmt_idx]) {
+        return 0u;
+    }
+
     uint32_t idx = MAX_VK_TARGETS;
     for (uint32_t i = 0; i < MAX_VK_TARGETS; i++) {
         if (!c->targets[i].in_use) { idx = i; break; }
@@ -1273,10 +1327,10 @@ uint64_t vein_vk_create_target(uint64_t ctx_id, int32_t width, int32_t height, u
     t->cap_h = (height + 3) / 4;
     if (t->cap_w < 1) t->cap_w = 1;
     if (t->cap_h < 1) t->cap_h = 1;
-    t->format = c->rp_format;
+    t->format = tgt_fmt;
     t->current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     t->fourcc = fourcc;
-    t->fmt_idx = 0u;
+    t->fmt_idx = fmt_idx;
     t->is_scanout = 0u;
 
     if (create_image_2d(c, (uint32_t)width, (uint32_t)height, t->format,
@@ -1296,7 +1350,7 @@ uint64_t vein_vk_create_target(uint64_t ctx_id, int32_t width, int32_t height, u
     VkFramebufferCreateInfo fci;
     memset(&fci, 0, sizeof(fci));
     fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-    fci.renderPass = c->rp_clear[0];
+    fci.renderPass = c->rp_clear[fmt_idx];
     fci.attachmentCount = 1;
     fci.pAttachments = &t->view;
     fci.width = (uint32_t)width;
@@ -2052,12 +2106,15 @@ uint64_t vein_vk_import_dmabuf(uint64_t ctx_id, const VeinVkDmabuf *desc) {
     if (desc->num_planes == 0u || desc->num_planes > VEIN_VK_MAX_PLANES || desc->width == 0u || desc->height == 0u) {
         return 0u;
     }
-    VkFormat fmt = fourcc_to_vk(desc->fourcc);
-    if (fmt == VK_FORMAT_UNDEFINED) return 0u;
-
+    // Plane fds must be valid and all planes share the single explicit
+    // modifier carried by VkImageDrmFormatModifierExplicitCreateInfoEXT.
+    // Disjoint per-plane fds are detected and handled below.
     for (uint32_t p = 0; p < desc->num_planes; p++) {
         if (desc->fds[p] < 0) return 0u;
+        if (desc->modifiers[p] != desc->modifiers[0]) return 0u;
     }
+    VkFormat fmt = fourcc_to_vk(desc->fourcc);
+    if (fmt == VK_FORMAT_UNDEFINED) return 0u;
 
     int is_yuv = fourcc_is_yuv(desc->fourcc);
     int ycbcr_idx = -1;
@@ -2377,10 +2434,9 @@ void vein_vk_destroy_texture(uint64_t ctx_id, uint64_t tex_id) {
 int32_t vein_vk_upload_lut(uint64_t ctx_id, uint32_t size, const float *rgba_data, size_t float_count) {
     VkCtx *c = get_vk(ctx_id);
     if (!c || c->in_frame || !rgba_data || size < 2u || size > 65u) return -1;
+    if (!c->pipe_solid_lut[0] || !c->pipe_tex_lut[0] || !c->pipe_blur_lut[0]) return -1;
     size_t samples = (size_t)size * (size_t)size * (size_t)size;
     if (float_count < samples * 4u) return -1;
-
-    vein_vk_clear_lut(ctx_id);
 
     size_t bytes = samples * 8u; // R16G16B16A16_SFLOAT
     VkBuffer sb = VK_NULL_HANDLE;
@@ -2399,6 +2455,10 @@ int32_t vein_vk_upload_lut(uint64_t ctx_id, uint32_t size, const float *rgba_dat
     }
     vkUnmapMemory(c->dev, sm);
 
+    VkImage new_image = VK_NULL_HANDLE;
+    VkDeviceMemory new_mem = VK_NULL_HANDLE;
+    VkImageView new_view = VK_NULL_HANDLE;
+
     VkImageCreateInfo ici;
     memset(&ici, 0, sizeof(ici));
     ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -2414,52 +2474,40 @@ int32_t vein_vk_upload_lut(uint64_t ctx_id, uint32_t size, const float *rgba_dat
     ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (vkCreateImage(c->dev, &ici, NULL, &c->lut_image) != VK_SUCCESS) {
-        vkFreeMemory(c->dev, sm, NULL);
-        vkDestroyBuffer(c->dev, sb, NULL);
-        return -1;
-    }
+    if (vkCreateImage(c->dev, &ici, NULL, &new_image) != VK_SUCCESS) goto cleanup;
 
     VkMemoryRequirements mr;
-    vkGetImageMemoryRequirements(c->dev, c->lut_image, &mr);
+    vkGetImageMemoryRequirements(c->dev, new_image, &mr);
     uint32_t mt = find_mem_type(c, mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (mt == UINT32_MAX) goto cleanup;
     VkMemoryAllocateInfo mai;
     memset(&mai, 0, sizeof(mai));
     mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     mai.allocationSize = mr.size;
     mai.memoryTypeIndex = mt;
-    if (mt == UINT32_MAX || vkAllocateMemory(c->dev, &mai, NULL, &c->lut_mem) != VK_SUCCESS ||
-        vkBindImageMemory(c->dev, c->lut_image, c->lut_mem, 0) != VK_SUCCESS) {
-        vkDestroyImage(c->dev, c->lut_image, NULL);
-        c->lut_image = VK_NULL_HANDLE;
-        vkFreeMemory(c->dev, sm, NULL);
-        vkDestroyBuffer(c->dev, sb, NULL);
-        return -1;
-    }
+    if (vkAllocateMemory(c->dev, &mai, NULL, &new_mem) != VK_SUCCESS) goto cleanup;
+    if (vkBindImageMemory(c->dev, new_image, new_mem, 0) != VK_SUCCESS) goto cleanup;
 
     VkImageViewCreateInfo ivci;
     memset(&ivci, 0, sizeof(ivci));
     ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    ivci.image = c->lut_image;
+    ivci.image = new_image;
     ivci.viewType = VK_IMAGE_VIEW_TYPE_3D;
     ivci.format = VK_FORMAT_R16G16B16A16_SFLOAT;
     ivci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     ivci.subresourceRange.levelCount = 1;
     ivci.subresourceRange.layerCount = 1;
-    if (vkCreateImageView(c->dev, &ivci, NULL, &c->lut_view) != VK_SUCCESS) {
-        vein_vk_clear_lut(ctx_id);
-        vkFreeMemory(c->dev, sm, NULL);
-        vkDestroyBuffer(c->dev, sb, NULL);
-        return -1;
-    }
+    if (vkCreateImageView(c->dev, &ivci, NULL, &new_view) != VK_SUCCESS) goto cleanup;
 
-    if (run_oneshot_begin(c) == 0) {
+    if (run_oneshot_begin(c) != 0) goto cleanup;
+
+    {
         VkImageMemoryBarrier bar;
         memset(&bar, 0, sizeof(bar));
         bar.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         bar.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         bar.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        bar.image = c->lut_image;
+        bar.image = new_image;
         bar.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         bar.subresourceRange.levelCount = 1;
         bar.subresourceRange.layerCount = 1;
@@ -2473,21 +2521,35 @@ int32_t vein_vk_upload_lut(uint64_t ctx_id, uint32_t size, const float *rgba_dat
         reg.imageExtent.width = size;
         reg.imageExtent.height = size;
         reg.imageExtent.depth = size;
-        vkCmdCopyBufferToImage(c->cmd_buf, sb, c->lut_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &reg);
+        vkCmdCopyBufferToImage(c->cmd_buf, sb, new_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &reg);
 
         bar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         bar.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         bar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         bar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         vkCmdPipelineBarrier(c->cmd_buf, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &bar);
-        run_oneshot_end(c);
     }
+    if (run_oneshot_end(c) != 0) goto cleanup;
 
     vkFreeMemory(c->dev, sm, NULL);
     vkDestroyBuffer(c->dev, sb, NULL);
+
+    // Swap in the fully uploaded LUT, destroying the previous one only now.
+    vein_vk_clear_lut(ctx_id);
+    c->lut_image = new_image;
+    c->lut_mem = new_mem;
+    c->lut_view = new_view;
     c->lut_size = size;
     c->has_lut = 1;
     return 0;
+
+cleanup:
+    if (new_view) vkDestroyImageView(c->dev, new_view, NULL);
+    if (new_image) vkDestroyImage(c->dev, new_image, NULL);
+    if (new_mem) vkFreeMemory(c->dev, new_mem, NULL);
+    vkFreeMemory(c->dev, sm, NULL);
+    vkDestroyBuffer(c->dev, sb, NULL);
+    return -1;
 }
 
 void vein_vk_clear_lut(uint64_t ctx_id) {
