@@ -335,9 +335,9 @@ test "arm_barrier_tick handles zero and non-zero last_frame_ns" {
     ]
     assert q.enqueue_blocked(60u64, move b60) == 1u64
 
-    // last_frame_ns = 0: far-future now saturates remaining delay to 1ns.
+    // last_frame_ns = 0: no frame has been presented yet, so arm the full idle interval.
     if q.arm_barrier_tick(10_000_000_000u64) is .Some(d) {
-        assert d == 1u64
+        assert d == compositor.BARRIER_IDLE_INTERVAL_NS
     } else {
         assert false
     }

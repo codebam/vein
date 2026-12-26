@@ -419,8 +419,8 @@ test "Dmabuf.validate checks dimensions planes and offset-stride bounds" {
     }
     assert big_h_bad
 
-    // Exact u32 stride budget boundary is accepted (offset is a plane field).
-    let boundary_planes: Vec<dmabuf.Plane> = [dmabuf.Plane.new(3i32, 0xFFFF_FF00u32, 2147483647u32)]
+    // Exact u32 offset + stride*height budget boundary is accepted, one byte over is rejected.
+    let boundary_planes: Vec<dmabuf.Plane> = [dmabuf.Plane.new(3i32, 1u32, 2147483647u32)]
     let boundary = dmabuf.Dmabuf {
         id: 10u64,
         width: 10i32,
@@ -438,6 +438,26 @@ test "Dmabuf.validate checks dimensions planes and offset-stride bounds" {
         _ => false,
     }
     assert boundary_ok
+
+    let over_planes: Vec<dmabuf.Plane> = [dmabuf.Plane.new(3i32, 2u32, 2147483647u32)]
+    let over = dmabuf.Dmabuf {
+        id: 11u64,
+        width: 10i32,
+        height: 2i32,
+        fourcc: dmabuf.FOURCC_ARGB8888,
+        modifier: dmabuf.MOD_LINEAR,
+        flags: 0u32,
+        planes: over_planes,
+        y_inverted: false,
+    }
+    let over_bad = try {
+        over.validate()?
+        false
+    } catch {
+        dmabuf.DmabufError.OutOfBounds => true,
+        _ => false,
+    }
+    assert over_bad
 }
 
 test "DmabufManager add_format deduplicates formats and modifiers" {

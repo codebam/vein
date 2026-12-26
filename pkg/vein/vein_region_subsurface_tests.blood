@@ -68,10 +68,11 @@ test "region disjoint subtract leaves rects unchanged" {
     let empty = compositor.WlRegion.new()
     empty.subtract(0i32, 0i32, 10i32, 10i32)
     assert empty.is_empty()
-    assert empty.op_count == 0u64
+    // Ops are counted even when the region has no rects to cut.
+    assert empty.op_count == 1u64
 }
 
-test "region MAX_REGION_OPS collapses to bounds after 256 operations" {
+test "region MAX_REGION_OPS drops region after 256 operations" {
     assert compositor.MAX_REGION_OPS == 256u64
     let reg = compositor.WlRegion.new()
     let n: u64 = 256u64
@@ -85,17 +86,14 @@ test "region MAX_REGION_OPS collapses to bounds after 256 operations" {
     let extra = util.RectI32.new(20i32, 20i32, 10i32, 10i32)
     reg.add(20i32, 20i32, 10i32, 10i32)
     assert reg.op_count == 257u64
-    assert reg.rect_count() == 1u64
-    let bb = reg.bounds()
-    assert bb.x == 0i32
-    assert bb.y == 0i32
-    assert bb.w == 30i32
-    assert bb.h == 30i32
-    assert bb.contains_point(util.PointI32.new(25i32, 25i32))
+    assert reg.overflowed
+    assert reg.rect_count() == 0u64
+    assert reg.is_empty()
+    assert reg.bounds().is_empty()
     assert extra.w == 10i32
 }
 
-test "region MAX_REGION_RECTS preserves 1024 and collapses 1025" {
+test "region MAX_REGION_RECTS preserves 1024 and drops 1025" {
     assert compositor.MAX_REGION_RECTS == 1024u64
     let rects: Vec<util.RectI32> = []
     let n: u64 = 1023u64
@@ -110,14 +108,10 @@ test "region MAX_REGION_RECTS preserves 1024 and collapses 1025" {
     assert reg.contains_point(5002i32, 2i32)
 
     reg.add(5010i32, 0i32, 5i32, 5i32)
-    assert reg.rect_count() == 1u64
-    let bb = reg.bounds()
-    assert bb.x == 0i32
-    assert bb.y == 0i32
-    assert bb.w == 5015i32
-    assert bb.h == 5i32
-    assert reg.contains_point(5014i32, 4i32)
-    assert reg.contains_point(0i32, 0i32)
+    assert reg.overflowed
+    assert reg.rect_count() == 0u64
+    assert reg.is_empty()
+    assert reg.bounds().is_empty()
 }
 
 test "subcompositor rejects cycles and duplicate subsurface surfaces" {
@@ -225,15 +219,15 @@ test "subcompositor place_above and place_below z-order and missing siblings" {
     assert order5.len() == 3u64
     assert order5[0] == 11u64 && order5[1] == 12u64 && order5[2] == 13u64
 
-    // Missing sibling id: false, and the unaffected siblings keep relative order.
+    // Missing sibling id: false, and the full sibling list is preserved unchanged.
     let miss_above = compositor.SubcompositorState.new()
     assert miss_above.add_subsurface(201u64, 21u64, 20u64)
     assert miss_above.add_subsurface(202u64, 22u64, 20u64)
     assert miss_above.add_subsurface(203u64, 23u64, 20u64)
     assert !miss_above.place_above(202u64, 999u64)
     let ma = miss_above.children_z_order(20u64)
-    assert ma.len() == 2u64
-    assert ma[0] == 21u64 && ma[1] == 23u64
+    assert ma.len() == 3u64
+    assert ma[0] == 21u64 && ma[1] == 22u64 && ma[2] == 23u64
 
     let miss_below = compositor.SubcompositorState.new()
     assert miss_below.add_subsurface(301u64, 31u64, 30u64)
@@ -241,8 +235,8 @@ test "subcompositor place_above and place_below z-order and missing siblings" {
     assert miss_below.add_subsurface(303u64, 33u64, 30u64)
     assert !miss_below.place_below(303u64, 999u64)
     let mb = miss_below.children_z_order(30u64)
-    assert mb.len() == 2u64
-    assert mb[0] == 31u64 && mb[1] == 32u64
+    assert mb.len() == 3u64
+    assert mb[0] == 31u64 && mb[1] == 32u64 && mb[2] == 33u64
 }
 
 test "subcompositor remove_subsurface_obj cleans up nodes and child lists" {

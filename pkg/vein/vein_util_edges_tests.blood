@@ -163,10 +163,11 @@ test "util scale_rect_down negative origins and scale clamping" {
 
     let odd = util.RectI32.new(-3i32, -3i32, 5i32, 5i32)
     let od = util.scale_rect_down(odd, 2i32)
-    assert od.x == -1i32
-    assert od.y == -1i32
-    assert od.w == 2i32
-    assert od.h == 2i32
+    // Origins floor toward -inf and extents ceil so the scaled rect still covers the source.
+    assert od.x == -2i32
+    assert od.y == -2i32
+    assert od.w == 3i32
+    assert od.h == 3i32
 
     let zero_scale = util.scale_rect_down(util.RectI32.new(1i32, 2i32, 3i32, 4i32), 0i32)
     assert zero_scale.x == 1i32
