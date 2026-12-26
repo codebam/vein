@@ -1,5 +1,6 @@
 namespace vein.xwayland
 
+/// Target that currently holds compositor keyboard focus.
 @derive(Copy, Eq, Show)
 pub enum FocusTarget {
     None
@@ -7,10 +8,14 @@ pub enum FocusTarget {
     X11 { window: u32 }
 }
 
+/// Maximum ICCCM INCR selection chunk size served in one property update.
 pub const INCR_CHUNK_BYTES: u64 = 65536u64
+/// Maximum selection payload accepted or served by the X11 clipboard bridge.
 pub const SEL_MAX_BYTES: u64 = 4_194_304u64
+/// Clamp for X11 configure request dimensions to reject hostile sizes.
+pub const MAX_X11_CONFIGURE_DIMENSION: i32 = 32768i32
 
-// Clamp an FFI byte count to both the INCR chunk size and the destination buffer length.
+/// Clamp an FFI byte count to both the INCR chunk size and the destination buffer length.
 pub fn clamp_incr_chunk_len(n: i32, buf_len: u64) -> u64 {
     if n <= 0i32 {
         return 0u64
@@ -18,12 +23,12 @@ pub fn clamp_incr_chunk_len(n: i32, buf_len: u64) -> u64 {
     std.num.min(std.num.min(n.to_u64(), INCR_CHUNK_BYTES), buf_len)
 }
 
-// Only _NET_ACTIVE_WINDOW ClientMessages may request activation/focus.
+/// Only _NET_ACTIVE_WINDOW ClientMessages may request activation/focus.
 pub fn x11_cm_allows_focus(ev_atom: u32, atom_active: u32) -> bool {
     ev_atom != 0u32 && ev_atom == atom_active
 }
 
-// Enforce SEL_MAX_BYTES on outgoing selection payloads and refuse to clobber an active outgoing INCR transfer.
+/// Enforce SEL_MAX_BYTES on outgoing selection payloads and refuse to clobber an active outgoing INCR transfer.
 pub fn selection_outgoing_payload_allowed(data_len: u64, incr_out_active: bool) -> bool {
     if data_len > SEL_MAX_BYTES {
         return false
@@ -34,6 +39,57 @@ pub fn selection_outgoing_payload_allowed(data_len: u64, incr_out_active: bool) 
     true
 }
 
+/// Decoded `_NET_WM_STATE` flags tracked for an X11 window.
+@derive(Copy, Eq, Show)
+pub struct NetWmStateFlags {
+    pub fullscreen: bool
+    pub maximized: bool
+    pub hidden: bool
+}
+
+/// Decode `_NET_WM_STATE` bit flags into structured booleans.
+pub fn NetWmStateFlags.from_bits(state_flags: u32) -> NetWmStateFlags {
+    NetWmStateFlags {
+        fullscreen: (state_flags & X11_STATE_FULLSCREEN) != 0u32,
+        maximized: (state_flags & (X11_STATE_MAXIMIZED_VERT | X11_STATE_MAXIMIZED_HORZ)) != 0u32,
+        hidden: (state_flags & X11_STATE_HIDDEN) != 0u32,
+    }
+}
+
+/// Changed `_NET_WM_STATE` fields between two snapshots.
+@derive(Copy, Eq, Show)
+pub struct NetWmStateDiff {
+    pub fullscreen: Option<bool>
+    pub maximized: Option<bool>
+    pub hidden: Option<bool>
+}
+
+/// Compute which `_NET_WM_STATE` fields changed between two snapshots.
+pub fn diff_net_wm_state(prev: NetWmStateFlags, next: NetWmStateFlags) -> NetWmStateDiff {
+    NetWmStateDiff {
+        fullscreen: if prev.fullscreen != next.fullscreen { .Some(next.fullscreen) } else { .None },
+        maximized: if prev.maximized != next.maximized { .Some(next.maximized) } else { .None },
+        hidden: if prev.hidden != next.hidden { .Some(next.hidden) } else { .None },
+    }
+}
+
+/// Apply optional fullscreen/maximized updates to an existing `_NET_WM_STATE` snapshot.
+pub fn refresh_net_wm_state_flags(
+    prev: NetWmStateFlags,
+    fullscreen: Option<bool>,
+    maximized: Option<bool>,
+) -> NetWmStateFlags {
+    let out = prev
+    if fullscreen is .Some(fs) {
+        out.fullscreen = fs
+    }
+    if maximized is .Some(mx) {
+        out.maximized = mx
+    }
+    out
+}
+
+/// Tracked state for one X11 window managed by the Xwayland WM bridge.
 pub struct X11WindowState {
     pub x11_win: u32
     pub wl_surface_id: u64
@@ -65,6 +121,7 @@ pub struct X11WindowState {
     pub restore_focus_pending: bool
 }
 
+/// Create default window state for a newly seen X11 window id.
 pub fn X11WindowState.new(x11_win: u32) -> X11WindowState {
     X11WindowState {
         x11_win,
@@ -98,6 +155,7 @@ pub fn X11WindowState.new(x11_win: u32) -> X11WindowState {
     }
 }
 
+/// Return true when a window should float instead of tiling.
 pub fn compute_x11_floating(w: X11WindowState) -> bool {
     if w.type_floating || w.transient_for != 0u32 {
         return true
@@ -110,15 +168,18 @@ pub fn compute_x11_floating(w: X11WindowState) -> bool {
     false
 }
 
+/// XSETTINGS property type tag for 32-bit integer settings.
 pub const XSETTINGS_TYPE_INT: u8 = 0u8
+/// XSETTINGS property type tag for string settings.
 pub const XSETTINGS_TYPE_STRING: u8 = 1u8
 
+/// One named 32-bit integer XSETTINGS entry.
 pub struct XSettingsInt {
     pub name: str
     pub value: i32
 }
 
-// HiDPI coordinate conversion helpers
+/// Convert an X11 pixel coordinate to compositor logical space for `client_scale`.
 pub fn scale_x11_to_logical(v: i32, client_scale: i32) -> i32 {
     let sc = if client_scale > 0i32 { client_scale } else { 1i32 }
     if v >= 0i32 {
@@ -128,22 +189,26 @@ pub fn scale_x11_to_logical(v: i32, client_scale: i32) -> i32 {
     }
 }
 
+/// Convert a compositor logical coordinate to X11 pixel space for `client_scale`.
 pub fn scale_logical_to_x11(v: i32, client_scale: i32) -> i32 {
     let sc = if client_scale > 0i32 { client_scale } else { 1i32 }
     v * sc
 }
 
+/// Convert an X11 pixel dimension to logical space, rounding up and never returning zero.
 pub fn scale_x11_size_to_logical(v: u32, client_scale: i32) -> u32 {
     let sc = if client_scale > 0i32 { client_scale.to_u32() } else { 1u32 }
     let r = (v + sc - 1u32) / sc
     if r == 0u32 { 1u32 } else { r }
 }
 
+/// Gdk/UnscaledDPI constant: 96 DPI scaled by 1024.
 pub fn unscaled_dpi_constant() -> i32 {
     // 96 DPI * 1024 = 98304 (standard Gdk/UnscaledDPI)
     98304i32
 }
 
+/// Compute Xft/DPI for the given client scale factor.
 pub fn xft_dpi_for_scale(client_scale: i32) -> i32 {
     let sc = if client_scale > 0i32 { client_scale } else { 1i32 }
     unscaled_dpi_constant() * sc
@@ -165,8 +230,8 @@ priv fn push_i32_le(mut buf: Vec<u8>, v: i32) {
     push_u32_le(mut buf, v.to_u32())
 }
 
-// Encodes an XSETTINGS v0 little-endian blob containing Gdk/WindowScalingFactor,
-// Gdk/UnscaledDPI=98304, and Xft/DPI=98304*client_scale.
+/// Encodes an XSETTINGS v0 little-endian blob containing Gdk/WindowScalingFactor,
+/// Gdk/UnscaledDPI=98304, and Xft/DPI=98304*client_scale.
 pub fn encode_xsettings_hidpi(serial: u32, client_scale: i32) -> Vec<u8> {
     let sc = if client_scale > 0i32 { client_scale } else { 1i32 }
     let entries: Vec<XSettingsInt> = [
@@ -205,6 +270,7 @@ pub fn encode_xsettings_hidpi(serial: u32, client_scale: i32) -> Vec<u8> {
     out
 }
 
+/// X11 <-> Wayland clipboard/primary selection bridge state, including INCR transfers.
 pub struct SelectionBridgeState {
     pub x11_owns_clipboard: bool
     pub x11_owns_primary: bool
@@ -234,6 +300,7 @@ pub struct SelectionBridgeState {
     pub incr_out_offset: u64
 }
 
+/// Create an empty selection bridge state.
 pub fn SelectionBridgeState.new() -> SelectionBridgeState {
     SelectionBridgeState {
         x11_owns_clipboard: false,
@@ -265,6 +332,7 @@ pub fn SelectionBridgeState.new() -> SelectionBridgeState {
     }
 }
 
+/// Rootless X11 window manager state connected over an Xwayland WM fd.
 pub struct X11Wm {
     pub handle: u64
     pub root: u32
@@ -279,6 +347,7 @@ pub struct X11Wm {
     pub selection: SelectionBridgeState
 }
 
+/// Connect to the Xwayland WM and optionally publish initial HiDPI XSETTINGS.
 pub fn X11Wm.connect_with_xsettings(wm_fd: i32, client_scale: i32, publish_xsettings: bool) -> Option<X11Wm> needs { VeinXwaylandSys } {
     let h = VeinXwaylandSys.wm_connect(wm_fd)
     if h == 0u64 {
@@ -304,10 +373,12 @@ pub fn X11Wm.connect_with_xsettings(wm_fd: i32, client_scale: i32, publish_xsett
     .Some(wm)
 }
 
+/// Connect to the Xwayland WM with XSETTINGS publishing enabled.
 pub fn X11Wm.connect(wm_fd: i32, client_scale: i32) -> Option<X11Wm> needs { VeinXwaylandSys } {
     X11Wm.connect_with_xsettings(wm_fd, client_scale, true)
 }
 
+/// Disconnect the underlying X11 WM handle.
 pub fn X11Wm.disconnect(mut wm: X11Wm) needs { VeinXwaylandSys } {
     if wm.handle != 0u64 {
         VeinXwaylandSys.wm_disconnect(wm.handle)
@@ -315,6 +386,7 @@ pub fn X11Wm.disconnect(mut wm: X11Wm) needs { VeinXwaylandSys } {
     }
 }
 
+/// Re-encode and publish XSETTINGS for the current client scale and serial.
 pub fn X11Wm.apply_xsettings(mut wm: X11Wm) needs { VeinXwaylandSys } {
     let blob = encode_xsettings_hidpi(wm.xsettings_serial, wm.client_scale)
     wm.xsettings_serial += 1u32
@@ -325,6 +397,7 @@ pub fn X11Wm.apply_xsettings(mut wm: X11Wm) needs { VeinXwaylandSys } {
     )
 }
 
+/// Update the HiDPI scale factor and republish XSETTINGS when enabled.
 pub fn X11Wm.set_client_scale(mut wm: X11Wm, scale: i32) needs { VeinXwaylandSys } {
     if scale > 0i32 {
         wm.client_scale = scale
@@ -363,6 +436,7 @@ priv fn cbuf_utf8(buf: [u8], n_raw: i32) -> str {
     std.text.from_utf8_lossy(buf[0..end])
 }
 
+/// Refresh the window title from `_NET_WM_NAME`, falling back to `WM_NAME`.
 pub fn X11Wm.refresh_window_title(mut wm: X11Wm, idx: u64) needs { VeinXwaylandSys } {
     let win = wm.windows[idx].x11_win
     let tbuf: Vec<u8> = std.Vec.filled(512u64, 0u8)
@@ -377,6 +451,7 @@ pub fn X11Wm.refresh_window_title(mut wm: X11Wm, idx: u64) needs { VeinXwaylandS
     wm.windows[idx].title = cbuf_utf8(lbuf.view_of(), llen)
 }
 
+/// Refresh `WM_CLASS` and derive the window app_id.
 pub fn X11Wm.refresh_window_class(mut wm: X11Wm, idx: u64) needs { VeinXwaylandSys } {
     let win = wm.windows[idx].x11_win
     let nbuf: Vec<u8> = std.Vec.filled(256u64, 0u8)
@@ -397,6 +472,7 @@ pub fn X11Wm.refresh_window_class(mut wm: X11Wm, idx: u64) needs { VeinXwaylandS
     }
 }
 
+/// Refresh size hints, transient parent, window type, and floating state.
 pub fn X11Wm.refresh_window_hints(mut wm: X11Wm, idx: u64) needs { VeinXwaylandSys } {
     let win = wm.windows[idx].x11_win
     let flags: u32 = 0u32
@@ -438,6 +514,7 @@ pub fn X11Wm.refresh_window_hints(mut wm: X11Wm, idx: u64) needs { VeinXwaylandS
     wm.windows[idx].floating = compute_x11_floating(wm.windows[idx])
 }
 
+/// Refresh `_NET_WM_STATE` flags and detect hidden-to-visible transitions.
 pub fn X11Wm.refresh_window_state(mut wm: X11Wm, idx: u64) needs { VeinXwaylandSys } {
     let win = wm.windows[idx].x11_win
     let was_hidden = (wm.windows[idx].state_flags & X11_STATE_HIDDEN) != 0u32
@@ -451,6 +528,7 @@ pub fn X11Wm.refresh_window_state(mut wm: X11Wm, idx: u64) needs { VeinXwaylandS
     }
 }
 
+/// Refresh `_NET_WM_FULLSCREEN_MONITORS` for the window.
 pub fn X11Wm.refresh_window_fs_monitors(mut wm: X11Wm, idx: u64) needs { VeinXwaylandSys } {
     let win = wm.windows[idx].x11_win
     let top: u32 = 0u32
@@ -466,6 +544,7 @@ pub fn X11Wm.refresh_window_fs_monitors(mut wm: X11Wm, idx: u64) needs { VeinXwa
     }
 }
 
+/// Move keyboard focus to `target`, releasing any incompatible X11 keyboard grab.
 pub fn X11Wm.set_focus(mut wm: X11Wm, target: FocusTarget, time: u32) needs { VeinXwaylandSys } {
     // Release any active keyboard grab if focus moves away from X11 window
     if wm.keyboard_grabbed_win != 0u32 {
@@ -491,7 +570,7 @@ pub fn X11Wm.set_focus(mut wm: X11Wm, target: FocusTarget, time: u32) needs { Ve
     }
 }
 
-// Focus-gated XGrabKeyboard: ONLY succeeds when FocusTarget.X11 matches `win`
+/// Focus-gated XGrabKeyboard: only succeeds when `FocusTarget.X11` matches `win`.
 pub fn X11Wm.grab_keyboard_if_focused(mut wm: X11Wm, win: u32, time: u32) -> bool needs { VeinXwaylandSys } {
     let allowed = match wm.focus {
         .X11 { window } => window == win,
@@ -507,6 +586,7 @@ pub fn X11Wm.grab_keyboard_if_focused(mut wm: X11Wm, win: u32, time: u32) -> boo
     false
 }
 
+/// Release the active X11 keyboard grab, if any.
 pub fn X11Wm.ungrab_keyboard(mut wm: X11Wm, time: u32) needs { VeinXwaylandSys } {
     if wm.keyboard_grabbed_win != 0u32 {
         let _ = VeinXwaylandSys.wm_ungrab_keyboard(wm.handle, time)
@@ -514,7 +594,20 @@ pub fn X11Wm.ungrab_keyboard(mut wm: X11Wm, time: u32) needs { VeinXwaylandSys }
     }
 }
 
+priv fn X11Wm.cancel_incr_out(mut wm: X11Wm) {
+    if wm.selection.incr_out_active {
+        wm.selection.incr_out_active = false
+        wm.selection.incr_out_win = 0u32
+        wm.selection.incr_out_prop = 0u32
+        wm.selection.incr_out_type = 0u32
+        wm.selection.incr_out_bytes = []
+        wm.selection.incr_out_offset = 0u64
+    }
+}
+
+/// Announce new Wayland clipboard contents to X11 and cancel stale INCR output.
 pub fn X11Wm.notify_wayland_clipboard(mut wm: X11Wm, mimes: Vec<str>, bytes: Vec<u8>, time: u32) needs { VeinXwaylandSys } {
+    wm.cancel_incr_out()
     wm.selection.wayland_clipboard_mimes = mimes.clone()
     wm.selection.pending_wl_data_bytes = bytes.clone()
     wm.selection.x11_owns_clipboard = false
@@ -525,7 +618,9 @@ pub fn X11Wm.notify_wayland_clipboard(mut wm: X11Wm, mimes: Vec<str>, bytes: Vec
     }
 }
 
+/// Clear Wayland clipboard ownership on X11 and cancel any active INCR output.
 pub fn X11Wm.clear_wayland_clipboard(mut wm: X11Wm, time: u32) needs { VeinXwaylandSys } {
+    wm.cancel_incr_out()
     wm.selection.wayland_clipboard_mimes = []
     wm.selection.pending_wl_data_bytes = []
     wm.selection.x11_owns_clipboard = false
@@ -533,7 +628,9 @@ pub fn X11Wm.clear_wayland_clipboard(mut wm: X11Wm, time: u32) needs { VeinXwayl
     let _ = VeinXwaylandSys.wm_clear_selection_owner(wm.handle, ATOM_CLIPBOARD, time)
 }
 
+/// Announce new Wayland primary selection contents to X11 and cancel stale INCR output.
 pub fn X11Wm.notify_wayland_primary(mut wm: X11Wm, mimes: Vec<str>, bytes: Vec<u8>, time: u32) needs { VeinXwaylandSys } {
+    wm.cancel_incr_out()
     wm.selection.wayland_primary_mimes = mimes.clone()
     wm.selection.pending_wl_primary_bytes = bytes.clone()
     wm.selection.x11_owns_primary = false
@@ -674,6 +771,20 @@ priv fn X11Wm.handle_selection_request(mut wm: X11Wm, ev: RawX11Event) needs { V
     let _ = VeinXwaylandSys.wm_send_selection_notify(wm.handle, req_win, sel, target, prop, time)
 }
 
+priv fn X11Wm.clear_focus_and_grab_for(mut wm: X11Wm, win: u32) needs { VeinXwaylandSys } {
+    if wm.keyboard_grabbed_win == win {
+        wm.ungrab_keyboard(0u32)
+    }
+    let had_focus = match wm.focus {
+        .X11 { window } => window == win,
+        _ => false,
+    }
+    if had_focus {
+        wm.focus = .None
+    }
+}
+
+/// Poll and dispatch all queued X11 events, returning the raw events observed.
 pub fn X11Wm.poll_events(mut wm: X11Wm) -> Vec<RawX11Event> needs { VeinXwaylandSys } {
     let events: Vec<RawX11Event> = []
     loop {
@@ -686,6 +797,7 @@ pub fn X11Wm.poll_events(mut wm: X11Wm) -> Vec<RawX11Event> needs { VeinXwayland
     events
 }
 
+/// Apply one raw X11 event to WM window, focus, and selection state.
 pub fn X11Wm.handle_event(mut wm: X11Wm, ev: RawX11Event) needs { VeinXwaylandSys } {
     if ev.kind == X11_EV_CREATE_NOTIFY {
         if ev.window == wm.root || ev.window == wm.wm_window {
@@ -746,12 +858,14 @@ pub fn X11Wm.handle_event(mut wm: X11Wm, ev: RawX11Event) needs { VeinXwaylandSy
         let mask = ev.value_mask
         let nx = if (mask & XCB_CFG_X) != 0u32 { ev.x } else { scale_logical_to_x11(wm.windows[idx].x, wm.client_scale) }
         let ny = if (mask & XCB_CFG_Y) != 0u32 { ev.y } else { scale_logical_to_x11(wm.windows[idx].y, wm.client_scale) }
-        let nw = if (mask & XCB_CFG_WIDTH) != 0u32 { std.num.max(ev.width, 1i32) } else { scale_logical_to_x11(wm.windows[idx].width, wm.client_scale) }
-        let nh = if (mask & XCB_CFG_HEIGHT) != 0u32 { std.num.max(ev.height, 1i32) } else { scale_logical_to_x11(wm.windows[idx].height, wm.client_scale) }
+        let raw_w = if (mask & XCB_CFG_WIDTH) != 0u32 { std.num.clamp(ev.width, 1i32, MAX_X11_CONFIGURE_DIMENSION) } else { scale_logical_to_x11(wm.windows[idx].width, wm.client_scale) }
+        let raw_h = if (mask & XCB_CFG_HEIGHT) != 0u32 { std.num.clamp(ev.height, 1i32, MAX_X11_CONFIGURE_DIMENSION) } else { scale_logical_to_x11(wm.windows[idx].height, wm.client_scale) }
+        let nw = std.num.clamp(raw_w, 1i32, MAX_X11_CONFIGURE_DIMENSION)
+        let nh = std.num.clamp(raw_h, 1i32, MAX_X11_CONFIGURE_DIMENSION)
         wm.windows[idx].x = scale_x11_to_logical(nx, wm.client_scale)
         wm.windows[idx].y = scale_x11_to_logical(ny, wm.client_scale)
-        wm.windows[idx].width = scale_x11_size_to_logical(std.num.max(nw, 1i32).to_u32(), wm.client_scale).to_i32()
-        wm.windows[idx].height = scale_x11_size_to_logical(std.num.max(nh, 1i32).to_u32(), wm.client_scale).to_i32()
+        wm.windows[idx].width = scale_x11_size_to_logical(nw.to_u32(), wm.client_scale).to_i32()
+        wm.windows[idx].height = scale_x11_size_to_logical(nh.to_u32(), wm.client_scale).to_i32()
         let _ = VeinXwaylandSys.wm_configure_window(wm.handle, ev.window, nx, ny, nw.to_u32(), nh.to_u32(), mask)
     } else if ev.kind == X11_EV_PROPERTY_NOTIFY {
         // Handle incoming INCR selection chunks on wm_window (XCB_PROPERTY_NEW_VALUE == 0)
@@ -873,6 +987,7 @@ pub fn X11Wm.handle_event(mut wm: X11Wm, ev: RawX11Event) needs { VeinXwaylandSy
             let fs = VeinXwaylandSys.wm_atom(wm.handle, ATOM_NET_WM_STATE_FULLSCREEN)
             let modal = VeinXwaylandSys.wm_atom(wm.handle, ATOM_NET_WM_STATE_MODAL)
             let hidden = VeinXwaylandSys.wm_atom(wm.handle, ATOM_NET_WM_STATE_HIDDEN)
+            let attn = VeinXwaylandSys.wm_atom(wm.handle, ATOM_NET_WM_STATE_DEMANDS_ATTN)
             let flag: u32 = 0u32
             for prop_atom in [ev.data1, ev.data2] {
                 if prop_atom == max_v { flag |= X11_STATE_MAXIMIZED_VERT }
@@ -880,6 +995,7 @@ pub fn X11Wm.handle_event(mut wm: X11Wm, ev: RawX11Event) needs { VeinXwaylandSy
                 else if prop_atom == fs { flag |= X11_STATE_FULLSCREEN }
                 else if prop_atom == modal { flag |= X11_STATE_MODAL }
                 else if prop_atom == hidden { flag |= X11_STATE_HIDDEN }
+                else if prop_atom == attn { flag |= X11_STATE_DEMANDS_ATTN }
             }
             let was_hidden = (wm.windows[idx].state_flags & X11_STATE_HIDDEN) != 0u32
             if action == 0u32 {
@@ -922,15 +1038,14 @@ pub fn X11Wm.handle_event(mut wm: X11Wm, ev: RawX11Event) needs { VeinXwaylandSy
             }
         }
     } else if ev.kind == X11_EV_UNMAP_NOTIFY {
+        wm.clear_focus_and_grab_for(ev.window)
         for i in 0..wm.windows.len() {
             if wm.windows[i].x11_win == ev.window {
                 wm.windows[i].mapped = false
             }
         }
     } else if ev.kind == X11_EV_DESTROY_NOTIFY {
-        if wm.keyboard_grabbed_win == ev.window {
-            wm.keyboard_grabbed_win = 0u32
-        }
+        wm.clear_focus_and_grab_for(ev.window)
         wm.windows.retain { w => w.x11_win != ev.window }
     } else if ev.kind == X11_EV_SELECTION_REQUEST {
         wm.handle_selection_request(ev)
