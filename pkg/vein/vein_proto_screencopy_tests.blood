@@ -290,7 +290,16 @@ test "ext image copy capture session validates options and foreign toplevel dims
         space.windows.push(move win)
 
         let ft = handlers.ForeignToplevelState.new()
-        ft.handles.push(handlers.ForeignToplevelHandle { obj_id: 500u64, window_id: 77u64, is_ext: true })
+        ft.handles.push(handlers.ForeignToplevelHandle {
+            obj_id: 500u64,
+            window_id: 77u64,
+            is_ext: true,
+            client_id: 0u64,
+            rect_x: 0i32,
+            rect_y: 0i32,
+            rect_width: 0i32,
+            rect_height: 0i32,
+        })
 
         let s = handlers.ScreencopyState.new()
         s.sources.push(handlers.CaptureSource { obj_id: 600u64, kind: .ForeignToplevel, target_id: 500u64 })
