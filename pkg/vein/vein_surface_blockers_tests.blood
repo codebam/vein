@@ -1,0 +1,416 @@
+namespace vein
+
+test "surface logical_size applies transform and scale unless viewport_dst wins" {
+    let a = compositor.SurfaceAttributes.new()
+    assert a.opaque_region.is_none()
+    assert a.input_region.is_none()
+    let s0 = a.logical_size()
+    assert s0.w == 0i32
+    assert s0.h == 0i32
+
+    a.buffer_size = util.SizeI32.new(100i32, 50i32)
+    let s1 = a.logical_size()
+    assert s1.w == 100i32
+    assert s1.h == 50i32
+
+    a.buffer_scale = 2i32
+    let s2 = a.logical_size()
+    assert s2.w == 50i32
+    assert s2.h == 25i32
+
+    // Ceil division for odd buffer dimensions.
+    a.buffer_size = util.SizeI32.new(101i32, 51i32)
+    let s3 = a.logical_size()
+    assert s3.w == 51i32
+    assert s3.h == 26i32
+
+    // Rot90 swaps axes before scaling.
+    a.buffer_transform = .Rot90
+    let s4 = a.logical_size()
+    assert s4.w == 26i32
+    assert s4.h == 51i32
+
+    // Non-positive scale is clamped to 1.
+    a.buffer_scale = 0i32
+    let s5 = a.logical_size()
+    assert s5.w == 51i32
+    assert s5.h == 101i32
+
+    // Negative scale also clamps to 1 for normalization.
+    a.buffer_scale = -3i32
+    let s6 = a.logical_size()
+    assert s6.w == 51i32
+    assert s6.h == 101i32
+
+    // viewport_dst overrides transform and scale completely.
+    a.viewport_dst = .Some(util.SizeI32.new(320i32, 200i32))
+    let s7 = a.logical_size()
+    assert s7.w == 320i32
+    assert s7.h == 200i32
+
+    a.viewport_dst = .None
+    a.buffer_transform = .Normal
+    a.buffer_scale = 1i32
+    let s8 = a.logical_size()
+    assert s8.w == 101i32
+    assert s8.h == 51i32
+}
+
+test "surface apply_from copies regions and resets source transient state" {
+    let dst = compositor.SurfaceAttributes.new()
+    let src = compositor.SurfaceAttributes.new()
+
+    let old_opaque = compositor.WlRegion.new()
+    old_opaque.add(0i32, 0i32, 10i32, 10i32)
+    dst.opaque_region = .Some(old_opaque)
+    let old_input = compositor.WlRegion.new()
+    old_input.add(0i32, 0i32, 5i32, 5i32)
+    dst.input_region = .Some(old_input)
+    dst.buffer_scale = 3i32
+    dst.surface_damage.push(util.RectI32.new(1i32, 1i32, 1i32, 1i32))
+    dst.buffer_damage.push(util.RectI32.new(1i32, 1i32, 2i32, 2i32))
+    dst.frame_callbacks.push(900u64)
+    dst.presentation_feedbacks.push(901u64)
+
+    let new_opaque = compositor.WlRegion.new()
+    new_opaque.add(0i32, 0i32, 20i32, 20i32)
+    let new_input = compositor.WlRegion.new()
+    new_input.add(0i32, 0i32, 8i32, 8i32)
+    src.opaque_region = .Some(new_opaque)
+    src.input_region = .Some(new_input)
+    src.has_buffer_update = true
+    src.buffer = compositor.AttachedBuffer.Shm { buffer_obj_id: 77u64 }
+    src.buffer_size = util.SizeI32.new(80i32, 60i32)
+    src.attach_dx = 5i32
+    src.attach_dy = -3i32
+    src.surface_damage.push(util.RectI32.new(2i32, 2i32, 4i32, 4i32))
+    src.buffer_damage.push(util.RectI32.new(3i32, 3i32, 5i32, 5i32))
+    src.buffer_transform = .Rot90
+    src.buffer_scale = 2i32
+    src.frame_callbacks.push(1001u64)
+    src.presentation_feedbacks.push(2001u64)
+    src.viewport_src = .Some(util.RectF64.new(0.0, 0.0, 10.0, 10.0))
+    src.viewport_dst = .Some(util.SizeI32.new(40i32, 30i32))
+    src.fractional_scale_120 = 180u32
+    src.alpha_modifier = 100u32
+    src.content_type = .Video
+    src.tearing_control = .Async
+    src.color_description_id = 42u64
+    src.color_representation = compositor.ColorRepresentation {
+        alpha_mode: 1u32,
+        coefficients: 2u32,
+        range: 3u32,
+        chroma_location: 4u32,
+    }
+    src.fifo_set_barrier = true
+    src.fifo_wait_barrier = true
+    src.commit_target_ns = .Some(12345u64)
+    src.acquire_timeline_id = 7u64
+    src.acquire_point = 8u64
+    src.has_acquire_point = true
+    src.release_timeline_id = 9u64
+    src.release_point = 10u64
+    src.has_release_point = true
+
+    dst.apply_from(mut src)
+
+    assert dst.has_buffer_update
+    assert dst.buffer is compositor.AttachedBuffer.Shm { buffer_obj_id: 77u64 }
+    assert dst.buffer_size.w == 80i32
+    assert dst.buffer_size.h == 60i32
+    assert dst.attach_dx == 5i32
+    assert dst.attach_dy == -3i32
+    assert dst.surface_damage.len() == 2u64
+    assert dst.surface_damage[0].x == 1i32
+    assert dst.surface_damage[1].x == 2i32
+    assert dst.buffer_damage.len() == 2u64
+    assert dst.buffer_damage[0].x == 1i32
+    assert dst.buffer_damage[1].x == 3i32
+    assert dst.buffer_transform == util.Transform.Rot90
+    assert dst.buffer_scale == 2i32
+
+    if dst.opaque_region is .Some(r) {
+        assert r.rect_count() == 1u64
+        assert r.contains_point(15i32, 15i32)
+        assert !r.contains_point(21i32, 0i32)
+    } else {
+        assert false
+    }
+    if dst.input_region is .Some(r) {
+        assert r.rect_count() == 1u64
+        assert r.contains_point(7i32, 7i32)
+        assert !r.contains_point(9i32, 9i32)
+    } else {
+        assert false
+    }
+
+    assert dst.frame_callbacks.len() == 2u64
+    assert dst.frame_callbacks[0] == 900u64
+    assert dst.frame_callbacks[1] == 1001u64
+    assert dst.presentation_feedbacks.len() == 2u64
+    assert dst.presentation_feedbacks[0] == 901u64
+    assert dst.presentation_feedbacks[1] == 2001u64
+    if dst.viewport_src is .Some(vs) {
+        assert vs.x == 0.0
+        assert vs.y == 0.0
+        assert vs.w == 10.0
+        assert vs.h == 10.0
+    } else {
+        assert false
+    }
+    if dst.viewport_dst is .Some(vd) {
+        assert vd.w == 40i32
+        assert vd.h == 30i32
+    } else {
+        assert false
+    }
+    assert dst.fractional_scale_120 == 180u32
+    assert dst.alpha_modifier == 100u32
+    assert dst.content_type == compositor.ContentType.Video
+    assert dst.tearing_control == compositor.TearingHint.Async
+    assert dst.color_description_id == 42u64
+    assert dst.color_representation.alpha_mode == 1u32
+    assert dst.color_representation.chroma_location == 4u32
+    assert dst.fifo_set_barrier
+    assert dst.fifo_wait_barrier
+    if dst.commit_target_ns is .Some(t) {
+        assert t == 12345u64
+    } else {
+        assert false
+    }
+    assert dst.acquire_timeline_id == 7u64
+    assert dst.acquire_point == 8u64
+    assert dst.has_acquire_point
+    assert dst.release_timeline_id == 9u64
+    assert dst.release_point == 10u64
+    assert dst.has_release_point
+
+    // Per-commit transient state on src is cleared after transfer.
+    assert !src.has_buffer_update
+    assert src.attach_dx == 0i32
+    assert src.attach_dy == 0i32
+    assert src.surface_damage.is_empty()
+    assert src.buffer_damage.is_empty()
+    assert src.frame_callbacks.is_empty()
+    assert src.presentation_feedbacks.is_empty()
+    assert !src.fifo_set_barrier
+    assert !src.fifo_wait_barrier
+    assert src.commit_target_ns.is_none()
+    assert !src.has_acquire_point
+    assert !src.has_release_point
+}
+
+test "commit blocker queue combines fifo timing and syncobj blockers" {
+    let q = compositor.CommitBlockerQueue.new()
+    let b30: Vec<compositor.BlockerKind> = [
+        compositor.BlockerKind.FifoBarrier { surface_id: 30u64 },
+        compositor.BlockerKind.CommitTiming { target_ns: 1000u64 },
+        compositor.BlockerKind.SyncobjAcquire { timeline_id: 5u64, point: 7u64 },
+    ]
+    let seq30 = q.enqueue_blocked(30u64, move b30)
+    assert seq30 == 1u64
+    let b31: Vec<compositor.BlockerKind> = [
+        compositor.BlockerKind.CommitTiming { target_ns: 2000u64 },
+        compositor.BlockerKind.SyncobjAcquire { timeline_id: 5u64, point: 2u64 },
+    ]
+    let seq31 = q.enqueue_blocked(31u64, move b31)
+    assert seq31 == 2u64
+
+    assert q.pending_count() == 2u64
+    assert q.is_surface_blocked(30u64)
+    assert q.is_surface_blocked(31u64)
+    assert !q.is_surface_blocked(32u64)
+    assert q.has_fifo_barriers()
+    if q.next_deadline_ns() is .Some(d) {
+        assert d == 1000u64
+    } else {
+        assert false
+    }
+
+    let c1 = q.release_frame_barriers(500u64)
+    assert c1.is_empty()
+    assert q.last_frame_ns == 500u64
+    assert !q.has_fifo_barriers()
+    assert q.pending_count() == 2u64
+    if q.next_deadline_ns() is .Some(d) {
+        assert d == 1000u64
+    } else {
+        assert false
+    }
+
+    let c2 = q.release_frame_barriers(1500u64)
+    assert c2.is_empty()
+    assert q.last_frame_ns == 1500u64
+    if q.next_deadline_ns() is .Some(d) {
+        assert d == 2000u64
+    } else {
+        assert false
+    }
+
+    let c3 = q.signal_syncobj(5u64, 7u64)
+    assert c3.len() == 1u64
+    assert c3[0] == 30u64
+    assert !q.is_surface_blocked(30u64)
+    assert q.is_surface_blocked(31u64)
+    let drained = q.drain_cleared()
+    assert drained.len() == 1u64
+    assert drained[0] == 30u64
+    assert q.drain_cleared().is_empty()
+
+    let c4 = q.release_time_barriers(1999u64)
+    assert c4.is_empty()
+    let c5 = q.release_time_barriers(2000u64)
+    assert c5.len() == 1u64
+    assert c5[0] == 31u64
+    assert q.pending_count() == 0u64
+    assert !q.is_surface_blocked(31u64)
+    assert q.next_deadline_ns().is_none()
+}
+
+test "signal_syncobj clears matching timeline and point thresholds in order" {
+    let q = compositor.CommitBlockerQueue.new()
+    let b40: Vec<compositor.BlockerKind> = [
+        compositor.BlockerKind.SyncobjAcquire { timeline_id: 7u64, point: 5u64 },
+    ]
+    assert q.enqueue_blocked(40u64, move b40) == 1u64
+    let b41: Vec<compositor.BlockerKind> = [
+        compositor.BlockerKind.SyncobjAcquire { timeline_id: 7u64, point: 10u64 },
+    ]
+    assert q.enqueue_blocked(41u64, move b41) == 2u64
+    let b42: Vec<compositor.BlockerKind> = [
+        compositor.BlockerKind.SyncobjAcquire { timeline_id: 8u64, point: 1u64 },
+    ]
+    assert q.enqueue_blocked(42u64, move b42) == 3u64
+    let b43: Vec<compositor.BlockerKind> = [
+        compositor.BlockerKind.SyncobjAcquire { timeline_id: 9u64, point: 2u64 },
+    ]
+    assert q.enqueue_blocked(43u64, move b43) == 4u64
+    let b44: Vec<compositor.BlockerKind> = [
+        compositor.BlockerKind.SyncobjAcquire { timeline_id: 9u64, point: 2u64 },
+    ]
+    assert q.enqueue_blocked(44u64, move b44) == 5u64
+
+    assert q.signal_syncobj(7u64, 4u64).is_empty()
+    assert q.is_surface_blocked(40u64)
+
+    let c1 = q.signal_syncobj(7u64, 5u64)
+    assert c1.len() == 1u64
+    assert c1[0] == 40u64
+    assert !q.is_surface_blocked(40u64)
+    assert q.is_surface_blocked(41u64)
+
+    let c2 = q.signal_syncobj(8u64, 1u64)
+    assert c2.len() == 1u64
+    assert c2[0] == 42u64
+    assert q.is_surface_blocked(41u64)
+
+    let c3 = q.signal_syncobj(9u64, 2u64)
+    assert c3.len() == 2u64
+    assert c3[0] == 43u64
+    assert c3[1] == 44u64
+
+    let c4 = q.signal_syncobj(7u64, 10u64)
+    assert c4.len() == 1u64
+    assert c4[0] == 41u64
+    assert q.pending_count() == 0u64
+    assert q.signal_syncobj(7u64, 100u64).is_empty()
+
+    let events = q.drain_cleared()
+    assert events.len() == 5u64
+    assert events[0] == 40u64
+    assert events[1] == 42u64
+    assert events[2] == 43u64
+    assert events[3] == 44u64
+    assert events[4] == 41u64
+    assert q.drain_cleared().is_empty()
+}
+
+test "arm_barrier_tick handles zero and non-zero last_frame_ns" {
+    let q = compositor.CommitBlockerQueue.new()
+    assert q.arm_barrier_tick(100u64).is_none()
+    assert !q.barrier_tick_armed
+
+    let b60: Vec<compositor.BlockerKind> = [
+        compositor.BlockerKind.FifoBarrier { surface_id: 60u64 },
+    ]
+    assert q.enqueue_blocked(60u64, move b60) == 1u64
+
+    // last_frame_ns = 0: no frame has been presented yet, so arm the full idle interval.
+    if q.arm_barrier_tick(10_000_000_000u64) is .Some(d) {
+        assert d == compositor.BARRIER_IDLE_INTERVAL_NS
+    } else {
+        assert false
+    }
+    assert q.barrier_tick_armed
+    // At t=0 the full 1s idle interval remains.
+    if q.arm_barrier_tick(0u64) is .Some(d) {
+        assert d == compositor.BARRIER_IDLE_INTERVAL_NS
+    } else {
+        assert false
+    }
+
+    // Non-zero last_frame_ns subtracts elapsed time.
+    q.last_frame_ns = 4_000_000_000u64
+    if q.arm_barrier_tick(4_200_000_000u64) is .Some(d) {
+        assert d == 800_000_000u64
+    } else {
+        assert false
+    }
+    // now < last_frame_ns clamps elapsed to zero.
+    if q.arm_barrier_tick(3_000_000_000u64) is .Some(d) {
+        assert d == 1_000_000_000u64
+    } else {
+        assert false
+    }
+    // now past idle interval saturates to 1ns.
+    if q.arm_barrier_tick(5_500_000_000u64) is .Some(d) {
+        assert d == 1u64
+    } else {
+        assert false
+    }
+
+    // Once FIFO barriers clear, tick disarms.
+    let cleared = q.release_frame_barriers(6_000_000_000u64)
+    assert cleared.len() == 1u64
+    assert cleared[0] == 60u64
+    assert q.last_frame_ns == 6_000_000_000u64
+    assert q.arm_barrier_tick(6_000_000_000u64).is_none()
+    assert !q.barrier_tick_armed
+
+    // Combined fifo + timing picks the smaller delay.
+    let q2 = compositor.CommitBlockerQueue.new()
+    q2.last_frame_ns = 5_000_000_000u64
+    let b61: Vec<compositor.BlockerKind> = [
+        compositor.BlockerKind.FifoBarrier { surface_id: 61u64 },
+        compositor.BlockerKind.CommitTiming { target_ns: 5_300_000_000u64 },
+    ]
+    assert q2.enqueue_blocked(61u64, move b61) == 1u64
+    if q2.arm_barrier_tick(5_100_000_000u64) is .Some(d) {
+        assert d == 200_000_000u64
+    } else {
+        assert false
+    }
+    if q2.arm_barrier_tick(5_400_000_000u64) is .Some(d) {
+        assert d == 1u64
+    } else {
+        assert false
+    }
+
+    // Timing-only deadline delay and past-deadline clamp.
+    let q3 = compositor.CommitBlockerQueue.new()
+    let b62: Vec<compositor.BlockerKind> = [
+        compositor.BlockerKind.CommitTiming { target_ns: 9000u64 },
+    ]
+    assert q3.enqueue_blocked(62u64, move b62) == 1u64
+    if q3.arm_barrier_tick(5000u64) is .Some(d) {
+        assert d == 4000u64
+    } else {
+        assert false
+    }
+    if q3.arm_barrier_tick(10000u64) is .Some(d) {
+        assert d == 1u64
+    } else {
+        assert false
+    }
+    assert q3.barrier_tick_armed
+}
