@@ -6,6 +6,11 @@ pub struct ForeignToplevelHandle {
     pub obj_id: u64
     pub window_id: u64
     pub is_ext: bool
+    pub client_id: u64
+    pub rect_x: i32
+    pub rect_y: i32
+    pub rect_width: i32
+    pub rect_height: i32
 }
 
 pub struct ForeignToplevelState {
@@ -22,6 +27,21 @@ pub fn ForeignToplevelState.new() -> ForeignToplevelState {
         manager_clients: Map.new(),
         handles: [],
     }
+}
+
+pub fn ft_rect_is_valid(width: i32, height: i32) -> bool {
+    width >= 0i32 && height >= 0i32
+}
+
+pub fn ft_wlr_state_flags(w: vein.desktop.Window, handle_version: u32) -> Vec<u32> {
+    let st: Vec<u32> = []
+    if w.maximized { st.push(vein.proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MAXIMIZED) }
+    if w.minimized { st.push(vein.proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MINIMIZED) }
+    if w.activated { st.push(vein.proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED) }
+    if w.fullscreen && handle_version >= 2u32 {
+        st.push(vein.proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN)
+    }
+    st
 }
 
 priv fn ft_push_str(mut payload: Vec<u8>, s: str) -> vein.wl.RawArg {
@@ -74,11 +94,7 @@ pub fn ForeignToplevelState.sync_window_to_handle(handle_obj: u64, is_ext: bool,
         let aa = ft_push_str(mut p2, w.app_id)
         vein.wl.post_event(handle_obj, vein.proto.EV_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_APP_ID, [aa], p2.view_of())
 
-        let st: Vec<u32> = []
-        if w.maximized { st.push(vein.proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MAXIMIZED) }
-        if w.minimized { st.push(vein.proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MINIMIZED) }
-        if w.activated { st.push(vein.proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED) }
-        if w.fullscreen { st.push(vein.proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN) }
+        let st = ft_wlr_state_flags(w, vein.VeinSys.wl_obj_version(handle_obj))
         let p3: Vec<u8> = []
         let sa = ft_push_u32_array(mut p3, st)
         vein.wl.post_event(handle_obj, vein.proto.EV_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE, [sa], p3.view_of())
@@ -89,41 +105,56 @@ pub fn ForeignToplevelState.sync_window_to_handle(handle_obj: u64, is_ext: bool,
 
 pub fn ForeignToplevelState.notify_window_mapped(mut s: ForeignToplevelState, w: vein.desktop.Window) needs { vein.VeinSys } {
     for mgr in s.ext_lists {
+        let cid = s.manager_clients.get_cloned(mgr) ?? vein.VeinSys.wl_obj_client(mgr)
+        if cid == 0u64 { continue }
         let already = false
         for h in s.handles {
-            if h.window_id == w.id && h.is_ext {
-                if vein.VeinSys.wl_obj_client(h.obj_id) == (s.manager_clients.get_cloned(mgr) ?? 0u64) {
-                    already = true
-                    break
-                }
+            if h.window_id == w.id && h.is_ext && h.client_id == cid {
+                already = true
+                break
             }
         }
         if already { continue }
-        let cid = s.manager_clients.get_cloned(mgr) ?? vein.VeinSys.wl_obj_client(mgr)
-        if cid == 0u64 { continue }
         let h = vein.wl.create_server_resource(cid, vein.proto.IFACE_EXT_FOREIGN_TOPLEVEL_HANDLE_V1, 1u32)
         if h == 0u64 { continue }
         vein.wl.post_event(mgr, vein.proto.EV_EXT_FOREIGN_TOPLEVEL_LIST_V1_TOPLEVEL, [vein.wl.RawArg.obj(h)], [])
-        s.handles.push(ForeignToplevelHandle { obj_id: h, window_id: w.id, is_ext: true })
+        s.handles.push(ForeignToplevelHandle {
+            obj_id: h,
+            window_id: w.id,
+            is_ext: true,
+            client_id: cid,
+            rect_x: 0i32,
+            rect_y: 0i32,
+            rect_width: 0i32,
+            rect_height: 0i32,
+        })
         ForeignToplevelState.sync_window_to_handle(h, true, w)
     }
     for mgr in s.wlr_managers {
+        let cid = s.manager_clients.get_cloned(mgr) ?? vein.VeinSys.wl_obj_client(mgr)
+        if cid == 0u64 { continue }
         let already = false
         for h in s.handles {
-            if h.window_id == w.id && !h.is_ext {
-                if vein.VeinSys.wl_obj_client(h.obj_id) == (s.manager_clients.get_cloned(mgr) ?? 0u64) {
-                    already = true
-                    break
-                }
+            if h.window_id == w.id && !h.is_ext && h.client_id == cid {
+                already = true
+                break
             }
         }
         if already { continue }
-        let cid = s.manager_clients.get_cloned(mgr) ?? vein.VeinSys.wl_obj_client(mgr)
-        if cid == 0u64 { continue }
-        let h = vein.wl.create_server_resource(cid, vein.proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1, 3u32)
+        let hver = vein.VeinSys.wl_obj_version(mgr)
+        let h = vein.wl.create_server_resource(cid, vein.proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1, hver)
         if h == 0u64 { continue }
         vein.wl.post_event(mgr, vein.proto.EV_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1_TOPLEVEL, [vein.wl.RawArg.obj(h)], [])
-        s.handles.push(ForeignToplevelHandle { obj_id: h, window_id: w.id, is_ext: false })
+        s.handles.push(ForeignToplevelHandle {
+            obj_id: h,
+            window_id: w.id,
+            is_ext: false,
+            client_id: cid,
+            rect_x: 0i32,
+            rect_y: 0i32,
+            rect_width: 0i32,
+            rect_height: 0i32,
+        })
         ForeignToplevelState.sync_window_to_handle(h, false, w)
     }
 }
@@ -156,6 +187,7 @@ pub fn ForeignToplevelState.handle_event(
             else { let _ = s.manager_clients.remove(id) }
         }
         s.wlr_managers = keep_wlr
+        s.handles.retain { h => h.client_id != r.client_id && vein.VeinSys.wl_obj_client(h.obj_id) != r.client_id }
         return false
     }
 
@@ -168,19 +200,38 @@ pub fn ForeignToplevelState.handle_event(
                 let h = vein.wl.create_server_resource(r.client_id, vein.proto.IFACE_EXT_FOREIGN_TOPLEVEL_HANDLE_V1, 1u32)
                 if h == 0u64 { continue }
                 vein.wl.post_event(r.obj_id, vein.proto.EV_EXT_FOREIGN_TOPLEVEL_LIST_V1_TOPLEVEL, [vein.wl.RawArg.obj(h)], [])
-                s.handles.push(ForeignToplevelHandle { obj_id: h, window_id: w.id, is_ext: true })
+                s.handles.push(ForeignToplevelHandle {
+                    obj_id: h,
+                    window_id: w.id,
+                    is_ext: true,
+                    client_id: r.client_id,
+                    rect_x: 0i32,
+                    rect_y: 0i32,
+                    rect_width: 0i32,
+                    rect_height: 0i32,
+                })
                 ForeignToplevelState.sync_window_to_handle(h, true, w)
             }
             return true
         } else if r.iface_idx == vein.proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1 {
             s.wlr_managers.push(r.obj_id)
             s.manager_clients.insert(r.obj_id, r.client_id)
+            let hver = vein.VeinSys.wl_obj_version(r.obj_id)
             for w in space.windows {
                 if !w.mapped { continue }
-                let h = vein.wl.create_server_resource(r.client_id, vein.proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1, 3u32)
+                let h = vein.wl.create_server_resource(r.client_id, vein.proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1, hver)
                 if h == 0u64 { continue }
                 vein.wl.post_event(r.obj_id, vein.proto.EV_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1_TOPLEVEL, [vein.wl.RawArg.obj(h)], [])
-                s.handles.push(ForeignToplevelHandle { obj_id: h, window_id: w.id, is_ext: false })
+                s.handles.push(ForeignToplevelHandle {
+                    obj_id: h,
+                    window_id: w.id,
+                    is_ext: false,
+                    client_id: r.client_id,
+                    rect_x: 0i32,
+                    rect_y: 0i32,
+                    rect_width: 0i32,
+                    rect_height: 0i32,
+                })
                 ForeignToplevelState.sync_window_to_handle(h, false, w)
             }
             return true
@@ -195,9 +246,11 @@ pub fn ForeignToplevelState.handle_event(
     if r.iface_idx == vein.proto.IFACE_EXT_FOREIGN_TOPLEVEL_LIST_V1 {
         if r.opcode == vein.proto.REQ_EXT_FOREIGN_TOPLEVEL_LIST_V1_STOP {
             s.ext_lists.retain { id => id != r.obj_id }
+            let _ = s.manager_clients.remove(r.obj_id)
             vein.wl.post_event(r.obj_id, vein.proto.EV_EXT_FOREIGN_TOPLEVEL_LIST_V1_FINISHED, [], [])
         } else if r.opcode == vein.proto.REQ_EXT_FOREIGN_TOPLEVEL_LIST_V1_DESTROY {
             s.ext_lists.retain { id => id != r.obj_id }
+            let _ = s.manager_clients.remove(r.obj_id)
             vein.wl.destroy_resource(r.obj_id)
         }
         return true
@@ -214,15 +267,16 @@ pub fn ForeignToplevelState.handle_event(
     if r.iface_idx == vein.proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1 {
         if r.opcode == vein.proto.REQ_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1_STOP {
             s.wlr_managers.retain { id => id != r.obj_id }
+            let _ = s.manager_clients.remove(r.obj_id)
             vein.wl.post_event(r.obj_id, vein.proto.EV_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1_FINISHED, [], [])
         }
         return true
     }
 
     if r.iface_idx == vein.proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1 {
-        for h in s.handles {
-            if h.obj_id == r.obj_id {
-                let wid = h.window_id
+        for hi in 0..s.handles.len() {
+            if s.handles[hi].obj_id == r.obj_id {
+                let wid = s.handles[hi].window_id
                 let changed = false
                 if r.opcode == vein.proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_SET_MAXIMIZED {
                     for i in 0..space.windows.len() { if space.windows[i].id == wid { space.windows[i].maximized = true; changed = true } }
@@ -233,22 +287,56 @@ pub fn ForeignToplevelState.handle_event(
                 } else if r.opcode == vein.proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_UNSET_MINIMIZED {
                     for i in 0..space.windows.len() { if space.windows[i].id == wid { space.windows[i].minimized = false; changed = true } }
                 } else if r.opcode == vein.proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_SET_FULLSCREEN {
-                    for i in 0..space.windows.len() { if space.windows[i].id == wid { space.windows[i].fullscreen = true; changed = true } }
+                    if vein.VeinSys.wl_obj_version(r.obj_id) >= 2u32 {
+                        for i in 0..space.windows.len() { if space.windows[i].id == wid { space.windows[i].fullscreen = true; changed = true } }
+                    }
                 } else if r.opcode == vein.proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_UNSET_FULLSCREEN {
-                    for i in 0..space.windows.len() { if space.windows[i].id == wid { space.windows[i].fullscreen = false; changed = true } }
+                    if vein.VeinSys.wl_obj_version(r.obj_id) >= 2u32 {
+                        for i in 0..space.windows.len() { if space.windows[i].id == wid { space.windows[i].fullscreen = false; changed = true } }
+                    }
+                } else if r.opcode == vein.proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_SET_RECTANGLE {
+                    let rx = r.args[1].i
+                    let ry = r.args[2].i
+                    let rw = r.args[3].i
+                    let rh = r.args[4].i
+                    if !ft_rect_is_valid(rw, rh) {
+                        vein.wl.post_error(
+                            r.obj_id,
+                            vein.proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_ERROR_INVALID_RECTANGLE,
+                            "invalid rectangle",
+                        )
+                        return true
+                    }
+                    s.handles[hi].rect_x = rx
+                    s.handles[hi].rect_y = ry
+                    s.handles[hi].rect_width = rw
+                    s.handles[hi].rect_height = rh
                 } else if r.opcode == vein.proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_ACTIVATE {
                     space.raise_window(wid)
                 } else if r.opcode == vein.proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_CLOSE {
                     space.remove_window(wid)
-                    vein.wl.post_event(r.obj_id, vein.proto.EV_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_CLOSED, [], [])
+                    let closed_wlr: Vec<u64> = []
+                    let closed_ext: Vec<u64> = []
+                    for x in s.handles {
+                        if x.window_id == wid {
+                            if x.is_ext { closed_ext.push(x.obj_id) }
+                            else { closed_wlr.push(x.obj_id) }
+                        }
+                    }
+                    for cid_h in closed_wlr {
+                        vein.wl.post_event(cid_h, vein.proto.EV_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_CLOSED, [], [])
+                    }
+                    for cid_h in closed_ext {
+                        vein.wl.post_event(cid_h, vein.proto.EV_EXT_FOREIGN_TOPLEVEL_HANDLE_V1_CLOSED, [], [])
+                    }
                 } else if r.opcode == vein.proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_DESTROY {
                     s.handles.retain { x => x.obj_id != r.obj_id }
                     vein.wl.destroy_resource(r.obj_id)
                 }
                 if changed {
-                    for i in 0..space.windows.len() {
-                        if space.windows[i].id == wid {
-                            s.notify_window_changed(space.windows[i])
+                    for j in 0..space.windows.len() {
+                        if space.windows[j].id == wid {
+                            s.notify_window_changed(space.windows[j])
                         }
                     }
                 }
