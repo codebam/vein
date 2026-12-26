@@ -1,13 +1,19 @@
 namespace vein.desktop
 
+/// Stacking order for layer-shell surfaces, from background to overlay.
 @derive(Copy, Eq, Show)
 pub enum LayerLevel {
+    /// Lowest layer rendered behind windows.
     Background
+    /// Layer rendered below normal windows.
     Bottom
+    /// Layer rendered above normal windows.
     Top
+    /// Highest layer rendered above everything else.
     Overlay
 }
 
+/// Decodes a wire layer-shell layer value into a LayerLevel.
 pub fn LayerLevel.from_u32(v: u32) -> Option<LayerLevel> {
     match v {
         0u32 => .Some(.Background),
@@ -18,6 +24,7 @@ pub fn LayerLevel.from_u32(v: u32) -> Option<LayerLevel> {
     }
 }
 
+/// Encodes a LayerLevel as its wire layer-shell value.
 pub fn LayerLevel.to_u32(l: LayerLevel) -> u32 {
     match l {
         .Background => 0u32,
@@ -27,37 +34,54 @@ pub fn LayerLevel.to_u32(l: LayerLevel) -> u32 {
     }
 }
 
+/// Edge anchor bitmask applied to a layer surface.
 @derive(Copy, Eq, Show)
 pub struct Anchor {
     pub bits: u32
 }
 
+/// Anchor bit selecting the top output edge.
 pub const ANCHOR_TOP: u32 = 1u32
+/// Anchor bit selecting the bottom output edge.
 pub const ANCHOR_BOTTOM: u32 = 2u32
+/// Anchor bit selecting the left output edge.
 pub const ANCHOR_LEFT: u32 = 4u32
+/// Anchor bit selecting the right output edge.
 pub const ANCHOR_RIGHT: u32 = 8u32
+/// Mask containing all four anchor bits.
 pub const ANCHOR_ALL: u32 = 15u32
 
+/// Creates an Anchor, masking off any bits outside ANCHOR_ALL.
 pub fn Anchor.new(bits: u32) -> Anchor {
     Anchor { bits: bits & ANCHOR_ALL }
 }
 
+/// Returns true when no anchor bits outside ANCHOR_ALL are set.
 pub fn Anchor.is_valid(bits: u32) -> bool {
     (bits & (~ANCHOR_ALL)) == 0u32
 }
 
+/// Returns true when the anchor includes the top edge.
 pub fn Anchor.top(a: Anchor) -> bool { (a.bits & ANCHOR_TOP) != 0u32 }
+/// Returns true when the anchor includes the bottom edge.
 pub fn Anchor.bottom(a: Anchor) -> bool { (a.bits & ANCHOR_BOTTOM) != 0u32 }
+/// Returns true when the anchor includes the left edge.
 pub fn Anchor.left(a: Anchor) -> bool { (a.bits & ANCHOR_LEFT) != 0u32 }
+/// Returns true when the anchor includes the right edge.
 pub fn Anchor.right(a: Anchor) -> bool { (a.bits & ANCHOR_RIGHT) != 0u32 }
 
+/// Keyboard focus policy requested by a layer surface.
 @derive(Copy, Eq, Show)
 pub enum KeyboardInteractivity {
+    /// Never receives keyboard focus.
     None
+    /// Requests exclusive keyboard focus while mapped.
     Exclusive
+    /// Requests keyboard focus on demand.
     OnDemand
 }
 
+/// Decodes a wire keyboard-interactivity value into KeyboardInteractivity.
 pub fn KeyboardInteractivity.from_u32(v: u32) -> Option<KeyboardInteractivity> {
     match v {
         0u32 => .Some(.None),
@@ -67,6 +91,7 @@ pub fn KeyboardInteractivity.from_u32(v: u32) -> Option<KeyboardInteractivity> {
     }
 }
 
+/// State and layout configuration for one layer-shell surface.
 pub struct LayerSurface {
     pub id: u64
     pub surface_id: u64
@@ -87,6 +112,7 @@ pub struct LayerSurface {
     pub configured_rect: Rect
 }
 
+/// Creates an unmapped layer surface with default anchors, margins, and size.
 pub fn LayerSurface.new(id: u64, surface_id: u64, output_id: u64, level: LayerLevel, layer_namespace: str) -> LayerSurface {
     LayerSurface {
         id,
@@ -109,13 +135,17 @@ pub fn LayerSurface.new(id: u64, surface_id: u64, output_id: u64, level: LayerLe
     }
 }
 
+// Resolves the exclusive edge as a single anchor bit; multi-bit or mismatched
+// exclusive_edge masks are rejected by returning 0.
 priv fn effective_exclusive_edge(ls: LayerSurface) -> u32 {
     if ls.exclusive_zone <= 0i32 {
         return 0u32
     }
     if ls.exclusive_edge != 0u32 {
-        if (ls.anchor.bits & ls.exclusive_edge) != 0u32 {
-            return ls.exclusive_edge
+        let e = ls.exclusive_edge
+        let single = e == ANCHOR_TOP || e == ANCHOR_BOTTOM || e == ANCHOR_LEFT || e == ANCHOR_RIGHT
+        if single && (ls.anchor.bits & e) != 0u32 {
+            return e
         }
         return 0u32
     }
@@ -176,15 +206,18 @@ priv fn layout_layer_in_bounds(ls: LayerSurface, bounds: Rect) -> Rect {
     Rect.new(x, y, w, h)
 }
 
+/// Ordered collection of layer surfaces belonging to one output.
 pub struct LayerMap {
     pub output_id: u64
     pub layers: Vec<LayerSurface>
 }
 
+/// Creates an empty layer map for the given output.
 pub fn LayerMap.new(output_id: u64) -> LayerMap {
     LayerMap { output_id, layers: [] }
 }
 
+/// Inserts or replaces a layer surface by id.
 pub fn LayerMap.upsert(mut m: LayerMap, move ls: LayerSurface) {
     for i in 0..m.layers.len() {
         if m.layers[i].id == ls.id {
@@ -195,10 +228,12 @@ pub fn LayerMap.upsert(mut m: LayerMap, move ls: LayerSurface) {
     m.layers.push(move ls)
 }
 
+/// Removes the layer surface with the given id, if present.
 pub fn LayerMap.remove(mut m: LayerMap, id: u64) {
     m.layers.retain { ls => ls.id != id }
 }
 
+/// Lays out exclusive layers and returns the remaining usable output rectangle.
 pub fn LayerMap.arrange(mut m: LayerMap, output_rect: Rect) -> Rect {
     let usable = output_rect
     let levels: [LayerLevel; 4] = [.Overlay, .Top, .Bottom, .Background]
@@ -243,6 +278,7 @@ pub fn LayerMap.arrange(mut m: LayerMap, output_rect: Rect) -> Rect {
     usable
 }
 
+/// Returns the topmost mapped layer surface id containing the point, or None.
 pub fn LayerMap.layer_at(m: LayerMap, px: i32, py: i32) -> Option<u64> {
     let levels: [LayerLevel; 4] = [.Overlay, .Top, .Bottom, .Background]
     for lvl in levels {
