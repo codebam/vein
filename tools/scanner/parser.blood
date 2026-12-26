@@ -13,6 +13,108 @@ priv fn attr_str(t: xml.Token, buf: [u8], key: str) -> Option<str> fails { ScanE
     .None
 }
 
+priv fn is_ident_start(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_'
+}
+
+priv fn is_ident_byte(b: u8) -> bool {
+    is_ident_start(b) || (b >= '0' && b <= '9')
+}
+
+priv fn is_valid_ident(s: str) -> bool {
+    let len = s.len()
+    if len == 0u64 {
+        return false
+    }
+    if !is_ident_start(s.byte(0u64)) {
+        return false
+    }
+    for i in 1u64..len {
+        if !is_ident_byte(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn check_ident(s: str, kind: str) fails { ScanError } {
+    if !is_valid_ident(s) {
+        fail ScanError.InvalidProtocol { msg: "invalid $kind identifier: $s" }
+    }
+}
+
+// Entry names may begin with a digit (e.g. wayland wl_output transform "90"),
+// but only ASCII alphanumeric/underscore characters are allowed since they are
+// always emitted under an ENUM_... prefix in identifier position.
+priv fn is_valid_entry_name(s: str) -> bool {
+    let len = s.len()
+    if len == 0u64 {
+        return false
+    }
+    for i in 0u64..len {
+        let b = s.byte(i)
+        if !is_ident_byte(b) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn check_entry_name(s: str) fails { ScanError } {
+    if !is_valid_entry_name(s) {
+        fail ScanError.InvalidProtocol { msg: "invalid entry identifier: $s" }
+    }
+}
+
+priv fn is_hex_byte(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn hex_byte_val(b: u8) -> u64 {
+    if b >= '0' && b <= '9' {
+        return (b - '0').to_u64()
+    }
+    if b >= 'a' && b <= 'f' {
+        return (b - 'a').to_u64() + 10u64
+    }
+    (b - 'A').to_u64() + 10u64
+}
+
+priv fn validate_u32_literal(s: str) -> str fails { ScanError } {
+    let len = s.len()
+    if len == 0u64 {
+        fail ScanError.InvalidProtocol { msg: "empty entry value" }
+    }
+    let n: u64 = 0u64
+    if s.starts_with("0x") {
+        if len <= 2u64 {
+            fail ScanError.InvalidProtocol { msg: "invalid hex value: $s" }
+        }
+        for i in 2u64..len {
+            let b = s.byte(i)
+            if !is_hex_byte(b) {
+                fail ScanError.InvalidProtocol { msg: "invalid hex value: $s" }
+            }
+            n = n * 16u64 + hex_byte_val(b)
+            if n > 4294967295u64 {
+                fail ScanError.InvalidProtocol { msg: "u32 overflow: $s" }
+            }
+        }
+    } else {
+        for i in 0u64..len {
+            let b = s.byte(i)
+            if b < '0' || b > '9' {
+                fail ScanError.InvalidProtocol { msg: "invalid decimal value: $s" }
+            }
+            n = n * 10u64 + (b - '0').to_u64()
+            if n > 4294967295u64 {
+                fail ScanError.InvalidProtocol { msg: "u32 overflow: $s" }
+            }
+        }
+    }
+    s.clone()
+}
+
 priv fn parse_u32_str(s: str) -> u32 fails { ScanError } {
     let n = try {
         std.num.parse_u64(s)?
@@ -63,9 +165,12 @@ pub fn parse_protocol(xml_bytes: [u8]) -> Protocol fails { ScanError } {
                     .StartTag | .EmptyTag => {
                         let empty = token.kind is .EmptyTag
                         if token.named(buf, "protocol") {
-                            proto_name = attr_str(token, buf, "name")? ?? ""
+                            let pname = attr_str(token, buf, "name")? ?? fail ScanError.InvalidProtocol { msg: "protocol missing name" }
+                            check_ident(pname, "protocol")?
+                            proto_name = pname
                         } else if token.named(buf, "interface") {
                             let name = attr_str(token, buf, "name")? ?? fail ScanError.InvalidProtocol { msg: "interface missing name" }
+                            check_ident(name, "interface")?
                             let ver_s = attr_str(token, buf, "version")? ?? "1"
                             let version = parse_u32_str(ver_s)?
                             let iface = Interface { name, version, requests: [], events: [], enums: [] }
@@ -77,6 +182,7 @@ pub fn parse_protocol(xml_bytes: [u8]) -> Protocol fails { ScanError } {
                         } else if token.named(buf, "request") || token.named(buf, "event") {
                             let is_req = token.named(buf, "request")
                             let name = attr_str(token, buf, "name")? ?? fail ScanError.InvalidProtocol { msg: "message missing name" }
+                            check_ident(name, if is_req { "request" } else { "event" })?
                             let ty = attr_str(token, buf, "type")? ?? ""
                             let since_s = attr_str(token, buf, "since")? ?? "1"
                             let since = parse_u32_str(since_s)?
@@ -100,9 +206,13 @@ pub fn parse_protocol(xml_bytes: [u8]) -> Protocol fails { ScanError } {
                             }
                         } else if token.named(buf, "arg") {
                             let name = attr_str(token, buf, "name")? ?? fail ScanError.InvalidProtocol { msg: "arg missing name" }
+                            check_ident(name, "arg")?
                             let ty = attr_str(token, buf, "type")? ?? fail ScanError.InvalidProtocol { msg: "arg missing type" }
                             let kind = parse_arg_kind(ty)?
                             let iface = attr_str(token, buf, "interface")?
+                            if iface is .Some(ifn) && ifn.len() > 0u64 {
+                                check_ident(ifn, "arg interface")?
+                            }
                             let allow_null = (attr_str(token, buf, "allow-null")? ?? "false") == "true"
                             let enum_name = attr_str(token, buf, "enum")?
                             let arg = Arg { name, kind, iface, allow_null, enum_name }
@@ -112,6 +222,7 @@ pub fn parse_protocol(xml_bytes: [u8]) -> Protocol fails { ScanError } {
                             }
                         } else if token.named(buf, "enum") {
                             let name = attr_str(token, buf, "name")? ?? fail ScanError.InvalidProtocol { msg: "enum missing name" }
+                            check_ident(name, "enum")?
                             let bf = (attr_str(token, buf, "bitfield")? ?? "false") == "true"
                             let ed = EnumDef { name, bitfield: bf, entries: [] }
                             if empty {
@@ -124,7 +235,9 @@ pub fn parse_protocol(xml_bytes: [u8]) -> Protocol fails { ScanError } {
                             }
                         } else if token.named(buf, "entry") {
                             let name = attr_str(token, buf, "name")? ?? fail ScanError.InvalidProtocol { msg: "entry missing name" }
-                            let value = attr_str(token, buf, "value")? ?? "0"
+                            check_entry_name(name)?
+                            let raw_value = attr_str(token, buf, "value")? ?? "0"
+                            let value = validate_u32_literal(raw_value)?
                             let since_s = attr_str(token, buf, "since")? ?? "1"
                             let since = parse_u32_str(since_s)?
                             let entry = EnumEntry { name, value, since }

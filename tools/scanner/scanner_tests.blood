@@ -60,3 +60,112 @@ test "wl_registry bind emits sun signature" {
     assert c_src.contains("\"usun\"")
     assert c_src.contains("{ 0, 1, -1, 1 }")
 }
+
+priv fn parse_fails_invalid(xml_src: str) -> bool {
+    let bytes: [u8] = xml_src
+    try {
+        let _ = parse_protocol(bytes)?
+        false
+    } catch {
+        ScanError.InvalidProtocol { .. } => true,
+        _ => false,
+    }
+}
+
+priv fn wrap_iface(inner: str) -> str {
+    let out: str = "<protocol name=\"p_test\"><interface name=\"wl_test\" version=\"1\">"
+    out.push(inner)
+    out.push("</interface></protocol>")
+    out
+}
+
+test "rejects non-identifier names across all xml elements" {
+    // Protocol name: quotes, semicolons, newlines, leading digit, hyphen, empty, missing.
+    assert parse_fails_invalid("<protocol name=\"bad&quot;name\"><interface name=\"wl_a\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"bad;name\"><interface name=\"wl_a\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"bad&#10;name\"><interface name=\"wl_a\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"9bad\"><interface name=\"wl_a\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"bad-name\"><interface name=\"wl_a\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"\"><interface name=\"wl_a\"/></protocol>")
+    assert parse_fails_invalid("<protocol><interface name=\"wl_a\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"bad-name\"></protocol>")
+
+    // Interface name.
+    assert parse_fails_invalid("<protocol name=\"p\"><interface name=\"wl_a&quot;inject\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"p\"><interface name=\"wl_a;inject\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"p\"><interface name=\"wl_a&#10;inject\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"p\"><interface name=\"-wl\"/></protocol>")
+
+    // Request and event names.
+    assert parse_fails_invalid(wrap_iface("<request name='r&quot;);{'/>"))
+    assert parse_fails_invalid(wrap_iface("<request name='r\");{'/>"))
+    assert parse_fails_invalid(wrap_iface("<request name=\"r;foo()\"/>"))
+    assert parse_fails_invalid(wrap_iface("<request name=\"r&#10;evil\"/>"))
+    assert parse_fails_invalid(wrap_iface("<event name=\"e&quot;\"/>"))
+    assert parse_fails_invalid(wrap_iface("<event name=\"e;\"/>"))
+    assert parse_fails_invalid(wrap_iface("<event name=\"1event\"/>"))
+
+    // Arg name and arg interface reference.
+    assert parse_fails_invalid(wrap_iface("<request name=\"ok\"><arg name=\"a;drop\" type=\"int\"/></request>"))
+    assert parse_fails_invalid(wrap_iface("<request name=\"ok\"><arg name=\"a&quot;b\" type=\"int\"/></request>"))
+    assert parse_fails_invalid(wrap_iface("<request name=\"ok\"><arg name=\"a\nb\" type=\"int\"/></request>"))
+    assert parse_fails_invalid(wrap_iface("<request name=\"ok\"><arg name=\"ok\" type=\"object\" interface=\"wl_x;evil\"/></request>"))
+
+    // Enum and entry names.
+    assert parse_fails_invalid(wrap_iface("<enum name=\"en;um\"><entry name=\"a\" value=\"0\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"en&quot;um\"><entry name=\"a\" value=\"0\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"en\"><entry name=\"bad entry\" value=\"0\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"en\"><entry name=\"e&#10;vil\" value=\"0\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"en\"><entry name=\"\" value=\"0\"/></enum>"))
+
+    // Valid underscore-leading identifier and numeric wayland entry name accepted.
+    assert !parse_fails_invalid("<protocol name=\"_p2\"><interface name=\"_wl2\"><enum name=\"_e\"><entry name=\"_v\" value=\"0\"/><entry name=\"90\" value=\"1\"/></enum></interface></protocol>")
+}
+
+test "rejects invalid or out-of-range entry values" {
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"0u32; evil()\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"0, &quot;\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"1&#10;u32\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"-1\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"+1\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\" 1\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"0x\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"0xZZ\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"0X10\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"0x10_00\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"4294967296\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"0x100000000\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"999999999999999999999999999999\"/></enum>"))
+
+    // Max u32 in decimal and hex forms remain valid and emit as u32 literals.
+    let xml_src = wrap_iface("<enum name=\"e\"><entry name=\"max_d\" value=\"4294967295\"/><entry name=\"max_h\" value=\"0xffffffff\"/></enum>")
+    let bytes: [u8] = xml_src
+    let proto = parse_protocol(bytes)?
+    let b_src = emit_blood_protocols(proto.interfaces.view_of())
+    assert b_src.contains("pub const ENUM_WL_TEST_E_MAX_D: u32 = 4294967295u32")
+    assert b_src.contains("pub const ENUM_WL_TEST_E_MAX_H: u32 = 0xffffffffu32")
+}
+
+test "emitters escape hostile strings in C and Blood literals" {
+    let evil_name: str = "x\"; }\nfoo$$bar\\ \u{1}"
+    let evil_req: str = "r\"); //\n$$evil\\"
+    let req = Message { name: evil_req, opcode: 0u32, is_destructor: false, since: 1u32, args: [] }
+    let reqs: Vec<Message> = [req]
+    let evs: Vec<Message> = []
+    let ens: Vec<EnumDef> = []
+    let iface = Interface { name: evil_name, version: 1u32, requests: reqs, events: evs, enums: ens }
+    let ifaces: Vec<Interface> = [iface]
+
+    let c_src = emit_c_source(ifaces.view_of())
+    assert c_src.contains("\"x\\\"; }\\nfoo$$bar\\\\ \\001\"")
+    assert c_src.contains("\"r\\\"); //\\n$$evil\\\\\"")
+
+    let b_src = emit_blood_protocols(ifaces.view_of())
+    let expected_name: str = "\"x\\\"; }\\nfoo$$bar\\\\ "
+    expected_name.push("\\x01\"")
+    assert b_src.contains(expected_name)
+    assert b_src.contains("\"r\\\"); //\\n$$evil\\\\\"")
+    // Confirm Blood itself lexes hex byte escapes as single bytes, matching our emitter.
+    assert "\u{1}".len() == 1u64
+}
