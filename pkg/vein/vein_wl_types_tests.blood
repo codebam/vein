@@ -1,0 +1,204 @@
+namespace vein
+
+test "wl RawArg constructors and RawEvent zero defaults" {
+    let e = wl.RawArg.empty()
+    assert e.kind == wl.ARG_NONE
+    assert e.iface_idx == 0u32
+    assert e.i == 0i32
+    assert e.u == 0u32
+    assert e.fixed_raw == 0i32
+    assert e.obj_id == 0u64
+    assert e.offset == 0u32
+    assert e.len == 0u32
+    assert e.fd == -1i32
+    assert e._pad == 0u32
+
+    let ai = wl.RawArg.int(-42i32)
+    assert ai.kind == wl.ARG_INT
+    assert ai.i == -42i32
+    assert ai.fd == -1i32
+
+    let au = wl.RawArg.uint(4000000000u32)
+    assert au.kind == wl.ARG_UINT
+    assert au.u == 4000000000u32
+    assert au.fd == -1i32
+
+    let af = wl.RawArg.fixed_raw(-256i32)
+    assert af.kind == wl.ARG_FIXED
+    assert af.fixed_raw == -256i32
+    assert af.fd == -1i32
+
+    let ao = wl.RawArg.obj(0x1_0000_0002u64)
+    assert ao.kind == wl.ARG_OBJ
+    assert ao.obj_id == 0x1_0000_0002u64
+    assert ao.fd == -1i32
+
+    let ad = wl.RawArg.fd(7i32)
+    assert ad.kind == wl.ARG_FD
+    assert ad.fd == 7i32
+    assert ad.obj_id == 0u64
+
+    let r = wl.RawEvent.zero()
+    assert r.kind == 0u32
+    assert r.iface_idx == 0u32
+    assert r.opcode == 0u32
+    assert r.version == 0u32
+    assert r.client_id == 0u64
+    assert r.obj_id == 0u64
+    assert r.new_obj_id == 0u64
+    assert r.global_id == 0u32
+    assert r.arg_count == 0u32
+    assert r.args[0].kind == wl.ARG_NONE
+    assert r.args[0].fd == -1i32
+    assert r.args[7].kind == wl.ARG_NONE
+    assert r.args[7].fd == -1i32
+    assert e.offset == 0u32
+}
+
+test "wl WlEvent arg_str and arg_bytes over valid payload ranges" {
+    let raw = wl.RawEvent.zero()
+    raw.arg_count = 2u32
+    let a0 = wl.RawArg.empty()
+    a0.kind = wl.ARG_STR
+    a0.offset = 0u32
+    a0.len = 5u32
+    raw.args[0] = a0
+    let a1 = wl.RawArg.empty()
+    a1.kind = wl.ARG_ARRAY
+    a1.offset = 5u32
+    a1.len = 3u32
+    raw.args[1] = a1
+
+    let payload: Vec<u8> = std.bytes.of_str("helloXYZ")
+    let ev = wl.WlEvent { raw, payload }
+
+    assert ev.arg_str(0u64) == "hello"
+    assert ev.arg_str(1u64) == "XYZ"
+
+    let b0 = ev.arg_bytes(0u64)
+    assert b0.len() == 5u64
+    assert b0[0] == 104u8
+    assert b0[4] == 111u8
+    let b1 = ev.arg_bytes(1u64)
+    assert b1.len() == 3u64
+    assert b1[0] == 88u8
+    assert b1[2] == 90u8
+
+    // Zero-length slice at the end of the payload is still valid.
+    raw.arg_count = 3u32
+    let a2 = wl.RawArg.empty()
+    a2.kind = wl.ARG_ARRAY
+    a2.offset = 8u32
+    a2.len = 0u32
+    raw.args[2] = a2
+    raw.args[0].len = 8u32
+    let ev_long = wl.WlEvent { raw: raw, payload: std.bytes.of_str("helloXYZ") }
+    assert ev_long.arg_str(0u64) == "helloXYZ"
+    assert ev_long.arg_bytes(2u64).is_empty()
+}
+
+test "wl WlEvent arg_str rejects invalid utf8 and empty payloads" {
+    let raw = wl.RawEvent.zero()
+    raw.arg_count = 1u32
+    let a0 = wl.RawArg.empty()
+    a0.kind = wl.ARG_STR
+    a0.offset = 0u32
+    a0.len = 3u32
+    raw.args[0] = a0
+
+    let bad: Vec<u8> = []
+    bad.push(0x41u8)
+    bad.push(0xFFu8)
+    bad.push(0x42u8)
+    let ev = wl.WlEvent { raw, payload: bad }
+    assert ev.arg_str(0u64) == ""
+    let bytes = ev.arg_bytes(0u64)
+    assert bytes.len() == 3u64
+    assert bytes[0] == 65u8
+    assert bytes[1] == 255u8
+    assert bytes[2] == 66u8
+
+    let raw_empty = wl.RawEvent.zero()
+    raw_empty.arg_count = 1u32
+    let ae = wl.RawArg.empty()
+    ae.kind = wl.ARG_STR
+    ae.offset = 0u32
+    ae.len = 4u32
+    raw_empty.args[0] = ae
+    let empty_payload: Vec<u8> = []
+    let ev_empty = wl.WlEvent { raw: raw_empty, payload: empty_payload }
+    assert ev_empty.arg_str(0u64) == ""
+    assert ev_empty.arg_bytes(0u64).is_empty()
+
+    // Invalid sequence spanning only part of the requested slice still fails.
+    let raw_part = wl.RawEvent.zero()
+    raw_part.arg_count = 1u32
+    let ap = wl.RawArg.empty()
+    ap.kind = wl.ARG_STR
+    ap.offset = 1u32
+    ap.len = 2u32
+    raw_part.args[0] = ap
+    let mixed: Vec<u8> = []
+    mixed.push(0x41u8)
+    mixed.push(0xC3u8)
+    mixed.push(0x28u8)
+    let ev_part = wl.WlEvent { raw: raw_part, payload: mixed }
+    assert ev_part.arg_str(0u64) == ""
+    assert ev_part.arg_bytes(0u64).len() == 2u64
+}
+
+test "wl WlEvent arg_str and arg_bytes reject out of range indexes and slices" {
+    let raw = wl.RawEvent.zero()
+    raw.arg_count = 2u32
+    let a0 = wl.RawArg.empty()
+    a0.kind = wl.ARG_STR
+    a0.offset = 0u32
+    a0.len = 3u32
+    raw.args[0] = a0
+    let a1 = wl.RawArg.empty()
+    a1.kind = wl.ARG_STR
+    a1.offset = 2u32
+    a1.len = 10u32
+    raw.args[1] = a1
+
+    let payload: Vec<u8> = std.bytes.of_str("abcde")
+    let ev = wl.WlEvent { raw, payload }
+
+    assert ev.arg_str(0u64) == "abc"
+    // offset + len extends past payload.len()
+    assert ev.arg_str(1u64) == ""
+    assert ev.arg_bytes(1u64).is_empty()
+    // idx >= arg_count
+    assert ev.arg_str(2u64) == ""
+    assert ev.arg_bytes(2u64).is_empty()
+    assert ev.arg_str(9u64) == ""
+    assert ev.arg_bytes(9u64).is_empty()
+
+    // Full fixed-array payload: idx 7 valid, idx >= 8 guarded.
+    let raw8 = wl.RawEvent.zero()
+    raw8.arg_count = 8u32
+    let a7 = wl.RawArg.empty()
+    a7.kind = wl.ARG_STR
+    a7.offset = 0u32
+    a7.len = 3u32
+    raw8.args[7] = a7
+    let ev8 = wl.WlEvent { raw: raw8, payload: std.bytes.of_str("xyz") }
+    assert ev8.arg_str(7u64) == "xyz"
+    assert ev8.arg_bytes(7u64).len() == 3u64
+    assert ev8.arg_str(8u64) == ""
+    assert ev8.arg_bytes(8u64).is_empty()
+    assert ev8.arg_str(12u64) == ""
+    assert ev8.arg_bytes(12u64).is_empty()
+
+    // Huge offset/len must not overflow the u64 range check.
+    let raw_huge = wl.RawEvent.zero()
+    raw_huge.arg_count = 1u32
+    let ah = wl.RawArg.empty()
+    ah.kind = wl.ARG_ARRAY
+    ah.offset = 0xFFFF_FFFFu32
+    ah.len = 0xFFFF_FFFFu32
+    raw_huge.args[0] = ah
+    let ev_huge = wl.WlEvent { raw: raw_huge, payload: std.bytes.of_str("abc") }
+    assert ev_huge.arg_str(0u64) == ""
+    assert ev_huge.arg_bytes(0u64).is_empty()
+}

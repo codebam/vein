@@ -1,0 +1,268 @@
+namespace vein
+
+test "util transform point and rect cover all eight variants" {
+    let bounds = util.SizeI32.new(200i32, 100i32)
+    let p = util.PointI32.new(10i32, 20i32)
+
+    let pn = util.Transform.Normal.transform_point_in(p, bounds)
+    assert pn.x == 10i32
+    assert pn.y == 20i32
+
+    let p90 = util.Transform.Rot90.transform_point_in(p, bounds)
+    assert p90.x == 80i32
+    assert p90.y == 10i32
+
+    let p180 = util.Transform.Rot180.transform_point_in(p, bounds)
+    assert p180.x == 190i32
+    assert p180.y == 80i32
+
+    let p270 = util.Transform.Rot270.transform_point_in(p, bounds)
+    assert p270.x == 20i32
+    assert p270.y == 190i32
+
+    let pf = util.Transform.Flipped.transform_point_in(p, bounds)
+    assert pf.x == 190i32
+    assert pf.y == 20i32
+
+    let pf90 = util.Transform.Flipped90.transform_point_in(p, bounds)
+    assert pf90.x == 20i32
+    assert pf90.y == 10i32
+
+    let pf180 = util.Transform.Flipped180.transform_point_in(p, bounds)
+    assert pf180.x == 10i32
+    assert pf180.y == 80i32
+
+    let pf270 = util.Transform.Flipped270.transform_point_in(p, bounds)
+    assert pf270.x == 80i32
+    assert pf270.y == 190i32
+
+    let r = util.RectI32.new(10i32, 20i32, 30i32, 40i32)
+
+    let rn = util.Transform.Normal.transform_rect_in(r, bounds)
+    assert rn.x == 10i32 && rn.y == 20i32 && rn.w == 30i32 && rn.h == 40i32
+
+    let r90 = util.Transform.Rot90.transform_rect_in(r, bounds)
+    assert r90.x == 40i32 && r90.y == 10i32 && r90.w == 40i32 && r90.h == 30i32
+
+    let r180 = util.Transform.Rot180.transform_rect_in(r, bounds)
+    assert r180.x == 160i32 && r180.y == 40i32 && r180.w == 30i32 && r180.h == 40i32
+
+    let r270 = util.Transform.Rot270.transform_rect_in(r, bounds)
+    assert r270.x == 20i32 && r270.y == 160i32 && r270.w == 40i32 && r270.h == 30i32
+
+    let rf = util.Transform.Flipped.transform_rect_in(r, bounds)
+    assert rf.x == 160i32 && rf.y == 20i32 && rf.w == 30i32 && rf.h == 40i32
+
+    let rf90 = util.Transform.Flipped90.transform_rect_in(r, bounds)
+    assert rf90.x == 20i32 && rf90.y == 10i32 && rf90.w == 40i32 && rf90.h == 30i32
+
+    let rf180 = util.Transform.Flipped180.transform_rect_in(r, bounds)
+    assert rf180.x == 10i32 && rf180.y == 40i32 && rf180.w == 30i32 && rf180.h == 40i32
+
+    let rf270 = util.Transform.Flipped270.transform_rect_in(r, bounds)
+    assert rf270.x == 40i32 && rf270.y == 160i32 && rf270.w == 40i32 && rf270.h == 30i32
+
+    let empty_rect = util.RectI32.empty()
+    let rempty = util.Transform.Rot90.transform_rect_in(empty_rect, bounds)
+    assert rempty.is_empty()
+
+    assert util.Transform.to_wl(util.Transform.Normal) == 0u32
+    assert util.Transform.to_wl(util.Transform.Rot90) == 1u32
+    assert util.Transform.to_wl(util.Transform.Rot180) == 2u32
+    assert util.Transform.to_wl(util.Transform.Rot270) == 3u32
+    assert util.Transform.to_wl(util.Transform.Flipped) == 4u32
+    assert util.Transform.to_wl(util.Transform.Flipped90) == 5u32
+    assert util.Transform.to_wl(util.Transform.Flipped180) == 6u32
+    assert util.Transform.to_wl(util.Transform.Flipped270) == 7u32
+
+    if util.Transform.from_wl(0u32) is .Some(t) { assert t == util.Transform.Normal } else { assert false }
+    if util.Transform.from_wl(1u32) is .Some(t) { assert t == util.Transform.Rot90 } else { assert false }
+    if util.Transform.from_wl(2u32) is .Some(t) { assert t == util.Transform.Rot180 } else { assert false }
+    if util.Transform.from_wl(3u32) is .Some(t) { assert t == util.Transform.Rot270 } else { assert false }
+    if util.Transform.from_wl(4u32) is .Some(t) { assert t == util.Transform.Flipped } else { assert false }
+    if util.Transform.from_wl(5u32) is .Some(t) { assert t == util.Transform.Flipped90 } else { assert false }
+    if util.Transform.from_wl(6u32) is .Some(t) { assert t == util.Transform.Flipped180 } else { assert false }
+    if util.Transform.from_wl(7u32) is .Some(t) { assert t == util.Transform.Flipped270 } else { assert false }
+    assert util.Transform.from_wl(8u32).is_none()
+
+    assert util.Transform.Rot90.swaps_axes()
+    assert util.Transform.Rot270.swaps_axes()
+    assert util.Transform.Flipped90.swaps_axes()
+    assert util.Transform.Flipped270.swaps_axes()
+    assert !util.Transform.Normal.swaps_axes()
+    assert !util.Transform.Rot180.swaps_axes()
+    assert !util.Transform.Flipped.swaps_axes()
+    assert !util.Transform.Flipped180.swaps_axes()
+}
+
+test "util PointI32 and RectI32 clamp i32 saturation" {
+    let hi = std.i32.MAX
+    let lo = std.i32.MIN
+
+    let pa = util.PointI32.add(util.PointI32.new(hi, lo), util.PointI32.new(10i32, -10i32))
+    assert pa.x == hi
+    assert pa.y == lo
+
+    let ps = util.PointI32.sub(util.PointI32.new(lo, hi), util.PointI32.new(1i32, -1i32))
+    assert ps.x == lo
+    assert ps.y == hi
+
+    let rt = util.RectI32.translate(util.RectI32.new(2147483640i32, -2147483640i32, 10i32, 10i32), 100i32, -100i32)
+    assert rt.x == hi
+    assert rt.y == lo
+    assert rt.w == 10i32
+    assert rt.h == 10i32
+
+    let big_a = util.RectI32.new(2000000000i32, 0i32, 1000000000i32, 10i32)
+    let small_b = util.RectI32.new(0i32, 0i32, 10i32, 10i32)
+    let ru = util.RectI32.union(big_a, small_b)
+    assert ru.x == 0i32
+    assert ru.y == 0i32
+    assert ru.w == hi
+    assert ru.h == 10i32
+
+    let empty_union = util.RectI32.union(util.RectI32.empty(), util.RectI32.new(1i32, 2i32, 3i32, 4i32))
+    assert empty_union.x == 1i32
+    assert empty_union.w == 3i32
+}
+
+test "util Scale edges for from_f64 from_int and zero 120ths" {
+    let zero = util.Scale.from_120ths(0u32)
+    assert zero.num_120 == 120u32
+    assert zero.factor() == 1.0
+    assert zero.ceil_int() == 1i32
+    assert zero.apply_i32(123i32) == 123i32
+    assert zero == util.Scale.one()
+
+    assert util.Scale.from_120ths(180u32).num_120 == 180u32
+    assert util.Scale.from_120ths(180u32).ceil_int() == 2i32
+    assert util.Scale.from_120ths(180u32).apply_i32(100i32) == 150i32
+
+    assert util.Scale.from_int(0i32).num_120 == 120u32
+    assert util.Scale.from_int(-4i32).num_120 == 120u32
+    assert util.Scale.from_int(1i32).num_120 == 120u32
+    assert util.Scale.from_int(2i32).num_120 == 240u32
+    assert util.Scale.from_int(100000000i32).num_120 == std.u32.MAX
+
+    assert util.Scale.from_f64(0.0).num_120 == 120u32
+    assert util.Scale.from_f64(-1.5).num_120 == 120u32
+    assert util.Scale.from_f64(1.0).num_120 == 120u32
+    assert util.Scale.from_f64(2.0).num_120 == 240u32
+    assert util.Scale.from_f64(1.25).num_120 == 150u32
+    assert util.Scale.from_f64(2.0).factor() == 2.0
+    assert util.Scale.from_f64(0.001).num_120 == 1u32
+}
+
+test "util scale_rect_down negative origins and scale clamping" {
+    let r = util.RectI32.new(-4i32, -4i32, 8i32, 8i32)
+    let d = util.scale_rect_down(r, 2i32)
+    assert d.x == -2i32
+    assert d.y == -2i32
+    assert d.w == 4i32
+    assert d.h == 4i32
+
+    let odd = util.RectI32.new(-3i32, -3i32, 5i32, 5i32)
+    let od = util.scale_rect_down(odd, 2i32)
+    assert od.x == -1i32
+    assert od.y == -1i32
+    assert od.w == 2i32
+    assert od.h == 2i32
+
+    let zero_scale = util.scale_rect_down(util.RectI32.new(1i32, 2i32, 3i32, 4i32), 0i32)
+    assert zero_scale.x == 1i32
+    assert zero_scale.y == 2i32
+    assert zero_scale.w == 3i32
+    assert zero_scale.h == 4i32
+
+    let neg_scale = util.scale_rect_down(util.RectI32.new(1i32, 2i32, 3i32, 4i32), -2i32)
+    assert neg_scale.x == 1i32
+    assert neg_scale.w == 3i32
+
+    let empty_scaled = util.scale_rect_down(util.RectI32.empty(), 2i32)
+    assert empty_scaled.is_empty()
+}
+
+test "util MonotonicTime sec_nsec roundtrip and saturating subtraction" {
+    let t = util.MonotonicTime.from_sec_nsec(1u32, 2u32, 500u32)
+    assert util.MonotonicTime.tv_sec_hi(t) == 1u32
+    assert util.MonotonicTime.tv_sec_lo(t) == 2u32
+    assert util.MonotonicTime.tv_nsec(t) == 500u32
+    let expected_sec: u64 = (1u64 << 32u64) | 2u64
+    assert t.as_ns() == expected_sec * util.NS_PER_SEC + 500u64
+    assert t.as_ms() == (expected_sec * util.NS_PER_SEC + 500u64) / util.NS_PER_MS
+
+    let rebuilt = util.MonotonicTime.from_sec_nsec(
+        util.MonotonicTime.tv_sec_hi(t),
+        util.MonotonicTime.tv_sec_lo(t),
+        util.MonotonicTime.tv_nsec(t),
+    )
+    assert rebuilt == t
+
+    let z = util.MonotonicTime.from_sec_nsec(0u32, 0u32, 0u32)
+    assert z == util.MonotonicTime.zero()
+    assert util.MonotonicTime.tv_sec_hi(z) == 0u32
+    assert util.MonotonicTime.tv_sec_lo(z) == 0u32
+    assert util.MonotonicTime.tv_nsec(z) == 0u32
+
+    let a = util.MonotonicTime.from_ns(1000u64)
+    let b = util.MonotonicTime.from_ns(500u64)
+    assert util.MonotonicTime.saturating_sub_ns(a, b) == 500u64
+    assert util.MonotonicTime.saturating_sub_ns(b, a) == 0u64
+    assert util.MonotonicTime.saturating_sub_ns(a, a) == 0u64
+    assert util.MonotonicTime.has_reached(a, b)
+    assert !util.MonotonicTime.has_reached(b, a)
+    assert util.MonotonicTime.has_reached(a, a)
+}
+
+test "util SlotTable double remove stale generation and clear" {
+    let t: util.SlotTable<u64> = util.SlotTable.new()
+    assert t.is_empty()
+    assert t.get_view(0u64).is_none()
+    assert t.remove(0u64).is_none()
+
+    let h1 = t.insert(111u64)
+    let h2 = t.insert(222u64)
+    assert t.len() == 2u64
+    assert t.contains(h1)
+    assert t.contains(h2)
+
+    let first = t.remove(h1)
+    assert first is .Some(111u64)
+    let second = t.remove(h1)
+    assert second.is_none()
+    assert !t.contains(h1)
+    assert t.len() == 1u64
+
+    let h3 = t.insert(333u64)
+    assert util.handle_idx(h3) == util.handle_idx(h1)
+    assert util.handle_gen(h3) != util.handle_gen(h1)
+    assert util.handle_gen(h3) == util.handle_gen(h1) + 1u32
+    assert !t.contains(h1)
+    assert t.remove(h1).is_none()
+    assert t.contains(h3)
+    assert t.len() == 2u64
+
+    let out_of_range = util.handle_pack(1u32, 99u32)
+    assert t.get_view(out_of_range).is_none()
+    assert !t.contains(out_of_range)
+    assert t.remove(out_of_range).is_none()
+
+    t.clear()
+    assert t.is_empty()
+    assert t.len() == 0u64
+    assert !t.contains(h2)
+    assert !t.contains(h3)
+    assert t.remove(h3).is_none()
+    assert t.get_view(h2).is_none()
+
+    let h4 = t.insert(444u64)
+    assert t.contains(h4)
+    assert t.len() == 1u64
+    assert util.handle_gen(h4) > 1u32
+    let v4 = t.get_view(h4)
+    if v4 is .Some(v) {
+        assert v == 444u64
+    } else {
+        assert false
+    }
+}

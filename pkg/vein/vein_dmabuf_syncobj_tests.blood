@@ -1,0 +1,584 @@
+namespace vein
+
+test "BufferParams add_plane rejects invalid index duplicate plane modifier mismatch and reuse" {
+    let p_idx = dmabuf.BufferParams.new(1u64, 1u64)
+    let bad_idx = try {
+        p_idx.add_plane(4u32, 3i32, 0u32, 16u32, 0u32, 0u32)?
+        false
+    } catch {
+        dmabuf.DmabufError.InvalidPlaneIdx => true,
+        _ => false,
+    }
+    assert bad_idx
+
+    let p_dup = dmabuf.BufferParams.new(2u64, 1u64)
+    let first_ok = try {
+        p_dup.add_plane(0u32, 3i32, 0u32, 16u32, 0u32, 1u32)?
+        true
+    } catch {
+        _ => false,
+    }
+    assert first_ok
+    let dup = try {
+        p_dup.add_plane(0u32, 4i32, 0u32, 32u32, 0u32, 1u32)?
+        false
+    } catch {
+        dmabuf.DmabufError.PlaneAlreadySet => true,
+        _ => false,
+    }
+    assert dup
+    // The original plane data survives the rejected duplicate add.
+    assert p_dup.planes[0].fd == 3i32
+    assert p_dup.planes[0].offset == 0u32
+    assert p_dup.planes[0].stride == 16u32
+
+    let p_mod = dmabuf.BufferParams.new(3u64, 1u64)
+    let mod_first = try {
+        p_mod.add_plane(0u32, 3i32, 0u32, 16u32, 1u32, 5u32)?
+        true
+    } catch {
+        _ => false,
+    }
+    assert mod_first
+    let mismatch = try {
+        p_mod.add_plane(1u32, 4i32, 0u32, 16u32, 1u32, 6u32)?
+        false
+    } catch {
+        dmabuf.DmabufError.InvalidFormat => true,
+        _ => false,
+    }
+    assert mismatch
+    assert !p_mod.has_plane[1u64]
+    // Matching modifier on another plane succeeds.
+    let mod_match = try {
+        p_mod.add_plane(1u32, 4i32, 32u32, 32u32, 1u32, 5u32)?
+        true
+    } catch {
+        _ => false,
+    }
+    assert mod_match
+    assert p_mod.has_plane[1u64]
+
+    let p_used = dmabuf.BufferParams.new(4u64, 1u64)
+    let plane_ok = try {
+        p_used.add_plane(0u32, 3i32, 0u32, 16u32, 0u32, 0u32)?
+        true
+    } catch {
+        _ => false,
+    }
+    assert plane_ok
+    let built = try {
+        let _db = p_used.build(40u64, 8i32, 8i32, dmabuf.FOURCC_ARGB8888, 0u32)?
+        true
+    } catch {
+        _ => false,
+    }
+    assert built
+    let add_after_used = try {
+        p_used.add_plane(1u32, 4i32, 0u32, 16u32, 0u32, 0u32)?
+        false
+    } catch {
+        dmabuf.DmabufError.AlreadyUsed => true,
+        _ => false,
+    }
+    assert add_after_used
+    let build_after_used = try {
+        let _db2 = p_used.build(41u64, 8i32, 8i32, dmabuf.FOURCC_ARGB8888, 0u32)?
+        false
+    } catch {
+        dmabuf.DmabufError.AlreadyUsed => true,
+        _ => false,
+    }
+    assert build_after_used
+}
+
+test "BufferParams build rejects incomplete dimensions and format errors" {
+    // No planes at all.
+    let p_empty = dmabuf.BufferParams.new(10u64, 1u64)
+    let inc_empty = try {
+        let _db = p_empty.build(1u64, 10i32, 10i32, dmabuf.FOURCC_ARGB8888, 0u32)?
+        false
+    } catch {
+        dmabuf.DmabufError.Incomplete => true,
+        _ => false,
+    }
+    assert inc_empty
+
+    // Plane index gap (0 set, 1 missing, 2 set).
+    let p_gap = dmabuf.BufferParams.new(11u64, 1u64)
+    let g0 = try {
+        p_gap.add_plane(0u32, 3i32, 0u32, 16u32, 0u32, 0u32)?
+        true
+    } catch {
+        _ => false,
+    }
+    assert g0
+    let g2 = try {
+        p_gap.add_plane(2u32, 4i32, 0u32, 16u32, 0u32, 0u32)?
+        true
+    } catch {
+        _ => false,
+    }
+    assert g2
+    let inc_gap = try {
+        let _db = p_gap.build(2u64, 10i32, 10i32, dmabuf.FOURCC_ARGB8888, 0u32)?
+        false
+    } catch {
+        dmabuf.DmabufError.Incomplete => true,
+        _ => false,
+    }
+    assert inc_gap
+
+    // Zero width.
+    let p_dim0 = dmabuf.BufferParams.new(12u64, 1u64)
+    let d0p = try {
+        p_dim0.add_plane(0u32, 3i32, 0u32, 16u32, 0u32, 0u32)?
+        true
+    } catch {
+        _ => false,
+    }
+    assert d0p
+    let dim_zero = try {
+        let _db = p_dim0.build(3u64, 0i32, 10i32, dmabuf.FOURCC_ARGB8888, 0u32)?
+        false
+    } catch {
+        dmabuf.DmabufError.InvalidDimensions => true,
+        _ => false,
+    }
+    assert dim_zero
+
+    // Negative height.
+    let p_dimneg = dmabuf.BufferParams.new(13u64, 1u64)
+    let dnp = try {
+        p_dimneg.add_plane(0u32, 3i32, 0u32, 16u32, 0u32, 0u32)?
+        true
+    } catch {
+        _ => false,
+    }
+    assert dnp
+    let dim_neg = try {
+        let _db = p_dimneg.build(4u64, 10i32, -1i32, dmabuf.FOURCC_ARGB8888, 0u32)?
+        false
+    } catch {
+        dmabuf.DmabufError.InvalidDimensions => true,
+        _ => false,
+    }
+    assert dim_neg
+
+    // Zero fourcc.
+    let p_fmt = dmabuf.BufferParams.new(14u64, 1u64)
+    let fp = try {
+        p_fmt.add_plane(0u32, 3i32, 0u32, 16u32, 0u32, 0u32)?
+        true
+    } catch {
+        _ => false,
+    }
+    assert fp
+    let bad_fmt = try {
+        let _db = p_fmt.build(5u64, 10i32, 10i32, 0u32, 0u32)?
+        false
+    } catch {
+        dmabuf.DmabufError.InvalidFormat => true,
+        _ => false,
+    }
+    assert bad_fmt
+}
+
+test "BufferParams build assembles multi-plane dmabuf with y-invert flag" {
+    let p = dmabuf.BufferParams.new(55u64, 9u64)
+    let pl0 = try {
+        p.add_plane(0u32, 3i32, 128u32, 256u32, 1u32, 2u32)?
+        true
+    } catch {
+        _ => false,
+    }
+    assert pl0
+    let pl1 = try {
+        p.add_plane(1u32, 4i32, 64u32, 128u32, 1u32, 2u32)?
+        true
+    } catch {
+        _ => false,
+    }
+    assert pl1
+    let mod_expected: u64 = (1u64 << 32u64) | 2u64
+    assert p.modifier == mod_expected
+    assert p.has_modifier
+
+    let dbr: Option<dmabuf.Dmabuf> = try {
+        .Some(p.build(
+            55u64,
+            64i32,
+            32i32,
+            dmabuf.FOURCC_ARGB8888,
+            proto.ENUM_ZWP_LINUX_BUFFER_PARAMS_V1_FLAGS_Y_INVERT,
+        )?)
+    } catch {
+        _ => .None,
+    }
+    if dbr is .Some(d) {
+        assert d.id == 55u64
+        assert d.width == 64i32
+        assert d.height == 32i32
+        assert d.fourcc == dmabuf.FOURCC_ARGB8888
+        assert d.modifier == mod_expected
+        assert d.y_inverted
+        assert d.planes.len() == 2u64
+        assert d.planes[0].fd == 3i32
+        assert d.planes[0].offset == 128u32
+        assert d.planes[0].stride == 256u32
+        assert d.planes[1].fd == 4i32
+        assert d.planes[1].offset == 64u32
+        assert d.planes[1].stride == 128u32
+    } else {
+        assert false
+    }
+}
+
+test "Dmabuf.validate checks dimensions planes and offset-stride bounds" {
+    let good_planes: Vec<dmabuf.Plane> = [dmabuf.Plane.new(3i32, 0u32, 16u32)]
+    let good = dmabuf.Dmabuf {
+        id: 1u64,
+        width: 10i32,
+        height: 10i32,
+        fourcc: dmabuf.FOURCC_ARGB8888,
+        modifier: dmabuf.MOD_LINEAR,
+        flags: 0u32,
+        planes: good_planes,
+        y_inverted: false,
+    }
+    let good_ok = try {
+        good.validate()?
+        true
+    } catch {
+        _ => false,
+    }
+    assert good_ok
+
+    let dim0_planes: Vec<dmabuf.Plane> = [dmabuf.Plane.new(3i32, 0u32, 16u32)]
+    let dim0 = dmabuf.Dmabuf {
+        id: 2u64,
+        width: 0i32,
+        height: 10i32,
+        fourcc: dmabuf.FOURCC_ARGB8888,
+        modifier: dmabuf.MOD_LINEAR,
+        flags: 0u32,
+        planes: dim0_planes,
+        y_inverted: false,
+    }
+    let dim0_bad = try {
+        dim0.validate()?
+        false
+    } catch {
+        dmabuf.DmabufError.InvalidDimensions => true,
+        _ => false,
+    }
+    assert dim0_bad
+
+    let dimn_planes: Vec<dmabuf.Plane> = [dmabuf.Plane.new(3i32, 0u32, 16u32)]
+    let dimn = dmabuf.Dmabuf {
+        id: 3u64,
+        width: 10i32,
+        height: -4i32,
+        fourcc: dmabuf.FOURCC_ARGB8888,
+        modifier: dmabuf.MOD_LINEAR,
+        flags: 0u32,
+        planes: dimn_planes,
+        y_inverted: false,
+    }
+    let dimn_bad = try {
+        dimn.validate()?
+        false
+    } catch {
+        dmabuf.DmabufError.InvalidDimensions => true,
+        _ => false,
+    }
+    assert dimn_bad
+
+    let no_planes: Vec<dmabuf.Plane> = []
+    let empty_planes = dmabuf.Dmabuf {
+        id: 4u64,
+        width: 10i32,
+        height: 10i32,
+        fourcc: dmabuf.FOURCC_ARGB8888,
+        modifier: dmabuf.MOD_LINEAR,
+        flags: 0u32,
+        planes: no_planes,
+        y_inverted: false,
+    }
+    let empty_bad = try {
+        empty_planes.validate()?
+        false
+    } catch {
+        dmabuf.DmabufError.Incomplete => true,
+        _ => false,
+    }
+    assert empty_bad
+
+    let many: Vec<dmabuf.Plane> = []
+    let n: u64 = 5u64
+    for _ in 0..n {
+        many.push(dmabuf.Plane.new(3i32, 0u32, 16u32))
+    }
+    let too_many = dmabuf.Dmabuf {
+        id: 5u64,
+        width: 10i32,
+        height: 10i32,
+        fourcc: dmabuf.FOURCC_ARGB8888,
+        modifier: dmabuf.MOD_LINEAR,
+        flags: 0u32,
+        planes: move many,
+        y_inverted: false,
+    }
+    let too_many_bad = try {
+        too_many.validate()?
+        false
+    } catch {
+        dmabuf.DmabufError.Incomplete => true,
+        _ => false,
+    }
+    assert too_many_bad
+
+    let bad_fd_planes: Vec<dmabuf.Plane> = [dmabuf.Plane.new(-1i32, 0u32, 16u32)]
+    let bad_fd = dmabuf.Dmabuf {
+        id: 6u64,
+        width: 10i32,
+        height: 10i32,
+        fourcc: dmabuf.FOURCC_ARGB8888,
+        modifier: dmabuf.MOD_LINEAR,
+        flags: 0u32,
+        planes: bad_fd_planes,
+        y_inverted: false,
+    }
+    let bad_fd_res = try {
+        bad_fd.validate()?
+        false
+    } catch {
+        dmabuf.DmabufError.InvalidBuffer => true,
+        _ => false,
+    }
+    assert bad_fd_res
+
+    let zero_stride_planes: Vec<dmabuf.Plane> = [dmabuf.Plane.new(3i32, 0u32, 0u32)]
+    let zero_stride = dmabuf.Dmabuf {
+        id: 7u64,
+        width: 10i32,
+        height: 10i32,
+        fourcc: dmabuf.FOURCC_ARGB8888,
+        modifier: dmabuf.MOD_LINEAR,
+        flags: 0u32,
+        planes: zero_stride_planes,
+        y_inverted: false,
+    }
+    let zero_stride_bad = try {
+        zero_stride.validate()?
+        false
+    } catch {
+        dmabuf.DmabufError.InvalidBuffer => true,
+        _ => false,
+    }
+    assert zero_stride_bad
+
+    // stride * height exceeds u32 range.
+    let overflow_planes: Vec<dmabuf.Plane> = [dmabuf.Plane.new(3i32, 4096u32, 0xFFFF_FFFFu32)]
+    let overflow = dmabuf.Dmabuf {
+        id: 8u64,
+        width: 10i32,
+        height: 2i32,
+        fourcc: dmabuf.FOURCC_ARGB8888,
+        modifier: dmabuf.MOD_LINEAR,
+        flags: 0u32,
+        planes: overflow_planes,
+        y_inverted: false,
+    }
+    let overflow_bad = try {
+        overflow.validate()?
+        false
+    } catch {
+        dmabuf.DmabufError.OutOfBounds => true,
+        _ => false,
+    }
+    assert overflow_bad
+
+    let big_h_planes: Vec<dmabuf.Plane> = [dmabuf.Plane.new(3i32, 0u32, 100000u32)]
+    let big_h = dmabuf.Dmabuf {
+        id: 9u64,
+        width: 10i32,
+        height: 100000i32,
+        fourcc: dmabuf.FOURCC_ARGB8888,
+        modifier: dmabuf.MOD_LINEAR,
+        flags: 0u32,
+        planes: big_h_planes,
+        y_inverted: false,
+    }
+    let big_h_bad = try {
+        big_h.validate()?
+        false
+    } catch {
+        dmabuf.DmabufError.OutOfBounds => true,
+        _ => false,
+    }
+    assert big_h_bad
+
+    // Exact u32 stride budget boundary is accepted (offset is a plane field).
+    let boundary_planes: Vec<dmabuf.Plane> = [dmabuf.Plane.new(3i32, 0xFFFF_FF00u32, 2147483647u32)]
+    let boundary = dmabuf.Dmabuf {
+        id: 10u64,
+        width: 10i32,
+        height: 2i32,
+        fourcc: dmabuf.FOURCC_ARGB8888,
+        modifier: dmabuf.MOD_LINEAR,
+        flags: 0u32,
+        planes: boundary_planes,
+        y_inverted: false,
+    }
+    let boundary_ok = try {
+        boundary.validate()?
+        true
+    } catch {
+        _ => false,
+    }
+    assert boundary_ok
+}
+
+test "DmabufManager add_format deduplicates formats and modifiers" {
+    let mgr = dmabuf.DmabufManager.new(0x1000u64)
+    assert mgr.supported_formats.len() == 4u64
+    assert mgr.is_format_supported(dmabuf.FOURCC_ARGB8888, dmabuf.MOD_LINEAR)
+    assert mgr.is_format_supported(dmabuf.FOURCC_ARGB8888, dmabuf.MOD_INVALID)
+    assert !mgr.is_format_supported(0x12345678u32, dmabuf.MOD_LINEAR)
+
+    mgr.add_format(dmabuf.FOURCC_ARGB8888, dmabuf.MOD_LINEAR)
+    assert mgr.supported_formats.len() == 4u64
+
+    mgr.add_format(0x12345678u32, dmabuf.MOD_LINEAR)
+    assert mgr.supported_formats.len() == 5u64
+    assert mgr.is_format_supported(0x12345678u32, dmabuf.MOD_LINEAR)
+    mgr.add_format(0x12345678u32, dmabuf.MOD_LINEAR)
+    assert mgr.supported_formats.len() == 5u64
+
+    mgr.add_format(dmabuf.FOURCC_ARGB8888, 0x100u64)
+    assert mgr.supported_formats.len() == 6u64
+    assert mgr.is_format_supported(dmabuf.FOURCC_ARGB8888, 0x100u64)
+    mgr.add_format(dmabuf.FOURCC_ARGB8888, 0x100u64)
+    assert mgr.supported_formats.len() == 6u64
+
+    // MOD_INVALID lookup is a wildcard for a known fourcc.
+    assert mgr.is_format_supported(dmabuf.FOURCC_ARGB8888, dmabuf.MOD_INVALID)
+
+    // New fourcc with MOD_INVALID is stored once then deduplicated.
+    mgr.add_format(0x00ABCDEFu32, dmabuf.MOD_INVALID)
+    assert mgr.supported_formats.len() == 7u64
+    mgr.add_format(0x00ABCDEFu32, dmabuf.MOD_INVALID)
+    assert mgr.supported_formats.len() == 7u64
+
+    let bytes = mgr.feedback.encode_format_table()
+    assert bytes.len() == mgr.supported_formats.len() * 16u64
+}
+
+test "SyncobjManager monotonic signal_timeline and take_surface_points drain" {
+    let m = dmabuf.SyncobjManager.new()
+    m.timelines.insert(1u64, dmabuf.SyncobjTimeline {
+        obj_id: 1u64,
+        client_id: 2u64,
+        fd: 3i32,
+        signaled_point: 0u64,
+    })
+
+    let sp0 = dmabuf.SyncPoint { timeline_id: 1u64, point: 0u64 }
+    let sp5 = dmabuf.SyncPoint { timeline_id: 1u64, point: 5u64 }
+    let sp6 = dmabuf.SyncPoint { timeline_id: 1u64, point: 6u64 }
+    assert m.is_point_signaled(sp0)
+    assert !m.is_point_signaled(sp5)
+
+    m.signal_timeline(1u64, 5u64)
+    assert m.is_point_signaled(sp5)
+    assert !m.is_point_signaled(sp6)
+
+    // Lower or equal points never regress the timeline.
+    m.signal_timeline(1u64, 3u64)
+    m.signal_timeline(1u64, 5u64)
+    if m.timelines.get_view(1u64) is .Some(tl) {
+        assert tl.signaled_point == 5u64
+    } else {
+        assert false
+    }
+
+    m.signal_timeline(1u64, 9u64)
+    if m.timelines.get_view(1u64) is .Some(tl) {
+        assert tl.signaled_point == 9u64
+    } else {
+        assert false
+    }
+    assert m.is_point_signaled(sp6)
+
+    // Unknown timelines are ignored and never signaled.
+    m.signal_timeline(99u64, 100u64)
+    let sp_unknown = dmabuf.SyncPoint { timeline_id: 99u64, point: 1u64 }
+    assert !m.is_point_signaled(sp_unknown)
+
+    // Surface acquire/release points round-trip and drain exactly once.
+    m.surfaces.insert(10u64, dmabuf.SyncobjSurfaceState.new(10u64, 100u64))
+    m.surface_to_obj.insert(100u64, 10u64)
+    assert m.pending_acquire(100u64).is_none()
+    assert m.pending_release(100u64).is_none()
+
+    if m.surfaces.get_cloned(10u64) is .Some(st) {
+        let next = st
+        next.acquire = .Some(dmabuf.SyncPoint { timeline_id: 1u64, point: 5u64 })
+        next.release = .Some(dmabuf.SyncPoint { timeline_id: 1u64, point: 6u64 })
+        m.surfaces.insert(10u64, next)
+    } else {
+        assert false
+    }
+    if m.pending_acquire(100u64) is .Some(p) {
+        assert p.timeline_id == 1u64
+        assert p.point == 5u64
+    } else {
+        assert false
+    }
+    if m.pending_release(100u64) is .Some(p) {
+        assert p.timeline_id == 1u64
+        assert p.point == 6u64
+    } else {
+        assert false
+    }
+
+    let (acq, rel) = m.take_surface_points(100u64)
+    if acq is .Some(p) {
+        assert p.point == 5u64
+    } else {
+        assert false
+    }
+    if rel is .Some(p) {
+        assert p.point == 6u64
+    } else {
+        assert false
+    }
+    let (acq2, rel2) = m.take_surface_points(100u64)
+    assert acq2.is_none()
+    assert rel2.is_none()
+    assert m.pending_acquire(100u64).is_none()
+    assert m.pending_release(100u64).is_none()
+
+    let (ua, ur) = m.take_surface_points(999u64)
+    assert ua.is_none()
+    assert ur.is_none()
+
+    // release-only point is preserved when acquire was drained.
+    if m.surfaces.get_cloned(10u64) is .Some(st2) {
+        let next2 = st2
+        next2.release = .Some(dmabuf.SyncPoint { timeline_id: 1u64, point: 12u64 })
+        m.surfaces.insert(10u64, next2)
+    } else {
+        assert false
+    }
+    assert m.pending_acquire(100u64).is_none()
+    let (ra, rr) = m.take_surface_points(100u64)
+    assert ra.is_none()
+    if rr is .Some(p) {
+        assert p.point == 12u64
+    } else {
+        assert false
+    }
+    assert m.pending_release(100u64).is_none()
+}
