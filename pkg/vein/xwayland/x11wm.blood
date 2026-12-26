@@ -10,6 +10,30 @@ pub enum FocusTarget {
 pub const INCR_CHUNK_BYTES: u64 = 65536u64
 pub const SEL_MAX_BYTES: u64 = 4_194_304u64
 
+// Clamp an FFI byte count to both the INCR chunk size and the destination buffer length.
+pub fn clamp_incr_chunk_len(n: i32, buf_len: u64) -> u64 {
+    if n <= 0i32 {
+        return 0u64
+    }
+    std.num.min(std.num.min(n.to_u64(), INCR_CHUNK_BYTES), buf_len)
+}
+
+// Only _NET_ACTIVE_WINDOW ClientMessages may request activation/focus.
+pub fn x11_cm_allows_focus(ev_atom: u32, atom_active: u32) -> bool {
+    ev_atom != 0u32 && ev_atom == atom_active
+}
+
+// Enforce SEL_MAX_BYTES on outgoing selection payloads and refuse to clobber an active outgoing INCR transfer.
+pub fn selection_outgoing_payload_allowed(data_len: u64, incr_out_active: bool) -> bool {
+    if data_len > SEL_MAX_BYTES {
+        return false
+    }
+    if incr_out_active && data_len > INCR_CHUNK_BYTES {
+        return false
+    }
+    true
+}
+
 pub struct X11WindowState {
     pub x11_win: u32
     pub wl_surface_id: u64
@@ -542,11 +566,12 @@ priv fn X11Wm.read_selection_property(mut wm: X11Wm, sel_atom: u32, prop_atom: u
     let ptype: u32 = 0u32
     let pfmt: u32 = 0u32
     let pafter: u32 = 0u32
+    let del_prop: i32 = if wm.selection.incr_in_active { 0i32 } else { 1i32 }
     let n = VeinXwaylandSys.wm_get_property_bytes(
         wm.handle,
         wm.wm_window,
         prop_atom,
-        1i32,
+        del_prop,
         mut ptype,
         mut pfmt,
         mut pafter,
@@ -557,6 +582,10 @@ priv fn X11Wm.read_selection_property(mut wm: X11Wm, sel_atom: u32, prop_atom: u
         return
     }
     if ptype == incr_atom {
+        // Never overwrite an in-flight incoming INCR transfer's state.
+        if wm.selection.incr_in_active {
+            return
+        }
         wm.selection.incr_in_active = true
         wm.selection.incr_in_is_primary = is_primary
         wm.selection.incr_in_prop = prop_atom
@@ -566,7 +595,7 @@ priv fn X11Wm.read_selection_property(mut wm: X11Wm, sel_atom: u32, prop_atom: u
     if n == 0i32 {
         return
     }
-    let un = n.to_u64()
+    let un = clamp_incr_chunk_len(n, buf.len())
     let data: Vec<u8> = []
     for i in 0..un {
         data.push(buf[i])
@@ -612,6 +641,10 @@ priv fn X11Wm.handle_selection_request(mut wm: X11Wm, ev: RawX11Event) needs { V
 
     let is_text = target == utf8_atom || target == plain_utf8_atom || target == plain_atom || target == str_atom
     if !is_text {
+        let _ = VeinXwaylandSys.wm_send_selection_notify(wm.handle, req_win, sel, target, 0u32, time)
+        return
+    }
+    if !selection_outgoing_payload_allowed(data.len(), wm.selection.incr_out_active) {
         let _ = VeinXwaylandSys.wm_send_selection_notify(wm.handle, req_win, sel, target, 0u32, time)
         return
     }
@@ -745,7 +778,7 @@ pub fn X11Wm.handle_event(mut wm: X11Wm, ev: RawX11Event) needs { VeinXwaylandSy
                 wm.selection.incr_in_buf = []
                 wm.finish_x11_selection_read(isp, move done)
             } else {
-                let un = n.to_u64()
+                let un = clamp_incr_chunk_len(n, cbuf.len())
                 for i in 0..un {
                     if wm.selection.incr_in_buf.len() < SEL_MAX_BYTES {
                         wm.selection.incr_in_buf.push(cbuf[i])
@@ -880,7 +913,7 @@ pub fn X11Wm.handle_event(mut wm: X11Wm, ev: RawX11Event) needs { VeinXwaylandSy
             wm.windows[idx].fs_mon_left = ev.data2
             wm.windows[idx].fs_mon_right = ev.data3
             wm.windows[idx].has_fs_monitors = true
-        } else if ev.atom == atom_active || (ev.window != 0u32 && ev.atom != atom_state) {
+        } else if x11_cm_allows_focus(ev.atom, atom_active) {
             for i in 0..wm.windows.len() {
                 if wm.windows[i].x11_win == ev.window && wm.windows[i].mapped && !wm.windows[i].override_redirect {
                     wm.set_focus(FocusTarget.X11 { window: ev.window }, 0u32)
