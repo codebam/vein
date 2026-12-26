@@ -37,6 +37,7 @@ pub struct NestedEvent {
     pub raw: vein.render.RawNestedEvent
 }
 
+@derive(Copy)
 pub struct NestedBackend {
     pub handle: u64
     pub width: i32
