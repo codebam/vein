@@ -1,26 +1,45 @@
 namespace vein.wl
 
+/// Capability bit for the default client global set.
 pub const CAP_DEFAULT: u32 = 1u32
+/// Capability bit for XWayland-only globals.
 pub const CAP_XWAYLAND: u32 = 2u32
+/// Capability bit for sandboxed clients.
 pub const CAP_SANDBOXED: u32 = 4u32
 
+/// Event kind raised when a client connects.
 pub const EV_CLIENT_CONNECT: u32 = 1u32
+/// Event kind raised when a client disconnects.
 pub const EV_CLIENT_DISCONNECT: u32 = 2u32
+/// Event kind raised when a client binds a global.
 pub const EV_GLOBAL_BIND: u32 = 3u32
+/// Event kind raised for a client request.
 pub const EV_REQUEST: u32 = 4u32
+/// Event kind raised when a client object is destroyed.
 pub const EV_OBJ_DESTROY: u32 = 5u32
+/// Event kind raised when shared-memory backing signals SIGBUS.
 pub const EV_SHM_SIGBUS: u32 = 6u32
 
+/// Argument kind for no argument.
 pub const ARG_NONE: u32 = 0u32
+/// Argument kind for a signed integer.
 pub const ARG_INT: u32 = 1u32
+/// Argument kind for an unsigned integer.
 pub const ARG_UINT: u32 = 2u32
+/// Argument kind for a 24.8 fixed-point value.
 pub const ARG_FIXED: u32 = 3u32
+/// Argument kind for a NUL-terminated string.
 pub const ARG_STR: u32 = 4u32
+/// Argument kind for an object reference.
 pub const ARG_OBJ: u32 = 5u32
+/// Argument kind for a newly allocated object id.
 pub const ARG_NEW_ID: u32 = 6u32
+/// Argument kind for an array payload.
 pub const ARG_ARRAY: u32 = 7u32
+/// Argument kind for a file descriptor.
 pub const ARG_FD: u32 = 8u32
 
+/// Wire argument descriptor matching libwayland's event representation.
 @repr(C)
 @derive(Copy)
 pub struct RawArg {
@@ -36,6 +55,7 @@ pub struct RawArg {
     pub _pad: u32
 }
 
+/// Returns a zeroed argument with an invalid file descriptor.
 pub fn RawArg.empty() -> RawArg {
     RawArg {
         kind: 0u32,
@@ -51,6 +71,7 @@ pub fn RawArg.empty() -> RawArg {
     }
 }
 
+/// Builds a signed-integer argument.
 pub fn RawArg.int(v: i32) -> RawArg {
     let a = RawArg.empty()
     a.kind = ARG_INT
@@ -58,6 +79,7 @@ pub fn RawArg.int(v: i32) -> RawArg {
     a
 }
 
+/// Builds an unsigned-integer argument.
 pub fn RawArg.uint(v: u32) -> RawArg {
     let a = RawArg.empty()
     a.kind = ARG_UINT
@@ -65,6 +87,7 @@ pub fn RawArg.uint(v: u32) -> RawArg {
     a
 }
 
+/// Builds a fixed-point argument from its raw 24.8 value.
 pub fn RawArg.fixed_raw(v: i32) -> RawArg {
     let a = RawArg.empty()
     a.kind = ARG_FIXED
@@ -72,6 +95,7 @@ pub fn RawArg.fixed_raw(v: i32) -> RawArg {
     a
 }
 
+/// Builds an object-reference argument.
 pub fn RawArg.obj(id: u64) -> RawArg {
     let a = RawArg.empty()
     a.kind = ARG_OBJ
@@ -79,6 +103,7 @@ pub fn RawArg.obj(id: u64) -> RawArg {
     a
 }
 
+/// Builds a file-descriptor argument.
 pub fn RawArg.fd(fd: i32) -> RawArg {
     let a = RawArg.empty()
     a.kind = ARG_FD
@@ -86,6 +111,34 @@ pub fn RawArg.fd(fd: i32) -> RawArg {
     a
 }
 
+/// Appends a UTF-8 string to payload and returns its string argument descriptor.
+pub fn push_str(mut payload: Vec<u8>, s: str) -> RawArg {
+    let off = payload.len().to_u32()
+    payload.push_str(s)
+    let a = RawArg.empty()
+    a.kind = ARG_STR
+    a.offset = off
+    a.len = payload.len().to_u32() - off
+    a
+}
+
+/// Appends a little-endian u32 array to payload and returns its array argument descriptor.
+pub fn push_u32_array(mut payload: Vec<u8>, vals: [u32]) -> RawArg {
+    let off = payload.len().to_u32()
+    for v in vals {
+        payload.push((v & 0xffu32).to_u8())
+        payload.push(((v >> 8u32) & 0xffu32).to_u8())
+        payload.push(((v >> 16u32) & 0xffu32).to_u8())
+        payload.push(((v >> 24u32) & 0xffu32).to_u8())
+    }
+    let a = RawArg.empty()
+    a.kind = ARG_ARRAY
+    a.offset = off
+    a.len = payload.len().to_u32() - off
+    a
+}
+
+/// Server event record with up to eight argument descriptors.
 @repr(C)
 @derive(Copy)
 pub struct RawEvent {
@@ -101,6 +154,7 @@ pub struct RawEvent {
     pub args: [RawArg; 8]
 }
 
+/// Returns an all-zero event record.
 pub fn RawEvent.zero() -> RawEvent {
     RawEvent {
         kind: 0u32,
@@ -116,6 +170,7 @@ pub fn RawEvent.zero() -> RawEvent {
     }
 }
 
+/// Capability mask and process credentials for a connected client.
 @repr(C)
 @derive(Copy)
 pub struct ClientCreds {
@@ -125,6 +180,7 @@ pub struct ClientCreds {
     pub gid: u32
 }
 
+/// Metadata describing a copied shared-memory buffer region.
 @repr(C)
 @derive(Copy)
 pub struct ShmCopyMeta {
@@ -136,13 +192,15 @@ pub struct ShmCopyMeta {
     pub data_len: u32
 }
 
+/// Owned event record plus the payload bytes referenced by its arguments.
 pub struct WlEvent {
     pub raw: RawEvent
     pub payload: Vec<u8>
 }
 
+/// Returns argument idx as a UTF-8 string, or empty on out-of-range or invalid bounds.
 pub fn WlEvent.arg_str(e: WlEvent, idx: u64) -> str {
-    if idx >= e.raw.arg_count.to_u64() { return "" }
+    if idx >= e.raw.arg_count.to_u64() || idx >= 8u64 { return "" }
     let a = e.raw.args[idx]
     let start = a.offset.to_u64()
     let end = start + a.len.to_u64()
@@ -150,8 +208,9 @@ pub fn WlEvent.arg_str(e: WlEvent, idx: u64) -> str {
     std.text.from_utf8_slice(e.payload.view_of()[start..end]) ?? ""
 }
 
+/// Returns argument idx as raw bytes, or an empty vector on out-of-range or invalid bounds.
 pub fn WlEvent.arg_bytes(e: WlEvent, idx: u64) -> Vec<u8> {
-    if idx >= e.raw.arg_count.to_u64() { return [] }
+    if idx >= e.raw.arg_count.to_u64() || idx >= 8u64 { return [] }
     let a = e.raw.args[idx]
     let start = a.offset.to_u64()
     let end = start + a.len.to_u64()

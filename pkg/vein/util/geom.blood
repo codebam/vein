@@ -50,7 +50,7 @@ pub fn SizeI32.is_empty(s: SizeI32) -> bool {
     s.w <= 0i32 || s.h <= 0i32
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Default)
 pub struct RectI32 {
     pub x: i32
     pub y: i32
@@ -344,6 +344,20 @@ pub fn Transform.transform_rect_in(t: Transform, r: RectI32, bounds: SizeI32) ->
     }
 }
 
+/// Floor division of two signed 64-bit integers.
+pub fn div_floor_i64(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a % b
+    if r != 0i64 && ((r < 0i64) != (b < 0i64)) { q - 1i64 } else { q }
+}
+
+/// Ceiling division of two signed 64-bit integers.
+pub fn div_ceil_i64(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a % b
+    if r != 0i64 && ((r < 0i64) == (b < 0i64)) { q + 1i64 } else { q }
+}
+
 /// Apply integer buffer scale down-conversion (buffer px -> logical surface coords, ceil).
 pub fn scale_rect_down(r: RectI32, scale: i32) -> RectI32 {
     if r.is_empty() { return RectI32.empty() }
@@ -352,10 +366,10 @@ pub fn scale_rect_down(r: RectI32, scale: i32) -> RectI32 {
     let y0 = r.y.to_i64()
     let x1 = x0 + r.w.to_i64()
     let y1 = y0 + r.h.to_i64()
-    let lx0 = x0 / s
-    let ly0 = y0 / s
-    let lx1 = (x1 + s - 1i64) / s
-    let ly1 = (y1 + s - 1i64) / s
+    let lx0 = div_floor_i64(x0, s)
+    let ly0 = div_floor_i64(y0, s)
+    let lx1 = div_ceil_i64(x1, s)
+    let ly1 = div_ceil_i64(y1, s)
     RectI32 {
         x: clamp_i64(lx0, std.i32.MIN.to_i64(), std.i32.MAX.to_i64()).to_i32(),
         y: clamp_i64(ly0, std.i32.MIN.to_i64(), std.i32.MAX.to_i64()).to_i32(),
