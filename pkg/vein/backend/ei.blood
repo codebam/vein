@@ -57,6 +57,9 @@ pub const EI_DEV_REQ_START_EMULATING: u32 = 1u32
 pub const EI_DEV_REQ_STOP_EMULATING: u32 = 2u32
 pub const EI_DEV_REQ_FRAME: u32 = 3u32
 
+// Maximum inbound frame / receive buffer size (64 KiB).
+pub const EI_MAX_RECV_BUF: u64 = 65536u64
+
 // Opcodes: ei_keyboard / ei_pointer / ei_button / ei_scroll / ei_touchscreen
 pub const EI_KBD_EV_MODIFIERS: u32 = 2u32
 pub const EI_KBD_REQ_KEY: u32 = 1u32
@@ -426,12 +429,18 @@ pub fn EiServer.handle_message(mut s: EiServer, hdr: EiHeader, payload: [u8]) {
         }
     } else if hdr.object_id == s.seat_id {
         if hdr.opcode == EI_SEAT_REQ_BIND {
-            let requested = (ei_read_u64(payload, 0u64) ?? 0u64).to_u32()
-            // Strictly intersect with granted_devices.
-            let allowed = requested & s.granted_devices
-            s.bound_caps = allowed
-            if allowed != 0u32 {
-                s.emit_device_interfaces(allowed)
+            let raw_mask = ei_read_u64(payload, 0u64) ?? 0u64
+            if (raw_mask >> 32u64) != 0u64 {
+                // Reject masks with nonzero upper 32 bits rather than truncating caps.
+                s.bound_caps = 0u32
+            } else {
+                let requested = raw_mask.to_u32()
+                // Strictly intersect with granted_devices.
+                let allowed = requested & s.granted_devices
+                s.bound_caps = allowed
+                if allowed != 0u32 {
+                    s.emit_device_interfaces(allowed)
+                }
             }
         }
     } else if hdr.object_id == s.device_id {
@@ -448,37 +457,37 @@ pub fn EiServer.handle_message(mut s: EiServer, hdr: EiHeader, payload: [u8]) {
             s.last_serial = serial
             s.events.push(EiInputEvent.Frame { serial, timestamp_usec: ts })
         }
-    } else if hdr.object_id == s.ptr_id && (s.bound_caps & EI_CAP_POINTER) != 0u32 {
+    } else if hdr.object_id == s.ptr_id && s.emulating && (s.bound_caps & EI_CAP_POINTER) != 0u32 {
         if hdr.opcode == EI_PTR_REQ_MOTION_REL {
             let dx = ei_read_f32(payload, 0u64) ?? 0.0f32
             let dy = ei_read_f32(payload, 4u64) ?? 0.0f32
             s.events.push(EiInputEvent.PointerMotion { dx, dy })
         }
-    } else if hdr.object_id == s.ptr_abs_id && (s.bound_caps & EI_CAP_POINTER_ABS) != 0u32 {
+    } else if hdr.object_id == s.ptr_abs_id && s.emulating && (s.bound_caps & EI_CAP_POINTER_ABS) != 0u32 {
         if hdr.opcode == EI_PTR_ABS_REQ_MOTION_ABS {
             let x = ei_read_f32(payload, 0u64) ?? 0.0f32
             let y = ei_read_f32(payload, 4u64) ?? 0.0f32
             s.events.push(EiInputEvent.PointerAbs { x, y })
         }
-    } else if hdr.object_id == s.btn_id && (s.bound_caps & EI_CAP_BUTTON) != 0u32 {
+    } else if hdr.object_id == s.btn_id && s.emulating && (s.bound_caps & EI_CAP_BUTTON) != 0u32 {
         if hdr.opcode == EI_BTN_REQ_BUTTON {
             let code = ei_read_u32(payload, 0u64) ?? 0u32
             let state = ei_read_u32(payload, 4u64) ?? 0u32
             s.events.push(EiInputEvent.Button { code, pressed: state != 0u32 })
         }
-    } else if hdr.object_id == s.scroll_id && (s.bound_caps & EI_CAP_SCROLL) != 0u32 {
+    } else if hdr.object_id == s.scroll_id && s.emulating && (s.bound_caps & EI_CAP_SCROLL) != 0u32 {
         if hdr.opcode == EI_SCR_REQ_SCROLL {
             let dx = ei_read_f32(payload, 0u64) ?? 0.0f32
             let dy = ei_read_f32(payload, 4u64) ?? 0.0f32
             s.events.push(EiInputEvent.Scroll { dx, dy })
         }
-    } else if hdr.object_id == s.kbd_id && (s.bound_caps & EI_CAP_KEYBOARD) != 0u32 {
+    } else if hdr.object_id == s.kbd_id && s.emulating && (s.bound_caps & EI_CAP_KEYBOARD) != 0u32 {
         if hdr.opcode == EI_KBD_REQ_KEY {
             let keycode = ei_read_u32(payload, 0u64) ?? 0u32
             let state = ei_read_u32(payload, 4u64) ?? 0u32
             s.events.push(EiInputEvent.Key { keycode, pressed: state != 0u32 })
         }
-    } else if hdr.object_id == s.touch_id && (s.bound_caps & EI_CAP_TOUCHSCREEN) != 0u32 {
+    } else if hdr.object_id == s.touch_id && s.emulating && (s.bound_caps & EI_CAP_TOUCHSCREEN) != 0u32 {
         if hdr.opcode == EI_TCH_REQ_DOWN {
             let tid = ei_read_u32(payload, 0u64) ?? 0u32
             let x = ei_read_f32(payload, 4u64) ?? 0.0f32
@@ -496,23 +505,51 @@ pub fn EiServer.handle_message(mut s: EiServer, hdr: EiHeader, payload: [u8]) {
     }
 }
 
+priv fn EiServer.fail_inbound(mut s: EiServer) {
+    s.recv_buf = []
+    s.emulating = false
+    s.bound_caps = 0u32
+    s.events.push(.Disconnected)
+}
+
 pub fn EiServer.feed_bytes(mut s: EiServer, chunk: [u8]) {
-    for b in chunk { s.recv_buf.push(b) }
-    let consumed: u64 = 0u64
+    // Buffer at most one frame at a time, capped at EI_MAX_RECV_BUF bytes, and
+    // disconnect on invalid or oversized declared lengths before buffering bodies.
+    let pos: u64 = 0u64
     loop {
-        let view = s.recv_buf.view_of()[consumed..s.recv_buf.len()]
-        if ei_parse_header(view, 0u64) is .Some(hdr) {
-            let mlen = hdr.length.to_u64()
-            let payload = view[16..mlen]
-            s.handle_message(hdr, payload)
-            consumed += mlen
+        let buf_len = s.recv_buf.len()
+        if buf_len < 16u64 {
+            if pos >= chunk.len() { break }
+            let need = 16u64 - buf_len
+            let take = std.num.min(need, chunk.len() - pos)
+            for i in 0..take {
+                s.recv_buf.push(chunk[pos + i])
+            }
+            pos += take
         } else {
-            break
+            let mlen = (ei_read_u32(s.recv_buf.view_of(), 8u64) ?? 0u32).to_u64()
+            if mlen < 16u64 || mlen > EI_MAX_RECV_BUF {
+                s.fail_inbound()
+                return
+            } else if buf_len >= mlen {
+                if ei_parse_header(s.recv_buf.view_of(), 0u64) is .Some(hdr) {
+                    let payload = s.recv_buf.view_of()[16..mlen].to_vec()
+                    s.handle_message(hdr, payload.view_of())
+                    s.recv_buf.clear()
+                } else {
+                    s.fail_inbound()
+                    return
+                }
+            } else {
+                if pos >= chunk.len() { break }
+                let need_body = mlen - buf_len
+                let take_body = std.num.min(need_body, chunk.len() - pos)
+                for i in 0..take_body {
+                    s.recv_buf.push(chunk[pos + i])
+                }
+                pos += take_body
+            }
         }
-    }
-    if consumed > 0u64 {
-        let rest = s.recv_buf.view_of()[consumed..s.recv_buf.len()].to_vec()
-        s.recv_buf = move rest
     }
 }
 

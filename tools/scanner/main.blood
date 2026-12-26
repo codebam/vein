@@ -1,15 +1,93 @@
 namespace vein.scanner
 
-priv fn dedup_append(mut all_ifaces: Vec<Interface>, mut seen: Map<str, u64>, move proto: Protocol) {
+priv fn opt_str_eq(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => x == y,
+            .None => false,
+        },
+        .None => b is .None,
+    }
+}
+
+priv fn arg_eq(a: Arg, b: Arg) -> bool {
+    a.name == b.name
+        && a.kind == b.kind
+        && opt_str_eq(a.iface, b.iface)
+        && a.allow_null == b.allow_null
+        && opt_str_eq(a.enum_name, b.enum_name)
+}
+
+priv fn msg_eq(a: Message, b: Message) -> bool {
+    if a.name != b.name
+        || a.opcode != b.opcode
+        || a.is_destructor != b.is_destructor
+        || a.since != b.since
+        || a.args.len() != b.args.len() {
+        return false
+    }
+    for i in 0..a.args.len() {
+        if !arg_eq(a.args[i], b.args[i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn enum_eq(a: EnumDef, b: EnumDef) -> bool {
+    if a.name != b.name || a.bitfield != b.bitfield || a.entries.len() != b.entries.len() {
+        return false
+    }
+    for i in 0..a.entries.len() {
+        let ea = a.entries[i]
+        let eb = b.entries[i]
+        if ea.name != eb.name || ea.value != eb.value || ea.since != eb.since {
+            return false
+        }
+    }
+    true
+}
+
+priv fn iface_eq(a: Interface, b: Interface) -> bool {
+    if a.name != b.name
+        || a.version != b.version
+        || a.requests.len() != b.requests.len()
+        || a.events.len() != b.events.len()
+        || a.enums.len() != b.enums.len() {
+        return false
+    }
+    for i in 0..a.requests.len() {
+        if !msg_eq(a.requests[i], b.requests[i]) {
+            return false
+        }
+    }
+    for i in 0..a.events.len() {
+        if !msg_eq(a.events[i], b.events[i]) {
+            return false
+        }
+    }
+    for i in 0..a.enums.len() {
+        if !enum_eq(a.enums[i], b.enums[i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn dedup_append(mut all_ifaces: Vec<Interface>, mut seen: Map<str, u64>, move proto: Protocol) fails { ScanError } {
     for iface in move proto.interfaces {
-        if !seen.contains_str(iface.name) {
+        if seen.get_cloned(iface.name) is .Some(idx) {
+            if !iface_eq(all_ifaces[idx], iface) {
+                fail ScanError.InvalidProtocol { msg: "conflicting duplicate interface: ${iface.name}" }
+            }
+        } else {
             seen.insert(iface.name.clone(), all_ifaces.len())
             all_ifaces.push(move iface)
         }
     }
 }
 
-pub fn generate_files(xml_paths: [str], c_header_path: str, c_source_path: str, blood_path: str) -> u64 needs { std.sys.Fs } fails { ScanError } {
+pub fn load_interfaces(xml_paths: [str]) -> Vec<Interface> needs { std.sys.Fs } fails { ScanError } {
     let all_ifaces: Vec<Interface> = []
     let seen: Map<str, u64> = Map.new()
 
@@ -20,43 +98,143 @@ pub fn generate_files(xml_paths: [str], c_header_path: str, c_source_path: str, 
             std.sys.IoError { path, .. } => fail ScanError.Io { msg: "failed reading $path" },
         }
         let proto = parse_protocol(bytes.view_of())?
-        dedup_append(mut all_ifaces, mut seen, move proto)
+        dedup_append(mut all_ifaces, mut seen, move proto)?
     }
+    all_ifaces
+}
+
+priv fn write_text_atomic(path: str, text: str) needs { std.sys.Fs } fails { ScanError } {
+    let bytes: [u8] = text
+    try {
+        std.sys.Fs.write_atomic(path, bytes)?
+    } catch {
+        std.sys.IoError { path, .. } => fail ScanError.Io { msg: "failed writing $path" },
+    }
+}
+
+pub fn generate_files(xml_paths: [str], c_header_path: str, c_source_path: str, blood_path: str) -> u64 needs { std.sys.Fs } fails { ScanError } {
+    let all_ifaces = load_interfaces(xml_paths)?
 
     let h = emit_c_header(all_ifaces.view_of())
     let c = emit_c_source(all_ifaces.view_of())
     let b = emit_blood_protocols(all_ifaces.view_of())
 
-    try {
-        std.sys.write_text(c_header_path, h)?
-        std.sys.write_text(c_source_path, c)?
-        std.sys.write_text(blood_path, b)?
-    } catch {
-        std.sys.IoError { path, .. } => fail ScanError.Io { msg: "failed writing $path" },
-    }
+    write_text_atomic(c_header_path, h)?
+    write_text_atomic(c_source_path, c)?
+    write_text_atomic(blood_path, b)?
     all_ifaces.len()
+}
+
+priv fn check_output(path: str, expected: str, mut drift: Vec<str>) needs { std.sys.Fs } fails { ScanError } {
+    let exists = try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { path, .. } => fail ScanError.Io { msg: "failed checking $path" },
+    }
+    if !exists {
+        drift.push(path.clone())
+        return
+    }
+    let existing = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { path, .. } => fail ScanError.Io { msg: "failed reading $path" },
+    }
+    let want: [u8] = expected
+    if !std.bytes.eq(existing.view_of(), want) {
+        drift.push(path.clone())
+    }
+}
+
+pub fn check_files(xml_paths: [str], c_header_path: str, c_source_path: str, blood_path: str) -> Vec<str> needs { std.sys.Fs } fails { ScanError } {
+    let all_ifaces = load_interfaces(xml_paths)?
+
+    let h = emit_c_header(all_ifaces.view_of())
+    let c = emit_c_source(all_ifaces.view_of())
+    let b = emit_blood_protocols(all_ifaces.view_of())
+
+    let drift: Vec<str> = []
+    check_output(c_header_path, h, mut drift)?
+    check_output(c_source_path, c, mut drift)?
+    check_output(blood_path, b, mut drift)?
+    drift
+}
+
+priv fn help_text() -> str {
+    let s: str = "vein-scanner — generate vein Wayland protocol bindings\n\nUsage:\n  vein-scanner [--check] <out.h> <out.c> <out.blood> <proto1.xml> ...\n\nOptions:\n  --help, -h   show this help and exit\n  --check      verify the outputs match generated content without writing;\n               exits non-zero if any output is missing or differs\n\nOutputs are written atomically via sibling temporary files and renames.\n"
+    s
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() < 4u64 {
-        std.sys.Stdio.eprintln("usage: vein-scanner <out.h> <out.c> <out.blood> <proto1.xml> ...")
+    let want_help: bool = false
+    let want_check: bool = false
+    let positional: Vec<str> = []
+    for i in 0..args.len() {
+        let a = args[i]
+        if a == "--help" || a == "-h" {
+            want_help = true
+        } else if a == "--check" {
+            want_check = true
+        } else {
+            positional.push(args[i].clone())
+        }
+    }
+    if want_help {
+        return try {
+            std.sys.Stdio.write_out(help_text())?
+            0u8
+        } catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("vein.scanner error: stdio output failed for $path")
+                1u8
+            },
+        }
+    }
+    if positional.len() < 4u64 {
+        std.sys.Stdio.eprintln("usage: vein-scanner [--check] <out.h> <out.c> <out.blood> <proto1.xml> ...")
+        std.sys.Stdio.eprintln("try 'vein-scanner --help' for details")
         return 2u8
     }
-    let out_h = args[0].clone()
-    let out_c = args[1].clone()
-    let out_b = args[2].clone()
+    let out_h = positional[0].clone()
+    let out_c = positional[1].clone()
+    let out_b = positional[2].clone()
     let xmls: Vec<str> = []
-    for i in 3..args.len() {
-        xmls.push(args[i].clone())
+    for i in 3..positional.len() {
+        xmls.push(positional[i].clone())
     }
     try {
-        let count = generate_files(xmls.view_of(), out_h, out_c, out_b)?
-        let _ = try { std.sys.Stdio.write_out("vein.scanner: generated ${count} interfaces\n")?; 0u8 } catch { _ => 0u8 }
-        0u8
+        if want_check {
+            let drift = check_files(xmls.view_of(), out_h, out_c, out_b)?
+            if drift.len() == 0u64 {
+                std.sys.Stdio.write_out("vein.scanner: outputs up to date\n")?
+                0u8
+            } else {
+                for p in drift {
+                    std.sys.Stdio.eprintln("vein.scanner: drift detected: $p")
+                }
+                1u8
+            }
+        } else {
+            let count = generate_files(xmls.view_of(), out_h, out_c, out_b)?
+            std.sys.Stdio.write_out("vein.scanner: generated ${count} interfaces\n")?
+            0u8
+        }
     } catch {
-        e => {
-            std.sys.Stdio.eprintln("vein.scanner error: $e")
+        ScanError.Xml { msg } => {
+            std.sys.Stdio.eprintln("vein.scanner error: xml: $msg")
+            1u8
+        },
+        ScanError.Io { msg } => {
+            std.sys.Stdio.eprintln("vein.scanner error: io: $msg")
+            1u8
+        },
+        ScanError.InvalidProtocol { msg } => {
+            std.sys.Stdio.eprintln("vein.scanner error: protocol: $msg")
+            1u8
+        },
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("vein.scanner error: stdio output failed for $path")
             1u8
         },
     }

@@ -29,6 +29,7 @@ pub struct SessionLockState {
     pub focused_client_id: u64
     pub focused_surface_id: u64
     pub focus_serial: u32
+    pub buffered_surfaces: Vec<u64>
 }
 
 pub fn SessionLockState.new() -> SessionLockState {
@@ -45,6 +46,7 @@ pub fn SessionLockState.new() -> SessionLockState {
         focused_client_id: 0u64,
         focused_surface_id: 0u64,
         focus_serial: 1u32,
+        buffered_surfaces: [],
     }
 }
 
@@ -241,6 +243,10 @@ pub fn SessionLockState.handle_event_with_checks(
     surface_has_buffer: bool,
 ) -> bool needs { vein.VeinSys } {
     let r = ev.raw
+    if r.kind == vein.wl.EV_CLIENT_DISCONNECT {
+        let _ = s.on_client_disconnect(r.client_id)
+        return false
+    }
     if r.kind != vein.wl.EV_REQUEST {
         return false
     }
@@ -439,10 +445,64 @@ pub fn SessionLockState.handle_event_with_checks(
     false
 }
 
+priv fn lock_surface_has_role(s: SessionLockState, space: vein.desktop.Space, surf_id: u64) -> bool {
+    for w in space.windows {
+        if w.surface_id == surf_id { return true }
+    }
+    for lm in space.layer_maps {
+        for ls in lm.layers {
+            if ls.surface_id == surf_id { return true }
+        }
+    }
+    for p in space.popups.popups {
+        if p.surface_id == surf_id { return true }
+    }
+    for ls in s.surfaces {
+        if ls.surface_id == surf_id { return true }
+    }
+    for ls in s.stale_surfaces {
+        if ls.surface_id == surf_id { return true }
+    }
+    false
+}
+
+priv fn lock_surface_has_buffer(s: SessionLockState, space: vein.desktop.Space, surf_id: u64) -> bool {
+    if s.buffered_surfaces.contains(surf_id) { return true }
+    for w in space.windows {
+        if w.surface_id == surf_id && w.mapped { return true }
+    }
+    for lm in space.layer_maps {
+        for ls in lm.layers {
+            if ls.surface_id == surf_id && ls.mapped { return true }
+        }
+    }
+    for p in space.popups.popups {
+        if p.surface_id == surf_id && p.mapped { return true }
+    }
+    false
+}
+
 pub fn SessionLockState.handle_event(
     mut s: SessionLockState,
     ev: vein.wl.WlEvent,
     mut space: vein.desktop.Space,
 ) -> bool needs { vein.VeinSys } {
-    s.handle_event_with_checks(ev, mut space, false, false)
+    let r = ev.raw
+    if r.kind == vein.wl.EV_REQUEST && r.iface_idx == vein.proto.IFACE_WL_SURFACE {
+        if r.opcode == vein.proto.REQ_WL_SURFACE_ATTACH {
+            let buf_id = r.args[0].obj_id
+            s.buffered_surfaces.retain { id => id != r.obj_id }
+            if buf_id != 0u64 {
+                s.buffered_surfaces.push(r.obj_id)
+            }
+        } else if r.opcode == vein.proto.REQ_WL_SURFACE_DESTROY {
+            s.buffered_surfaces.retain { id => id != r.obj_id }
+        }
+    } else if r.kind == vein.wl.EV_OBJ_DESTROY {
+        s.buffered_surfaces.retain { id => id != r.obj_id }
+    }
+    let surf_id = r.args[1].obj_id
+    let has_role = lock_surface_has_role(s, space, surf_id)
+    let has_buf = lock_surface_has_buffer(s, space, surf_id)
+    s.handle_event_with_checks(ev, mut space, has_role, has_buf)
 }

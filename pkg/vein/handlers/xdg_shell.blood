@@ -13,6 +13,7 @@ pub struct XdgSurfaceRecord {
     pub window_id: u64
     pub pending_serial: u32
     pub acked_serial: u32
+    pub sent_serials: Vec<u32>
     pub geometry: vein.desktop.Rect
     pub has_role: bool
 }
@@ -65,10 +66,30 @@ pub struct ExportedToplevelRecord {
     pub handle: str
 }
 
+pub struct XdgDialogRecord {
+    pub obj_id: u64
+    pub client_id: u64
+    pub toplevel_obj_id: u64
+    pub surface_id: u64
+    pub modal: bool
+}
+
+pub struct XdgDecorationRecord {
+    pub obj_id: u64
+    pub client_id: u64
+    pub toplevel_obj_id: u64
+    pub surface_id: u64
+    pub mode: u32
+    pub client_requested_mode: u32
+    pub orphaned: bool
+}
+
 pub struct ToplevelIconRecord {
     pub obj_id: u64
     pub name: str
     pub buffer_count: u32
+    pub buffer_ids: Vec<u64>
+    pub buffer_destroyed: bool
     pub immutable: bool
 }
 
@@ -78,12 +99,16 @@ pub struct XdgShellState {
     pub next_token_id: u64
     pub last_ping_serial: u32
     pub last_pong_serial: u32
+    pub last_error_code: u32
+    pub last_error_count: u32
     pub bell_count: u64
     pub last_bell_surface: u64
     pub surfaces: Vec<XdgSurfaceRecord>
     pub toplevels: Vec<XdgToplevelRecord>
     pub positioners: Vec<XdgPositionerRecord>
     pub popups: Vec<XdgPopupRecord>
+    pub dialogs: Vec<XdgDialogRecord>
+    pub decorations: Vec<XdgDecorationRecord>
     pub tokens: Vec<ActivationTokenRecord>
     pub exports: Vec<ExportedToplevelRecord>
     pub icons: Vec<ToplevelIconRecord>
@@ -96,16 +121,26 @@ pub fn XdgShellState.new() -> XdgShellState {
         next_token_id: 1u64,
         last_ping_serial: 0u32,
         last_pong_serial: 0u32,
+        last_error_code: 0u32,
+        last_error_count: 0u32,
         bell_count: 0u64,
         last_bell_surface: 0u64,
         surfaces: [],
         toplevels: [],
         positioners: [],
         popups: [],
+        dialogs: [],
+        decorations: [],
         tokens: [],
         exports: [],
         icons: [],
     }
+}
+
+priv fn XdgShellState.note_error(mut s: XdgShellState, obj_id: u64, code: u32, msg: str) needs { vein.VeinSys } {
+    s.last_error_code = code
+    s.last_error_count += 1u32
+    vein.wl.post_error(obj_id, code, msg)
 }
 
 priv fn xdg_push_str(mut payload: Vec<u8>, s: str) -> vein.wl.RawArg {
@@ -162,6 +197,7 @@ pub fn XdgShellState.configure_toplevel(
     for i in 0..s.surfaces.len() {
         if s.surfaces[i].obj_id == xdg_surface_obj {
             s.surfaces[i].pending_serial = serial
+            s.surfaces[i].sent_serials.push(serial)
         }
     }
     vein.wl.post_event(xdg_surface_obj, vein.proto.EV_XDG_SURFACE_CONFIGURE, [vein.wl.RawArg.uint(serial)], [])
@@ -188,6 +224,22 @@ pub fn XdgShellState.handle_event(
     mut space: vein.desktop.Space,
 ) -> bool needs { vein.VeinSys } {
     let r = ev.raw
+
+    if r.kind == vein.wl.EV_OBJ_DESTROY {
+        if r.iface_idx == vein.proto.IFACE_WL_BUFFER {
+            for i in 0..s.icons.len() {
+                for b in 0..s.icons[i].buffer_ids.len() {
+                    if s.icons[i].buffer_ids[b] == r.obj_id {
+                        let icon_obj = s.icons[i].obj_id
+                        s.icons[i].buffer_destroyed = true
+                        s.note_error(icon_obj, vein.proto.ENUM_XDG_TOPLEVEL_ICON_V1_ERROR_NO_BUFFER, "icon buffer destroyed")
+                    }
+                }
+            }
+            return true
+        }
+        return false
+    }
 
     if r.kind == vein.wl.EV_GLOBAL_BIND {
         if r.iface_idx == vein.proto.IFACE_ORG_KDE_KWIN_SERVER_DECORATION_MANAGER {
@@ -222,12 +274,23 @@ pub fn XdgShellState.handle_event(
                 window_id: 0u64,
                 pending_serial: 0u32,
                 acked_serial: 0u32,
+                sent_serials: [],
                 geometry: vein.desktop.Rect.new(0i32, 0i32, 0i32, 0i32),
                 has_role: false,
             })
         } else if r.opcode == vein.proto.REQ_XDG_WM_BASE_PONG {
             s.last_pong_serial = r.args[0].u
         } else if r.opcode == vein.proto.REQ_XDG_WM_BASE_DESTROY {
+            let has_live = false
+            for i in 0..s.surfaces.len() {
+                if s.surfaces[i].wm_base_id == r.obj_id {
+                    has_live = true
+                }
+            }
+            if has_live {
+                s.note_error(r.obj_id, vein.proto.ENUM_XDG_WM_BASE_ERROR_DEFUNCT_SURFACES, "xdg_wm_base has defunct surfaces")
+                return true
+            }
             vein.wl.destroy_resource(r.obj_id)
         }
         return true
@@ -238,14 +301,14 @@ pub fn XdgShellState.handle_event(
             if s.positioners[i].obj_id == r.obj_id {
                 if r.opcode == vein.proto.REQ_XDG_POSITIONER_SET_SIZE {
                     if r.args[0].i <= 0i32 || r.args[1].i <= 0i32 {
-                        vein.wl.post_error(r.obj_id, vein.proto.ENUM_XDG_POSITIONER_ERROR_INVALID_INPUT, "invalid positioner size")
+                        s.note_error(r.obj_id, vein.proto.ENUM_XDG_POSITIONER_ERROR_INVALID_INPUT, "invalid positioner size")
                         return true
                     }
                     s.positioners[i].state.width = r.args[0].i
                     s.positioners[i].state.height = r.args[1].i
                 } else if r.opcode == vein.proto.REQ_XDG_POSITIONER_SET_ANCHOR_RECT {
                     if r.args[2].i < 0i32 || r.args[3].i < 0i32 {
-                        vein.wl.post_error(r.obj_id, vein.proto.ENUM_XDG_POSITIONER_ERROR_INVALID_INPUT, "invalid anchor rect")
+                        s.note_error(r.obj_id, vein.proto.ENUM_XDG_POSITIONER_ERROR_INVALID_INPUT, "invalid anchor rect")
                         return true
                     }
                     s.positioners[i].state.anchor_rect = vein.desktop.Rect.new(r.args[0].i, r.args[1].i, r.args[2].i, r.args[3].i)
@@ -280,7 +343,7 @@ pub fn XdgShellState.handle_event(
             if s.surfaces[i].obj_id == r.obj_id {
                 if r.opcode == vein.proto.REQ_XDG_SURFACE_GET_TOPLEVEL {
                     if s.surfaces[i].has_role {
-                        vein.wl.post_error(r.obj_id, vein.proto.ENUM_XDG_SURFACE_ERROR_ALREADY_CONSTRUCTED, "xdg_surface already has role")
+                        s.note_error(r.obj_id, vein.proto.ENUM_XDG_SURFACE_ERROR_ALREADY_CONSTRUCTED, "xdg_surface already has role")
                         return true
                     }
                     let wid = s.next_window_id
@@ -310,6 +373,10 @@ pub fn XdgShellState.handle_event(
                     XdgShellState.send_wm_capabilities(r.new_obj_id)
                     let _ = s.configure_toplevel(r.new_obj_id, r.obj_id, 0i32, 0i32, [])
                 } else if r.opcode == vein.proto.REQ_XDG_SURFACE_GET_POPUP {
+                    if s.surfaces[i].has_role {
+                        s.note_error(r.obj_id, vein.proto.ENUM_XDG_SURFACE_ERROR_ALREADY_CONSTRUCTED, "xdg_surface already has role")
+                        return true
+                    }
                     let parent_xdg = r.args[1].obj_id
                     let pos_id = r.args[2].obj_id
                     let pos_state = vein.desktop.PositionerState.new()
@@ -358,10 +425,11 @@ pub fn XdgShellState.handle_event(
                     let serial = s.next_serial
                     s.next_serial += 1u32
                     s.surfaces[i].pending_serial = serial
+                    s.surfaces[i].sent_serials.push(serial)
                     vein.wl.post_event(r.obj_id, vein.proto.EV_XDG_SURFACE_CONFIGURE, [vein.wl.RawArg.uint(serial)], [])
                 } else if r.opcode == vein.proto.REQ_XDG_SURFACE_SET_WINDOW_GEOMETRY {
                     if r.args[2].i <= 0i32 || r.args[3].i <= 0i32 {
-                        vein.wl.post_error(r.obj_id, vein.proto.ENUM_XDG_SURFACE_ERROR_INVALID_SIZE, "invalid window geometry")
+                        s.note_error(r.obj_id, vein.proto.ENUM_XDG_SURFACE_ERROR_INVALID_SIZE, "invalid window geometry")
                         return true
                     }
                     let g = vein.desktop.Rect.new(r.args[0].i, r.args[1].i, r.args[2].i, r.args[3].i)
@@ -373,7 +441,34 @@ pub fn XdgShellState.handle_event(
                         }
                     }
                 } else if r.opcode == vein.proto.REQ_XDG_SURFACE_ACK_CONFIGURE {
-                    s.surfaces[i].acked_serial = r.args[0].u
+                    let serial = r.args[0].u
+                    let found = false
+                    let cut: u64 = 0u64
+                    let total = s.surfaces[i].sent_serials.len()
+                    for j in 0..total {
+                        if s.surfaces[i].sent_serials[j] == serial {
+                            found = true
+                            cut = j + 1u64
+                        }
+                    }
+                    if !found && total == 0u64 && serial != 0u32
+                        && serial == s.surfaces[i].pending_serial
+                        && s.surfaces[i].acked_serial != serial {
+                        found = true
+                        cut = 0u64
+                    }
+                    if !found {
+                        s.note_error(r.obj_id, vein.proto.ENUM_XDG_SURFACE_ERROR_INVALID_SERIAL, "invalid configure serial")
+                        return true
+                    }
+                    let kept: Vec<u32> = []
+                    for j in 0..total {
+                        if j >= cut {
+                            kept.push(s.surfaces[i].sent_serials[j])
+                        }
+                    }
+                    s.surfaces[i].sent_serials = kept
+                    s.surfaces[i].acked_serial = serial
                 } else if r.opcode == vein.proto.REQ_XDG_SURFACE_DESTROY {
                     s.surfaces.retain { x => x.obj_id != r.obj_id }
                     vein.wl.destroy_resource(r.obj_id)
@@ -403,11 +498,31 @@ pub fn XdgShellState.handle_event(
                 } else if r.opcode == vein.proto.REQ_XDG_TOPLEVEL_SET_PARENT {
                     s.toplevels[i].parent_toplevel_id = r.args[0].obj_id
                 } else if r.opcode == vein.proto.REQ_XDG_TOPLEVEL_SET_MIN_SIZE {
+                    if r.args[0].i < 0i32 || r.args[1].i < 0i32 {
+                        s.note_error(r.obj_id, vein.proto.ENUM_XDG_TOPLEVEL_ERROR_INVALID_SIZE, "negative minimum size")
+                        return true
+                    }
                     s.toplevels[i].min_w = r.args[0].i
                     s.toplevels[i].min_h = r.args[1].i
+                    for w in 0..space.windows.len() {
+                        if space.windows[w].id == wid {
+                            space.windows[w].min_width = r.args[0].i
+                            space.windows[w].min_height = r.args[1].i
+                        }
+                    }
                 } else if r.opcode == vein.proto.REQ_XDG_TOPLEVEL_SET_MAX_SIZE {
+                    if r.args[0].i < 0i32 || r.args[1].i < 0i32 {
+                        s.note_error(r.obj_id, vein.proto.ENUM_XDG_TOPLEVEL_ERROR_INVALID_SIZE, "negative maximum size")
+                        return true
+                    }
                     s.toplevels[i].max_w = r.args[0].i
                     s.toplevels[i].max_h = r.args[1].i
+                    for w in 0..space.windows.len() {
+                        if space.windows[w].id == wid {
+                            space.windows[w].max_width = r.args[0].i
+                            space.windows[w].max_height = r.args[1].i
+                        }
+                    }
                 } else if r.opcode == vein.proto.REQ_XDG_TOPLEVEL_SET_MAXIMIZED {
                     s.toplevels[i].maximized = true
                     for w in 0..space.windows.len() {
@@ -435,6 +550,12 @@ pub fn XdgShellState.handle_event(
                     }
                 } else if r.opcode == vein.proto.REQ_XDG_TOPLEVEL_DESTROY {
                     space.remove_window(wid)
+                    for d in 0..s.decorations.len() {
+                        if s.decorations[d].toplevel_obj_id == r.obj_id {
+                            s.decorations[d].orphaned = true
+                        }
+                    }
+                    s.dialogs.retain { d => d.toplevel_obj_id != r.obj_id }
                     s.toplevels.retain { t => t.obj_id != r.obj_id }
                     vein.wl.destroy_resource(r.obj_id)
                 }
@@ -495,11 +616,75 @@ pub fn XdgShellState.handle_event(
     if r.iface_idx == vein.proto.IFACE_XDG_WM_DIALOG_V1 {
         if r.opcode == vein.proto.REQ_XDG_WM_DIALOG_V1_DESTROY {
             vein.wl.destroy_resource(r.obj_id)
+        } else if r.opcode == vein.proto.REQ_XDG_WM_DIALOG_V1_GET_XDG_DIALOG {
+            let tl_id = r.args[1].obj_id
+            let already = false
+            for d in s.dialogs {
+                if d.toplevel_obj_id == tl_id { already = true }
+            }
+            if already {
+                s.note_error(r.obj_id, vein.proto.ENUM_XDG_WM_DIALOG_V1_ERROR_ALREADY_USED, "toplevel already has a dialog")
+                return true
+            }
+            let surf_id: u64 = 0u64
+            for t in 0..s.toplevels.len() {
+                if s.toplevels[t].obj_id == tl_id {
+                    surf_id = s.toplevels[t].xdg_surface_id
+                }
+            }
+            s.dialogs.push(XdgDialogRecord {
+                obj_id: r.new_obj_id,
+                client_id: r.client_id,
+                toplevel_obj_id: tl_id,
+                surface_id: surf_id,
+                modal: false,
+            })
         }
         return true
     }
 
     if r.iface_idx == vein.proto.IFACE_XDG_DIALOG_V1 {
+        for i in 0..s.dialogs.len() {
+            if s.dialogs[i].obj_id == r.obj_id {
+                let tl_id = s.dialogs[i].toplevel_obj_id
+                if r.opcode == vein.proto.REQ_XDG_DIALOG_V1_SET_MODAL {
+                    s.dialogs[i].modal = true
+                    for t in 0..s.toplevels.len() {
+                        if s.toplevels[t].obj_id == tl_id {
+                            s.toplevels[t].modal = true
+                            let wid = s.toplevels[t].window_id
+                            for w in 0..space.windows.len() {
+                                if space.windows[w].id == wid { space.windows[w].modal = true }
+                            }
+                        }
+                    }
+                } else if r.opcode == vein.proto.REQ_XDG_DIALOG_V1_UNSET_MODAL {
+                    s.dialogs[i].modal = false
+                    for t in 0..s.toplevels.len() {
+                        if s.toplevels[t].obj_id == tl_id {
+                            s.toplevels[t].modal = false
+                            let wid = s.toplevels[t].window_id
+                            for w in 0..space.windows.len() {
+                                if space.windows[w].id == wid { space.windows[w].modal = false }
+                            }
+                        }
+                    }
+                } else if r.opcode == vein.proto.REQ_XDG_DIALOG_V1_DESTROY {
+                    for t in 0..s.toplevels.len() {
+                        if s.toplevels[t].obj_id == tl_id {
+                            s.toplevels[t].modal = false
+                            let wid = s.toplevels[t].window_id
+                            for w in 0..space.windows.len() {
+                                if space.windows[w].id == wid { space.windows[w].modal = false }
+                            }
+                        }
+                    }
+                    s.dialogs.retain { d => d.obj_id != r.obj_id }
+                    vein.wl.destroy_resource(r.obj_id)
+                }
+                return true
+            }
+        }
         if r.opcode == vein.proto.REQ_XDG_DIALOG_V1_DESTROY {
             vein.wl.destroy_resource(r.obj_id)
         }
@@ -508,6 +693,30 @@ pub fn XdgShellState.handle_event(
 
     if r.iface_idx == vein.proto.IFACE_ZXDG_DECORATION_MANAGER_V1 {
         if r.opcode == vein.proto.REQ_ZXDG_DECORATION_MANAGER_V1_GET_TOPLEVEL_DECORATION {
+            let tl_id = r.args[1].obj_id
+            let exists = false
+            for d in s.decorations {
+                if d.toplevel_obj_id == tl_id { exists = true }
+            }
+            if exists {
+                s.note_error(r.new_obj_id, vein.proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_ERROR_ALREADY_CONSTRUCTED, "toplevel already has a decoration")
+                return true
+            }
+            let surf_id: u64 = 0u64
+            for t in 0..s.toplevels.len() {
+                if s.toplevels[t].obj_id == tl_id {
+                    surf_id = s.toplevels[t].xdg_surface_id
+                }
+            }
+            s.decorations.push(XdgDecorationRecord {
+                obj_id: r.new_obj_id,
+                client_id: r.client_id,
+                toplevel_obj_id: tl_id,
+                surface_id: surf_id,
+                mode: vein.proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE,
+                client_requested_mode: 0u32,
+                orphaned: false,
+            })
             vein.wl.post_event(
                 r.new_obj_id,
                 vein.proto.EV_ZXDG_TOPLEVEL_DECORATION_V1_CONFIGURE,
@@ -521,8 +730,45 @@ pub fn XdgShellState.handle_event(
     }
 
     if r.iface_idx == vein.proto.IFACE_ZXDG_TOPLEVEL_DECORATION_V1 {
+        for i in 0..s.decorations.len() {
+            if s.decorations[i].obj_id == r.obj_id {
+                if r.opcode == vein.proto.REQ_ZXDG_TOPLEVEL_DECORATION_V1_DESTROY {
+                    s.decorations.retain { d => d.obj_id != r.obj_id }
+                    vein.wl.destroy_resource(r.obj_id)
+                    return true
+                }
+                if s.decorations[i].orphaned {
+                    s.note_error(r.obj_id, vein.proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_ERROR_ORPHANED, "toplevel destroyed before decoration")
+                    return true
+                }
+                if r.opcode == vein.proto.REQ_ZXDG_TOPLEVEL_DECORATION_V1_SET_MODE {
+                    let mode = r.args[0].u
+                    if mode != vein.proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE && mode != vein.proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE {
+                        s.note_error(r.obj_id, vein.proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_ERROR_INVALID_MODE, "invalid decoration mode")
+                        return true
+                    }
+                    s.decorations[i].client_requested_mode = mode
+                    s.decorations[i].mode = mode
+                    vein.wl.post_event(r.obj_id, vein.proto.EV_ZXDG_TOPLEVEL_DECORATION_V1_CONFIGURE, [vein.wl.RawArg.uint(mode)], [])
+                } else if r.opcode == vein.proto.REQ_ZXDG_TOPLEVEL_DECORATION_V1_UNSET_MODE {
+                    s.decorations[i].client_requested_mode = 0u32
+                    s.decorations[i].mode = vein.proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
+                    vein.wl.post_event(
+                        r.obj_id,
+                        vein.proto.EV_ZXDG_TOPLEVEL_DECORATION_V1_CONFIGURE,
+                        [vein.wl.RawArg.uint(vein.proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE)],
+                        [],
+                    )
+                }
+                return true
+            }
+        }
         if r.opcode == vein.proto.REQ_ZXDG_TOPLEVEL_DECORATION_V1_SET_MODE {
             let mode = r.args[0].u
+            if mode != vein.proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE && mode != vein.proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE {
+                s.note_error(r.obj_id, vein.proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_ERROR_INVALID_MODE, "invalid decoration mode")
+                return true
+            }
             vein.wl.post_event(r.obj_id, vein.proto.EV_ZXDG_TOPLEVEL_DECORATION_V1_CONFIGURE, [vein.wl.RawArg.uint(mode)], [])
         } else if r.opcode == vein.proto.REQ_ZXDG_TOPLEVEL_DECORATION_V1_UNSET_MODE {
             vein.wl.post_event(
@@ -595,7 +841,7 @@ pub fn XdgShellState.handle_event(
                     s.tokens[i].surface_id = r.args[0].obj_id
                 } else if r.opcode == vein.proto.REQ_XDG_ACTIVATION_TOKEN_V1_COMMIT {
                     if s.tokens[i].committed {
-                        vein.wl.post_error(r.obj_id, vein.proto.ENUM_XDG_ACTIVATION_TOKEN_V1_ERROR_ALREADY_USED, "token already committed")
+                        s.note_error(r.obj_id, vein.proto.ENUM_XDG_ACTIVATION_TOKEN_V1_ERROR_ALREADY_USED, "token already committed")
                         return true
                     }
                     s.tokens[i].committed = true
@@ -660,12 +906,25 @@ pub fn XdgShellState.handle_event(
 
     if r.iface_idx == vein.proto.IFACE_XDG_TOPLEVEL_ICON_MANAGER_V1 {
         if r.opcode == vein.proto.REQ_XDG_TOPLEVEL_ICON_MANAGER_V1_CREATE_ICON {
-            s.icons.push(ToplevelIconRecord { obj_id: r.new_obj_id, name: "", buffer_count: 0u32, immutable: false })
+            s.icons.push(ToplevelIconRecord {
+                obj_id: r.new_obj_id,
+                name: "",
+                buffer_count: 0u32,
+                buffer_ids: [],
+                buffer_destroyed: false,
+                immutable: false,
+            })
         } else if r.opcode == vein.proto.REQ_XDG_TOPLEVEL_ICON_MANAGER_V1_SET_ICON {
             let icon_id = r.args[1].obj_id
-            for i in 0..s.icons.len() {
-                if s.icons[i].obj_id == icon_id {
-                    s.icons[i].immutable = true
+            if icon_id != 0u64 {
+                for i in 0..s.icons.len() {
+                    if s.icons[i].obj_id == icon_id {
+                        if s.icons[i].buffer_destroyed {
+                            s.note_error(icon_id, vein.proto.ENUM_XDG_TOPLEVEL_ICON_V1_ERROR_NO_BUFFER, "icon buffer destroyed")
+                            return true
+                        }
+                        s.icons[i].immutable = true
+                    }
                 }
             }
         } else if r.opcode == vein.proto.REQ_XDG_TOPLEVEL_ICON_MANAGER_V1_DESTROY {
@@ -683,12 +942,23 @@ pub fn XdgShellState.handle_event(
                     return true
                 }
                 if s.icons[i].immutable {
-                    vein.wl.post_error(r.obj_id, vein.proto.ENUM_XDG_TOPLEVEL_ICON_V1_ERROR_IMMUTABLE, "toplevel icon is immutable")
+                    s.note_error(r.obj_id, vein.proto.ENUM_XDG_TOPLEVEL_ICON_V1_ERROR_IMMUTABLE, "toplevel icon is immutable")
                     return true
                 }
                 if r.opcode == vein.proto.REQ_XDG_TOPLEVEL_ICON_V1_SET_NAME {
                     s.icons[i].name = ev.arg_str(0u64)
                 } else if r.opcode == vein.proto.REQ_XDG_TOPLEVEL_ICON_V1_ADD_BUFFER {
+                    let buf_id = r.args[0].obj_id
+                    let scale = r.args[1].i
+                    if buf_id == 0u64 {
+                        s.note_error(r.obj_id, vein.proto.ENUM_XDG_TOPLEVEL_ICON_V1_ERROR_NO_BUFFER, "icon buffer missing")
+                        return true
+                    }
+                    if scale <= 0i32 {
+                        s.note_error(r.obj_id, vein.proto.ENUM_XDG_TOPLEVEL_ICON_V1_ERROR_INVALID_BUFFER, "invalid icon buffer scale")
+                        return true
+                    }
+                    s.icons[i].buffer_ids.push(buf_id)
                     s.icons[i].buffer_count += 1u32
                 }
                 return true

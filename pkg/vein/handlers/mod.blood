@@ -34,22 +34,32 @@ pub fn ProtocolHandlers.new(headless: bool) -> ProtocolHandlers {
     }
 }
 
+priv fn dispatch_event(
+    mut h: ProtocolHandlers,
+    ev: vein.wl.WlEvent,
+    mut space: vein.desktop.Space,
+    stop_on_handled: bool,
+) -> bool needs { vein.VeinSys } {
+    if h.xdg.handle_event(ev, mut space) && stop_on_handled { return true }
+    if h.layer.handle_event(ev, mut space) && stop_on_handled { return true }
+    if h.session_lock.handle_event(ev, mut space) && stop_on_handled { return true }
+    if h.screencopy.handle_event_with_toplevels(ev, space, h.foreign_toplevel) && stop_on_handled { return true }
+    if h.color.handle_event(ev) && stop_on_handled { return true }
+    if h.bg_effect.handle_event(ev) && stop_on_handled { return true }
+    if h.output_mgmt.handle_event(ev, mut space) && stop_on_handled { return true }
+    if h.foreign_toplevel.handle_event(ev, mut space) && stop_on_handled { return true }
+    if h.workspace.handle_event(ev) && stop_on_handled { return true }
+    if h.selection.handle_event(ev) && stop_on_handled { return true }
+    if h.input_ext.handle_event(ev, space) && stop_on_handled { return true }
+    if h.security_context.handle_event(ev) && stop_on_handled { return true }
+    !stop_on_handled
+}
+
 pub fn ProtocolHandlers.dispatch(
     mut h: ProtocolHandlers,
     ev: vein.wl.WlEvent,
     mut space: vein.desktop.Space,
 ) -> bool needs { vein.VeinSys } {
-    if h.xdg.handle_event(ev, mut space) { return true }
-    if h.layer.handle_event(ev, mut space) { return true }
-    if h.session_lock.handle_event(ev, mut space) { return true }
-    if h.screencopy.handle_event_with_toplevels(ev, space, h.foreign_toplevel) { return true }
-    if h.color.handle_event(ev) { return true }
-    if h.bg_effect.handle_event(ev) { return true }
-    if h.output_mgmt.handle_event(ev, mut space) { return true }
-    if h.foreign_toplevel.handle_event(ev, mut space) { return true }
-    if h.workspace.handle_event(ev) { return true }
-    if h.selection.handle_event(ev) { return true }
-    if h.input_ext.handle_event(ev, space) { return true }
-    if h.security_context.handle_event(ev) { return true }
-    false
+    let broadcast = ev.raw.kind == vein.wl.EV_CLIENT_DISCONNECT || ev.raw.kind == vein.wl.EV_OBJ_DESTROY
+    dispatch_event(mut h, ev, mut space, !broadcast)
 }

@@ -60,3 +60,627 @@ test "wl_registry bind emits sun signature" {
     assert c_src.contains("\"usun\"")
     assert c_src.contains("{ 0, 1, -1, 1 }")
 }
+
+priv fn parse_fails_invalid(xml_src: str) -> bool {
+    let bytes: [u8] = xml_src
+    try {
+        let _ = parse_protocol(bytes)?
+        false
+    } catch {
+        ScanError.InvalidProtocol { .. } => true,
+        _ => false,
+    }
+}
+
+priv fn wrap_iface(inner: str) -> str {
+    let out: str = "<protocol name=\"p_test\"><interface name=\"wl_test\" version=\"1\">"
+    out.push(inner)
+    out.push("</interface></protocol>")
+    out
+}
+
+test "rejects non-identifier names across all xml elements" {
+    // Protocol name: quotes, semicolons, newlines, leading digit, hyphen, empty, missing.
+    assert parse_fails_invalid("<protocol name=\"bad&quot;name\"><interface name=\"wl_a\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"bad;name\"><interface name=\"wl_a\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"bad&#10;name\"><interface name=\"wl_a\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"9bad\"><interface name=\"wl_a\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"bad-name\"><interface name=\"wl_a\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"\"><interface name=\"wl_a\"/></protocol>")
+    assert parse_fails_invalid("<protocol><interface name=\"wl_a\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"bad-name\"></protocol>")
+
+    // Interface name.
+    assert parse_fails_invalid("<protocol name=\"p\"><interface name=\"wl_a&quot;inject\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"p\"><interface name=\"wl_a;inject\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"p\"><interface name=\"wl_a&#10;inject\"/></protocol>")
+    assert parse_fails_invalid("<protocol name=\"p\"><interface name=\"-wl\"/></protocol>")
+
+    // Request and event names.
+    assert parse_fails_invalid(wrap_iface("<request name='r&quot;);{'/>"))
+    assert parse_fails_invalid(wrap_iface("<request name='r\");{'/>"))
+    assert parse_fails_invalid(wrap_iface("<request name=\"r;foo()\"/>"))
+    assert parse_fails_invalid(wrap_iface("<request name=\"r&#10;evil\"/>"))
+    assert parse_fails_invalid(wrap_iface("<event name=\"e&quot;\"/>"))
+    assert parse_fails_invalid(wrap_iface("<event name=\"e;\"/>"))
+    assert parse_fails_invalid(wrap_iface("<event name=\"1event\"/>"))
+
+    // Arg name and arg interface reference.
+    assert parse_fails_invalid(wrap_iface("<request name=\"ok\"><arg name=\"a;drop\" type=\"int\"/></request>"))
+    assert parse_fails_invalid(wrap_iface("<request name=\"ok\"><arg name=\"a&quot;b\" type=\"int\"/></request>"))
+    assert parse_fails_invalid(wrap_iface("<request name=\"ok\"><arg name=\"a\nb\" type=\"int\"/></request>"))
+    assert parse_fails_invalid(wrap_iface("<request name=\"ok\"><arg name=\"ok\" type=\"object\" interface=\"wl_x;evil\"/></request>"))
+
+    // Enum and entry names.
+    assert parse_fails_invalid(wrap_iface("<enum name=\"en;um\"><entry name=\"a\" value=\"0\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"en&quot;um\"><entry name=\"a\" value=\"0\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"en\"><entry name=\"bad entry\" value=\"0\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"en\"><entry name=\"e&#10;vil\" value=\"0\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"en\"><entry name=\"\" value=\"0\"/></enum>"))
+
+    // Valid underscore-leading identifier and numeric wayland entry name accepted.
+    assert !parse_fails_invalid("<protocol name=\"_p2\"><interface name=\"_wl2\"><enum name=\"_e\"><entry name=\"_v\" value=\"0\"/><entry name=\"90\" value=\"1\"/></enum></interface></protocol>")
+}
+
+test "rejects invalid or out-of-range entry values" {
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"0u32; evil()\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"0, &quot;\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"1&#10;u32\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"-1\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"+1\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\" 1\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"0x\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"0xZZ\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"0X10\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"0x10_00\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"4294967296\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"0x100000000\"/></enum>"))
+    assert parse_fails_invalid(wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"999999999999999999999999999999\"/></enum>"))
+
+    // Max u32 in decimal and hex forms remain valid and emit as u32 literals.
+    let xml_src = wrap_iface("<enum name=\"e\"><entry name=\"max_d\" value=\"4294967295\"/><entry name=\"max_h\" value=\"0xffffffff\"/></enum>")
+    let bytes: [u8] = xml_src
+    let proto = parse_protocol(bytes)?
+    let b_src = emit_blood_protocols(proto.interfaces.view_of())
+    assert b_src.contains("pub const ENUM_WL_TEST_E_MAX_D: u32 = 4294967295u32")
+    assert b_src.contains("pub const ENUM_WL_TEST_E_MAX_H: u32 = 0xffffffffu32")
+}
+
+test "emitters escape hostile strings in C and Blood literals" {
+    let evil_name: str = "x\"; }\nfoo$$bar\\ \u{1}"
+    let evil_req: str = "r\"); //\n$$evil\\"
+    let req = Message { name: evil_req, opcode: 0u32, is_destructor: false, since: 1u32, args: [] }
+    let reqs: Vec<Message> = [req]
+    let evs: Vec<Message> = []
+    let ens: Vec<EnumDef> = []
+    let iface = Interface { name: evil_name, version: 1u32, requests: reqs, events: evs, enums: ens }
+    let ifaces: Vec<Interface> = [iface]
+
+    let c_src = emit_c_source(ifaces.view_of())
+    assert c_src.contains("\"x\\\"; }\\nfoo$$bar\\\\ \\001\"")
+    assert c_src.contains("\"r\\\"); //\\n$$evil\\\\\"")
+
+    let b_src = emit_blood_protocols(ifaces.view_of())
+    let expected_name: str = "\"x\\\"; }\\nfoo$$bar\\\\ "
+    expected_name.push("\\x01\"")
+    assert b_src.contains(expected_name)
+    assert b_src.contains("\"r\\\"); //\\n$$evil\\\\\"")
+    // Confirm Blood itself lexes hex byte escapes as single bytes, matching our emitter.
+    assert "\u{1}".len() == 1u64
+}
+
+priv fn parse_err_msg(xml_src: str) -> str {
+    let bytes: [u8] = xml_src
+    try {
+        let _ = parse_protocol(bytes)?
+        ""
+    } catch {
+        ScanError.InvalidProtocol { msg } => msg,
+        ScanError.Xml { msg } => msg,
+        ScanError.Io { msg } => msg,
+    }
+}
+
+priv fn parse_xml_err_msg(xml_src: str) -> str {
+    let bytes: [u8] = xml_src
+    parse_xml_err_msg_raw(bytes)
+}
+
+priv fn parse_xml_err_msg_raw(bytes: [u8]) -> str {
+    try {
+        let _ = parse_protocol(bytes)?
+        ""
+    } catch {
+        ScanError.Xml { msg } => msg,
+        _ => "",
+    }
+}
+
+test "rejects mismatched closing tags" {
+    // </event> must not silently close an open <request> into events.
+    let req_closed_by_event = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\"><request name=\"r\"></event></interface></protocol>"
+    assert parse_fails_invalid(req_closed_by_event)
+    let msg = parse_err_msg(req_closed_by_event)
+    assert msg.contains("mismatched closing tag")
+    assert msg.contains("</event>")
+    assert msg.contains("<request>")
+
+    let ev_closed_by_request = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\"><event name=\"e\"></request></interface></protocol>"
+    assert parse_fails_invalid(ev_closed_by_request)
+    let msg2 = parse_err_msg(ev_closed_by_request)
+    assert msg2.contains("mismatched closing tag")
+    assert msg2.contains("</request>")
+    assert msg2.contains("<event>")
+
+    let stray_close = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\"></event></interface></protocol>"
+    assert parse_fails_invalid(stray_close)
+    assert parse_err_msg(stray_close).contains("unexpected closing tag </event>")
+
+    let close_parent = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\"><request name=\"r\"></interface></request></protocol>"
+    assert parse_fails_invalid(close_parent)
+    assert parse_err_msg(close_parent).contains("unexpected closing tag </interface> while child element is open")
+}
+
+test "rejects unclosed elements at eof" {
+    let open_iface = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\">"
+    assert parse_fails_invalid(open_iface)
+    assert parse_err_msg(open_iface).contains("unclosed <interface> element")
+
+    let open_req = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\"><request name=\"r\">"
+    assert parse_fails_invalid(open_req)
+    assert parse_err_msg(open_req).contains("unclosed <request> element")
+
+    let open_event = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\"><event name=\"e\">"
+    assert parse_fails_invalid(open_event)
+    assert parse_err_msg(open_event).contains("unclosed <event> element")
+
+    let open_enum = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\"><enum name=\"e\">"
+    assert parse_fails_invalid(open_enum)
+    assert parse_err_msg(open_enum).contains("unclosed <enum> element")
+
+    let open_proto = "<protocol name=\"p\">"
+    assert parse_fails_invalid(open_proto)
+    assert parse_err_msg(open_proto).contains("unclosed <protocol> element")
+}
+
+test "rejects misplaced and nested elements" {
+    let nested_iface = "<protocol name=\"p\"><interface name=\"a\" version=\"1\"><interface name=\"b\" version=\"1\"/></interface></protocol>"
+    assert parse_fails_invalid(nested_iface)
+    assert parse_err_msg(nested_iface).contains("unexpected nested <interface>")
+
+    let nested_req = wrap_iface("<request name=\"a\"><request name=\"b\"/></request>")
+    assert parse_fails_invalid(nested_req)
+    assert parse_err_msg(nested_req).contains("unexpected nested <request> inside open message")
+
+    let nested_event = wrap_iface("<event name=\"a\"><event name=\"b\"/></event>")
+    assert parse_fails_invalid(nested_event)
+    assert parse_err_msg(nested_event).contains("unexpected nested <event> inside open message")
+
+    let nested_enum = wrap_iface("<enum name=\"a\"><enum name=\"b\"/></enum>")
+    assert parse_fails_invalid(nested_enum)
+    assert parse_err_msg(nested_enum).contains("unexpected nested <enum>")
+
+    let arg_outside_msg = wrap_iface("<arg name=\"x\" type=\"uint\"/>")
+    assert parse_fails_invalid(arg_outside_msg)
+    assert parse_err_msg(arg_outside_msg).contains("unexpected <arg> outside message")
+
+    let entry_outside_enum = wrap_iface("<entry name=\"x\" value=\"0\"/>")
+    assert parse_fails_invalid(entry_outside_enum)
+    assert parse_err_msg(entry_outside_enum).contains("unexpected <entry> outside <enum>")
+
+    let iface_outside_proto = "<interface name=\"wl_i\" version=\"1\"/>"
+    assert parse_fails_invalid(iface_outside_proto)
+    assert parse_err_msg(iface_outside_proto).contains("unexpected <interface> outside open <protocol>")
+
+    let req_outside_iface = "<protocol name=\"p\"><request name=\"r\"/></protocol>"
+    assert parse_fails_invalid(req_outside_iface)
+    assert parse_err_msg(req_outside_iface).contains("unexpected <request> outside <interface>")
+
+    let enum_outside_iface = "<protocol name=\"p\"><enum name=\"e\"/></protocol>"
+    assert parse_fails_invalid(enum_outside_iface)
+    assert parse_err_msg(enum_outside_iface).contains("unexpected <enum> outside <interface>")
+}
+
+test "rejects duplicate and empty protocol elements" {
+    let duplicate = "<protocol name=\"p\"><interface name=\"i\" version=\"1\"/></protocol><protocol name=\"q\"></protocol>"
+    assert parse_fails_invalid(duplicate)
+    assert parse_err_msg(duplicate).contains("duplicate <protocol> element")
+
+    let empty_name = "<protocol name=\"\"><interface name=\"i\" version=\"1\"/></protocol>"
+    assert parse_fails_invalid(empty_name)
+    assert parse_err_msg(empty_name).contains("invalid protocol identifier")
+
+    let missing_name = "<protocol><interface name=\"i\" version=\"1\"/></protocol>"
+    assert parse_fails_invalid(missing_name)
+    assert parse_err_msg(missing_name).contains("protocol missing name")
+}
+
+test "rejects invalid boolean and message type attributes" {
+    let allow_null_bad = wrap_iface("<request name=\"r\"><arg name=\"a\" type=\"string\" allow-null=\"yes\"/></request>")
+    assert parse_fails_invalid(allow_null_bad)
+    assert parse_err_msg(allow_null_bad).contains("invalid boolean for allow-null: yes")
+
+    let allow_null_empty = wrap_iface("<request name=\"r\"><arg name=\"a\" type=\"string\" allow-null=\"\"/></request>")
+    assert parse_fails_invalid(allow_null_empty)
+    assert parse_err_msg(allow_null_empty).contains("invalid boolean for allow-null: ")
+
+    let bitfield_bad = wrap_iface("<enum name=\"e\" bitfield=\"1\"/>")
+    assert parse_fails_invalid(bitfield_bad)
+    assert parse_err_msg(bitfield_bad).contains("invalid boolean for bitfield: 1")
+
+    let type_bad = wrap_iface("<request name=\"r\" type=\"destroy\"/>")
+    assert parse_fails_invalid(type_bad)
+    assert parse_err_msg(type_bad).contains("invalid request type: destroy")
+
+    let event_type_bad = wrap_iface("<event name=\"e\" type=\"destructor;evil\"/>")
+    assert parse_fails_invalid(event_type_bad)
+    assert parse_err_msg(event_type_bad).contains("invalid event type: destructor;evil")
+
+    // Explicit false booleans, empty type, and destructor remain valid.
+    let valid = "<protocol name=\"p\"><interface name=\"i\" version=\"1\"><enum name=\"e\" bitfield=\"false\"><entry name=\"a\" value=\"0\"/></enum><request name=\"r\" type=\"\"/><event name=\"ev\" type=\"destructor\"><arg name=\"a\" type=\"int\" allow-null=\"false\"/></event></interface></protocol>"
+    let bytes: [u8] = valid
+    let proto = parse_protocol(bytes)?
+    assert proto.interfaces[0].requests.len() == 1u64
+    assert proto.interfaces[0].events.len() == 1u64
+}
+
+test "propagates xml scanner errors with detail" {
+    let dup_attr = "<protocol name=\"p\" name=\"q\"></protocol>"
+    let msg = parse_err_msg(dup_attr)
+    assert msg.contains("xml scan error")
+    assert msg.contains("BadAttribute")
+}
+
+test "reports xml scanner errors with offsets and rejects malformed xml" {
+    let dup_attr = "<protocol name=\"p\" name=\"q\"></protocol>"
+    let dup_msg = parse_xml_err_msg(dup_attr)
+    assert dup_msg.contains("xml scan error")
+    assert dup_msg.contains("offset")
+    assert dup_msg.contains("BadAttribute")
+
+    let dup_later = "<protocol name=\"p\"><interface name=\"wl_i\" name=\"q\" version=\"1\"/></protocol>"
+    let later_msg = parse_xml_err_msg(dup_later)
+    assert later_msg.contains("xml scan error")
+    assert later_msg.contains("offset 19")
+
+    let truncated = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\"/></protocol"
+    let trunc_msg = parse_xml_err_msg(truncated)
+    assert trunc_msg.contains("offset")
+    assert trunc_msg.len() > 0u64
+
+    let bad_close = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\"></interface></protocol extra>"
+    let bad_msg = parse_xml_err_msg(bad_close)
+    assert bad_msg.contains("offset")
+    assert bad_msg.len() > 0u64
+
+    let incomplete_comment = "<protocol name=\"p\"><!-- never closed"
+    let comment_msg = parse_xml_err_msg(incomplete_comment)
+    assert comment_msg.contains("offset")
+
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("<protocol name=\"p\"><interface name=\"wl_i\" version=\"1\"><request name=\"r\"><arg name=\"a")
+    raw.push_byte(0xFFu8)
+    raw.push_str("\" type=\"int\"/></request></interface></protocol>")
+    let utf8_msg = parse_xml_err_msg_raw(raw.view_of())
+    assert utf8_msg.contains("offset")
+    assert utf8_msg.contains("utf-8") || utf8_msg.contains("InvalidUtf8")
+}
+
+test "parses xml declaration comments PIs CDATA and entities" {
+    let xml_src = """
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- comment with <protocol name="fake"> -->
+<?vein test instruction?>
+<protocol name="p_entities">
+  <![CDATA[ <interface name="wl_fake"/> ]]>
+  <interface name="wl_entity" version="2">
+    <!-- <request name="fake_req"/> -->
+    <?pi inside interface?>
+    <enum name="err_code" bitfield="false">
+      <entry name="e&#95;x" value="&#48;x10" since="2"/>
+    </enum>
+    <request name="go" since="3">
+      <arg name="label" type="string" allow-null="&#116;rue" enum="err&#95;code"/>
+    </request>
+    <event name="done" since="4">
+      <arg name="serial" type="uint"/>
+    </event>
+  </interface>
+</protocol>
+"""
+    let bytes: [u8] = xml_src
+    let proto = parse_protocol(bytes)?
+    assert proto.name == "p_entities"
+    assert proto.interfaces.len() == 1u64
+    let iface = proto.interfaces[0]
+    assert iface.name == "wl_entity"
+    assert iface.version == 2u32
+    assert iface.enums.len() == 1u64
+    assert !iface.enums[0].bitfield
+    assert iface.enums[0].entries.len() == 1u64
+    assert iface.enums[0].entries[0].name == "e_x"
+    assert iface.enums[0].entries[0].value == "0x10"
+    assert iface.enums[0].entries[0].since == 2u32
+    assert iface.requests.len() == 1u64
+    let req = iface.requests[0]
+    assert req.since == 3u32
+    assert req.args.len() == 1u64
+    assert req.args[0].allow_null
+    let req_enum = match req.args[0].enum_name {
+        .Some(v) => v.clone(),
+        .None => "",
+    }
+    assert req_enum == "err_code"
+    assert iface.events.len() == 1u64
+    assert iface.events[0].since == 4u32
+    assert iface.events[0].args.len() == 1u64
+    assert iface.events[0].args[0].kind is .Uint
+
+    let c_src = emit_c_source(proto.interfaces.view_of())
+    assert c_src.contains("\"3?s\"")
+    assert c_src.contains("\"4u\"")
+    let b_src = emit_blood_protocols(proto.interfaces.view_of())
+    assert b_src.contains("pub const ENUM_WL_ENTITY_ERR_CODE_E_X: u32 = 0x10u32")
+}
+
+test "rejects invalid integers and unknown arg types" {
+    let bad_version = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"abc\"/></protocol>"
+    assert parse_fails_invalid(bad_version)
+    assert parse_err_msg(bad_version).contains("invalid integer: abc")
+
+    let overflow_version = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"4294967296\"/></protocol>"
+    assert parse_fails_invalid(overflow_version)
+    assert parse_err_msg(overflow_version).contains("u32 overflow: 4294967296")
+
+    let negative_version = "<protocol name=\"p\"><interface name=\"wl_i\" version=\"-1\"/></protocol>"
+    assert parse_fails_invalid(negative_version)
+    assert parse_err_msg(negative_version).contains("invalid integer: -1")
+
+    let bad_since = wrap_iface("<request name=\"r\" since=\"nope\"/>")
+    assert parse_fails_invalid(bad_since)
+    assert parse_err_msg(bad_since).contains("invalid integer: nope")
+
+    let overflow_since = wrap_iface("<request name=\"r\" since=\"4294967296\"/>")
+    assert parse_fails_invalid(overflow_since)
+    assert parse_err_msg(overflow_since).contains("u32 overflow: 4294967296")
+
+    let huge_since = wrap_iface("<event name=\"e\" since=\"999999999999999999999999999999\"/>")
+    assert parse_fails_invalid(huge_since)
+    assert parse_err_msg(huge_since).contains("invalid integer")
+
+    let overflow_entry_since = wrap_iface("<enum name=\"e\"><entry name=\"a\" value=\"0\" since=\"4294967296\"/></enum>")
+    assert parse_fails_invalid(overflow_entry_since)
+    assert parse_err_msg(overflow_entry_since).contains("u32 overflow: 4294967296")
+
+    let unknown_type = wrap_iface("<request name=\"r\"><arg name=\"a\" type=\"bogus\"/></request>")
+    assert parse_fails_invalid(unknown_type)
+    assert parse_err_msg(unknown_type).contains("unknown arg type: bogus")
+
+    let wrong_case_type = wrap_iface("<request name=\"r\"><arg name=\"a\" type=\"Uint\"/></request>")
+    assert parse_fails_invalid(wrong_case_type)
+    assert parse_err_msg(wrong_case_type).contains("unknown arg type: Uint")
+
+    let empty_type = wrap_iface("<request name=\"r\"><arg name=\"a\" type=\"\"/></request>")
+    assert parse_fails_invalid(empty_type)
+    assert parse_err_msg(empty_type).contains("unknown arg type: ")
+
+    let missing_type = wrap_iface("<request name=\"r\"><arg name=\"a\"/></request>")
+    assert parse_fails_invalid(missing_type)
+    assert parse_err_msg(missing_type).contains("arg missing type")
+
+    let missing_arg_name = wrap_iface("<request name=\"r\"><arg type=\"int\"/></request>")
+    assert parse_fails_invalid(missing_arg_name)
+    assert parse_err_msg(missing_arg_name).contains("arg missing name")
+}
+
+test "preserves bitfield since and allow-null attributes" {
+    let xml_src = "<protocol name=\"p_attrs\"><interface name=\"wl_attrs\" version=\"2\"><enum name=\"flags\" bitfield=\"true\"><entry name=\"a\" value=\"1\" since=\"2\"/></enum><enum name=\"mode\" bitfield=\"false\"><entry name=\"b\" value=\"0\"/></enum><request name=\"go\" since=\"3\"><arg name=\"label\" type=\"string\" allow-null=\"true\"/><arg name=\"count\" type=\"int\" allow-null=\"true\"/></request><event name=\"changed\" since=\"5\"><arg name=\"target\" type=\"object\" interface=\"wl_attrs\" allow-null=\"true\"/><arg name=\"note\" type=\"string\" allow-null=\"false\"/></event></interface></protocol>"
+    let bytes: [u8] = xml_src
+    let proto = parse_protocol(bytes)?
+    let iface = proto.interfaces[0]
+    assert iface.enums.len() == 2u64
+    assert iface.enums[0].bitfield
+    assert iface.enums[0].entries[0].since == 2u32
+    assert !iface.enums[1].bitfield
+    assert iface.requests.len() == 1u64
+    assert iface.requests[0].since == 3u32
+    assert iface.requests[0].args[0].allow_null
+    assert iface.requests[0].args[1].allow_null
+    assert iface.events.len() == 1u64
+    assert iface.events[0].since == 5u32
+    assert iface.events[0].args[0].allow_null
+    assert !iface.events[0].args[1].allow_null
+    let c_src = emit_c_source(proto.interfaces.view_of())
+    // int allow-null does not add '?' (Wayland only allows nullable strings/objects).
+    assert c_src.contains("\"3?si\"")
+    assert c_src.contains("\"5?os\"")
+}
+
+test "unresolved interface references emit null slots" {
+    let xml_src = "<protocol name=\"p_refs\"><interface name=\"wl_parent\" version=\"2\"><request name=\"attach\"><arg name=\"child\" type=\"object\" interface=\"wl_child\"/><arg name=\"ghost\" type=\"object\" interface=\"wl_ghost\"/><arg name=\"new_ghost\" type=\"new_id\" interface=\"wl_ghost\"/></request></interface><interface name=\"wl_child\" version=\"1\"><request name=\"release\" type=\"destructor\"/></interface></protocol>"
+    let bytes: [u8] = xml_src
+    let proto = parse_protocol(bytes)?
+    let c_src = emit_c_source(proto.interfaces.view_of())
+    assert c_src.contains("    &vein_iface_wl_child,\n    NULL,\n    NULL,\n")
+    assert c_src.contains("{ 0, 2, -1, 0 }")
+    assert !c_src.contains("vein_iface_wl_ghost")
+    let hdr = emit_c_header(proto.interfaces.view_of())
+    assert hdr.contains("#define VEIN_WL_IFACE_COUNT 2u")
+    assert hdr.contains("#define VEIN_IFACE_wl_parent 0u")
+    assert hdr.contains("#define VEIN_IFACE_wl_child 1u")
+    assert !hdr.contains("VEIN_IFACE_wl_ghost")
+}
+
+test "emit_c_header declares interface table and indexed defines" {
+    let xml_src = "<protocol name=\"p_hdr\"><interface name=\"wl_first\" version=\"4\"><request name=\"ping\"/></interface><interface name=\"wl_second\" version=\"1\"/></protocol>"
+    let bytes: [u8] = xml_src
+    let proto = parse_protocol(bytes)?
+    let hdr = emit_c_header(proto.interfaces.view_of())
+    assert hdr.contains("// Generated by vein.scanner")
+    assert hdr.contains("#pragma once")
+    assert hdr.contains("#include <stdint.h>")
+    assert hdr.contains("#include <wayland-server-core.h>")
+    assert hdr.contains("#define VEIN_WL_IFACE_COUNT 2u")
+    assert hdr.contains("#define VEIN_IFACE_wl_first 0u")
+    assert hdr.contains("#define VEIN_IFACE_wl_second 1u")
+    assert hdr.contains("} VeinWlReqMeta;")
+    assert hdr.contains("} VeinWlIfaceDesc;")
+    assert hdr.contains("extern const VeinWlIfaceDesc vein_wl_ifaces[VEIN_WL_IFACE_COUNT];")
+    assert hdr.contains("int32_t vein_wl_find_iface(const char *name);")
+}
+
+test "emit_blood_protocols emits versions events enums and helpers" {
+    let xml_src = "<protocol name=\"p_blood\"><interface name=\"wl_alpha\" version=\"4\"><enum name=\"flags\" bitfield=\"true\"><entry name=\"high\" value=\"0x10\" since=\"2\"/><entry name=\"low\" value=\"1\"/></enum><request name=\"do_it\" since=\"2\"/><request name=\"stop\" type=\"destructor\"/><event name=\"changed\" since=\"3\"/></interface><interface name=\"wl_empty\" version=\"1\"/></protocol>"
+    let bytes: [u8] = xml_src
+    let proto = parse_protocol(bytes)?
+    let b_src = emit_blood_protocols(proto.interfaces.view_of())
+    assert b_src.contains("pub const IFACE_COUNT: u32 = 2u32")
+    assert b_src.contains("pub const IFACE_WL_ALPHA: u32 = 0u32")
+    assert b_src.contains("pub const VERSION_WL_ALPHA: u32 = 4u32")
+    assert b_src.contains("pub const REQ_WL_ALPHA_DO_IT: u32 = 0u32")
+    assert b_src.contains("pub const REQ_WL_ALPHA_STOP: u32 = 1u32")
+    assert b_src.contains("pub const EV_WL_ALPHA_CHANGED: u32 = 0u32")
+    assert b_src.contains("pub const ENUM_WL_ALPHA_FLAGS_HIGH: u32 = 0x10u32")
+    assert b_src.contains("pub const ENUM_WL_ALPHA_FLAGS_LOW: u32 = 1u32")
+    assert b_src.contains("pub const IFACE_WL_EMPTY: u32 = 1u32")
+    assert b_src.contains("pub const VERSION_WL_EMPTY: u32 = 1u32")
+    assert b_src.contains("0u32 => \"wl_alpha\",")
+    assert b_src.contains("1u32 => \"wl_empty\",")
+    assert b_src.contains("0u32 => match opcode {")
+    assert b_src.contains("0u32 => \"do_it\",")
+    assert b_src.contains("1u32 => \"stop\",")
+    assert !b_src.contains("1u32 => match opcode {")
+}
+
+test "generate_files deduplicates identical interfaces and rejects conflicts" {
+    provide { std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.new_in("/tmp", "vein-scanner-dedup")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let a_xml = td.join("a.xml")?
+        let b_xml = td.join("b.xml")?
+        let c_xml = td.join("c.xml")?
+        let same_xml = "<protocol name=\"pa\"><interface name=\"wl_dup\" version=\"1\"><request name=\"ping\"/></interface></protocol>"
+        std.sys.write_text(a_xml, same_xml)?
+        std.sys.write_text(b_xml, same_xml)?
+        std.sys.write_text(c_xml, "<protocol name=\"pc\"><interface name=\"wl_dup\" version=\"2\"><request name=\"pong\"/></interface></protocol>")?
+
+        let out_h = td.join("out.h")?
+        let out_c = td.join("out.c")?
+        let out_b = td.join("out.blood")?
+        let xmls: Vec<str> = [a_xml.clone(), b_xml.clone()]
+        let count = generate_files(xmls.view_of(), out_h, out_c, out_b)?
+        assert count == 1u64
+        let drift = check_files(xmls.view_of(), out_h, out_c, out_b)?
+        assert drift.len() == 0u64
+
+        let conflict_xmls: Vec<str> = [a_xml.clone(), c_xml.clone()]
+        let out2_h = td.join("conflict.h")?
+        let out2_c = td.join("conflict.c")?
+        let out2_b = td.join("conflict.blood")?
+        let msg = try {
+            let _ = generate_files(conflict_xmls.view_of(), out2_h, out2_c, out2_b)?
+            ""
+        } catch {
+            ScanError.InvalidProtocol { msg } => msg,
+            _ => "",
+        }
+        assert msg.contains("conflicting duplicate interface")
+        assert msg.contains("wl_dup")
+        assert !(std.sys.Fs.exists(out2_h)?)
+        assert !(std.sys.Fs.exists(out2_c)?)
+        assert !(std.sys.Fs.exists(out2_b)?)
+    }
+}
+
+test "generate_files writes outputs atomically and check_files reports drift" {
+    provide { std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.new_in("/tmp", "vein-scanner-files")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let xml = td.join("proto.xml")?
+        let out_h = td.join("out.h")?
+        let out_c = td.join("out.c")?
+        let out_b = td.join("out.blood")?
+        let xml_src = "<protocol name=\"p_files\"><interface name=\"wl_files\" version=\"3\"><request name=\"go\"><arg name=\"x\" type=\"uint\"/></request></interface></protocol>"
+        std.sys.write_text(xml, xml_src)?
+        let xmls: Vec<str> = [xml.clone()]
+        let count = generate_files(xmls.view_of(), out_h, out_c, out_b)?
+        assert count == 1u64
+        // Exactly the input and three outputs exist: atomic writes leave no temp siblings.
+        assert std.sys.Fs.list(td.path())?.len() == 4u64
+
+        let bytes: [u8] = xml_src
+        let proto = parse_protocol(bytes)?
+        let expect_h = emit_c_header(proto.interfaces.view_of())
+        let expect_c = emit_c_source(proto.interfaces.view_of())
+        let expect_b = emit_blood_protocols(proto.interfaces.view_of())
+        assert std.sys.Fs.read_text(out_h)? == expect_h
+        assert std.sys.Fs.read_text(out_c)? == expect_c
+        assert std.sys.Fs.read_text(out_b)? == expect_b
+        assert check_files(xmls.view_of(), out_h, out_c, out_b)?.len() == 0u64
+
+        std.sys.Fs.remove(out_c)?
+        let drift_missing = check_files(xmls.view_of(), out_h, out_c, out_b)?
+        assert drift_missing.len() == 1u64
+        assert drift_missing[0] == out_c
+
+        let _ = generate_files(xmls.view_of(), out_h, out_c, out_b)?
+        std.sys.write_text(out_b, "tampered\n")?
+        let drift_tampered = check_files(xmls.view_of(), out_h, out_c, out_b)?
+        assert drift_tampered.len() == 1u64
+        assert drift_tampered[0] == out_b
+
+        let _ = generate_files(xmls.view_of(), out_h, out_c, out_b)?
+        std.sys.write_text(out_h, "tampered h\n")?
+        let drift_h = check_files(xmls.view_of(), out_h, out_c, out_b)?
+        assert drift_h.len() == 1u64
+        assert drift_h[0] == out_h
+    }
+}
+
+test "generate_files and check_files surface io errors" {
+    provide { std.sys.SystemFs } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.new_in("/tmp", "vein-scanner-err")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let out_h = td.join("out.h")?
+        let out_c = td.join("out.c")?
+        let out_b = td.join("out.blood")?
+        let missing_xml = td.join("missing.xml")?
+        let missing_xmls: Vec<str> = [missing_xml.clone()]
+        let read_msg = try {
+            let _ = generate_files(missing_xmls.view_of(), out_h, out_c, out_b)?
+            ""
+        } catch {
+            ScanError.Io { msg } => msg,
+            _ => "",
+        }
+        assert read_msg.contains("failed reading")
+        assert read_msg.contains(missing_xml)
+
+        let xml = td.join("ok.xml")?
+        std.sys.write_text(xml, "<protocol name=\"p_io\"><interface name=\"wl_io\" version=\"1\"/></protocol>")?
+        let xmls: Vec<str> = [xml.clone()]
+        let bad_h = td.join("no_such_dir/out.h")?
+        let write_msg = try {
+            let _ = generate_files(xmls.view_of(), bad_h, out_c, out_b)?
+            ""
+        } catch {
+            ScanError.Io { msg } => msg,
+            _ => "",
+        }
+        assert write_msg.contains("failed writing")
+        assert !(std.sys.Fs.exists(bad_h)?)
+
+        let dir_as_h = td.join("dir_as_h")?
+        std.sys.Fs.make_dir_all(dir_as_h)?
+        let check_msg = try {
+            let _ = check_files(xmls.view_of(), dir_as_h, out_c, out_b)?
+            ""
+        } catch {
+            ScanError.Io { msg } => msg,
+            _ => "",
+        }
+        assert check_msg.contains("failed reading")
+        assert check_msg.contains(dir_as_h)
+    }
+}

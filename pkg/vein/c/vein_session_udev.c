@@ -34,6 +34,18 @@ typedef struct {
 
 static VeinSeatCtx *g_seats[VEIN_MAX_SEATS];
 static VeinUdevMonCtx *g_udev_mons[VEIN_MAX_UDEV_MONS];
+static uint32_t g_seat_gens[VEIN_MAX_SEATS];
+static uint32_t g_udev_mon_gens[VEIN_MAX_UDEV_MONS];
+
+static uint64_t make_handle(uint32_t slot, uint32_t gen) {
+    return ((uint64_t)gen << 32) | (uint64_t)(slot + 1u);
+}
+
+static uint32_t next_gen(uint32_t gen) {
+    gen++;
+    if (gen == 0u) gen = 1u;
+    return gen;
+}
 
 static void copy_str_z(uint8_t *dst, size_t cap, const char *src) {
     if (!dst || cap == 0) return;
@@ -80,13 +92,21 @@ static struct libseat_seat_listener g_seat_listener = {
 };
 
 static VeinSeatCtx *seat_lookup(uint64_t seat_id) {
-    if (seat_id == 0 || seat_id > VEIN_MAX_SEATS) return NULL;
-    return g_seats[seat_id - 1u];
+    uint32_t slot_plus_one = (uint32_t)(seat_id & 0xffffffffu);
+    uint32_t gen = (uint32_t)(seat_id >> 32);
+    if (slot_plus_one == 0u || slot_plus_one > VEIN_MAX_SEATS || gen == 0u) return NULL;
+    uint32_t slot = slot_plus_one - 1u;
+    if (g_seat_gens[slot] != gen) return NULL;
+    return g_seats[slot];
 }
 
 static VeinUdevMonCtx *udev_mon_lookup(uint64_t mon_id) {
-    if (mon_id == 0 || mon_id > VEIN_MAX_UDEV_MONS) return NULL;
-    return g_udev_mons[mon_id - 1u];
+    uint32_t slot_plus_one = (uint32_t)(mon_id & 0xffffffffu);
+    uint32_t gen = (uint32_t)(mon_id >> 32);
+    if (slot_plus_one == 0u || slot_plus_one > VEIN_MAX_UDEV_MONS || gen == 0u) return NULL;
+    uint32_t slot = slot_plus_one - 1u;
+    if (g_udev_mon_gens[slot] != gen) return NULL;
+    return g_udev_mons[slot];
 }
 
 uint64_t vein_seat_open(void) {
@@ -108,15 +128,17 @@ uint64_t vein_seat_open(void) {
         return 0u;
     }
     ctx->seat = seat;
+    uint32_t gen = next_gen(g_seat_gens[slot]);
+    g_seat_gens[slot] = gen;
     g_seats[slot] = ctx;
-    return (uint64_t)(slot + 1u);
+    return make_handle(slot, gen);
 }
 
 void vein_seat_close(uint64_t seat_id) {
-    if (seat_id == 0 || seat_id > VEIN_MAX_SEATS) return;
-    VeinSeatCtx *ctx = g_seats[seat_id - 1u];
-    if (!ctx) return;
-    g_seats[seat_id - 1u] = NULL;
+    if (!seat_lookup(seat_id)) return;
+    uint32_t slot = (uint32_t)(seat_id & 0xffffffffu) - 1u;
+    VeinSeatCtx *ctx = g_seats[slot];
+    g_seats[slot] = NULL;
     if (ctx->seat) {
         libseat_close_seat(ctx->seat);
     }
@@ -146,7 +168,7 @@ int32_t vein_seat_open_device(uint64_t seat_id, const char *path, int32_t *out_f
     if (!ctx || !ctx->seat || !path || !out_fd) return -EINVAL;
     int fd = -1;
     int dev_id = libseat_open_device(ctx->seat, path, &fd);
-    if (dev_id < 0) return -errno;
+    if (dev_id < 0) return errno ? -errno : -EIO;
     *out_fd = (int32_t)fd;
     return (int32_t)dev_id;
 }
@@ -189,7 +211,7 @@ int32_t vein_seat_open_restricted_internal(uint64_t seat_id, const char *path, i
     if (!ctx || !ctx->seat || !path || !out_fd || !out_dev_id) return -EINVAL;
     int fd = -1;
     int dev_id = libseat_open_device(ctx->seat, path, &fd);
-    if (dev_id < 0) return -errno;
+    if (dev_id < 0) return errno ? -errno : -EIO;
     *out_fd = (int32_t)fd;
     *out_dev_id = (int32_t)dev_id;
     return 0;
@@ -214,9 +236,10 @@ int32_t vein_seat_socketpair_unix(int32_t *out_fd0, int32_t *out_fd1) {
 
 int32_t vein_seat_fd_read(int32_t fd, uint8_t *buf, size_t cap) {
     if (fd < 0 || (!buf && cap > 0)) return -EINVAL;
+    size_t req = cap > (size_t)INT32_MAX ? (size_t)INT32_MAX : cap;
     ssize_t n;
     do {
-        n = recv(fd, buf, cap, MSG_DONTWAIT);
+        n = recv(fd, buf, req, MSG_DONTWAIT);
     } while (n < 0 && errno == EINTR);
     if (n < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
@@ -228,9 +251,10 @@ int32_t vein_seat_fd_read(int32_t fd, uint8_t *buf, size_t cap) {
 
 int32_t vein_seat_fd_write(int32_t fd, const uint8_t *buf, size_t len) {
     if (fd < 0 || (!buf && len > 0)) return -EINVAL;
+    size_t req = len > (size_t)INT32_MAX ? (size_t)INT32_MAX : len;
     ssize_t n;
     do {
-        n = send(fd, buf, len, MSG_DONTWAIT | MSG_NOSIGNAL);
+        n = send(fd, buf, req, MSG_DONTWAIT | MSG_NOSIGNAL);
     } while (n < 0 && errno == EINTR);
     if (n < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
@@ -245,7 +269,7 @@ void vein_seat_fd_close(int32_t fd) {
 
 static uint32_t check_boot_vga(struct udev_device *dev) {
     if (!dev) return 0u;
-    struct udev_device *parent = udev_device_get_parent(dev);
+    struct udev_device *parent = udev_device_get_parent_with_subsystem_devtype(dev, "pci", NULL);
     if (!parent) return 0u;
     const char *v = udev_device_get_sysattr_value(parent, "boot_vga");
     if (v && v[0] == '1') return 1u;
@@ -326,11 +350,22 @@ uint64_t vein_udev_monitor_open(const char *subsystem) {
         return 0u;
     }
 
+    int filter_ok = 1;
     if (subsystem && subsystem[0] != '\0') {
-        udev_monitor_filter_add_match_subsystem_devtype(mon, subsystem, NULL);
+        if (udev_monitor_filter_add_match_subsystem_devtype(mon, subsystem, NULL) < 0) {
+            filter_ok = 0;
+        }
     } else {
-        udev_monitor_filter_add_match_subsystem_devtype(mon, "drm", NULL);
-        udev_monitor_filter_add_match_subsystem_devtype(mon, "input", NULL);
+        if (udev_monitor_filter_add_match_subsystem_devtype(mon, "drm", NULL) < 0) {
+            filter_ok = 0;
+        } else if (udev_monitor_filter_add_match_subsystem_devtype(mon, "input", NULL) < 0) {
+            filter_ok = 0;
+        }
+    }
+    if (!filter_ok) {
+        udev_monitor_unref(mon);
+        udev_unref(udev);
+        return 0u;
     }
 
     if (udev_monitor_enable_receiving(mon) < 0) {
@@ -356,15 +391,17 @@ uint64_t vein_udev_monitor_open(const char *subsystem) {
     ctx->udev = udev;
     ctx->mon = mon;
     ctx->fd = (int32_t)fd;
+    uint32_t gen = next_gen(g_udev_mon_gens[slot]);
+    g_udev_mon_gens[slot] = gen;
     g_udev_mons[slot] = ctx;
-    return (uint64_t)(slot + 1u);
+    return make_handle(slot, gen);
 }
 
 void vein_udev_monitor_close(uint64_t mon_id) {
-    if (mon_id == 0 || mon_id > VEIN_MAX_UDEV_MONS) return;
-    VeinUdevMonCtx *ctx = g_udev_mons[mon_id - 1u];
-    if (!ctx) return;
-    g_udev_mons[mon_id - 1u] = NULL;
+    if (!udev_mon_lookup(mon_id)) return;
+    uint32_t slot = (uint32_t)(mon_id & 0xffffffffu) - 1u;
+    VeinUdevMonCtx *ctx = g_udev_mons[slot];
+    g_udev_mons[slot] = NULL;
     if (ctx->mon) udev_monitor_unref(ctx->mon);
     if (ctx->udev) udev_unref(ctx->udev);
     free(ctx);

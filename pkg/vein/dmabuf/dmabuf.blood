@@ -34,6 +34,7 @@ pub fn Plane.new(fd: i32, offset: u32, stride: u32) -> Plane {
 
 pub struct Dmabuf {
     pub id: u64
+    pub client_id: u64 = 0u64
     pub width: i32
     pub height: i32
     pub fourcc: u32
@@ -55,10 +56,15 @@ pub fn Dmabuf.validate(d: Dmabuf) fails { DmabufError } {
         if p.fd < 0i32 || p.stride == 0u32 {
             fail .InvalidBuffer
         }
-        // Check offset + stride * height does not overflow u64 wildly
+        // Check offset + stride * height does not overflow u32.
         let row_bytes = p.stride.to_u64()
         let h = std.num.max(d.height.to_i64(), 0i64).to_u64()
-        if row_bytes > (std.u32.MAX.to_u64() / std.num.max(h, 1u64)) {
+        let max_u32 = std.u32.MAX.to_u64()
+        if h > 0u64 && row_bytes > (max_u32 / h) {
+            fail .OutOfBounds
+        }
+        let span = row_bytes * h
+        if p.offset.to_u64() > (max_u32 - span) {
             fail .OutOfBounds
         }
     }
@@ -140,6 +146,7 @@ pub fn BufferParams.build(
     let y_inv = (flags & vein.proto.ENUM_ZWP_LINUX_BUFFER_PARAMS_V1_FLAGS_Y_INVERT) != 0u32
     let dmabuf = Dmabuf {
         id: buf_id,
+        client_id: p.client_id,
         width,
         height,
         fourcc,
@@ -165,6 +172,7 @@ pub struct DmabufManager {
     pub buffers: Map<u64, Dmabuf>
     pub main_device: u64
     pub feedback: DmabufFeedback
+    pub last_created_buf_obj: u64
 }
 
 pub fn DmabufManager.new(main_device: u64) -> DmabufManager {
@@ -182,6 +190,7 @@ pub fn DmabufManager.new(main_device: u64) -> DmabufManager {
         buffers: Map.new(),
         main_device,
         feedback: move fb,
+        last_created_buf_obj: 0u64,
     }
 }
 
@@ -201,13 +210,69 @@ pub fn DmabufManager.add_format(mut m: DmabufManager, fourcc: u32, modifier: u64
     }
 }
 
+pub fn DmabufManager.ensure_format(mut m: DmabufManager, fourcc: u32, modifier: u64) {
+    if !m.is_format_supported(fourcc, modifier) {
+        m.supported_formats.push(FormatModifier { fourcc, modifier })
+    }
+}
+
 pub fn DmabufManager.get_buffer_view(m: DmabufManager, buf_obj_id: u64) -> Option<view Dmabuf> {
     m.buffers.get_view(buf_obj_id)
 }
 
-pub fn DmabufManager.remove_object(mut m: DmabufManager, obj_id: u64) {
-    let _p = m.params.remove(obj_id)
-    let _b = m.buffers.remove(obj_id)
+priv fn close_params_fds(bp: BufferParams) needs { vein.VeinSys } {
+    for i in 0..MAX_PLANES {
+        if bp.has_plane[i] && bp.planes[i].fd >= 0i32 {
+            vein.VeinSys.wl_close_fd(bp.planes[i].fd)
+        }
+    }
+}
+
+priv fn close_dmabuf_fds(db: Dmabuf) needs { vein.VeinSys } {
+    for p in db.planes {
+        if p.fd >= 0i32 {
+            vein.VeinSys.wl_close_fd(p.fd)
+        }
+    }
+}
+
+pub fn DmabufManager.remove_object(mut m: DmabufManager, obj_id: u64) needs { vein.VeinSys } {
+    if m.params.remove(obj_id) is .Some(bp) {
+        close_params_fds(bp)
+    }
+    if m.buffers.remove(obj_id) is .Some(db) {
+        close_dmabuf_fds(db)
+    }
+}
+
+pub fn DmabufManager.on_client_disconnect(mut m: DmabufManager, client_id: u64) -> Vec<u64> needs { vein.VeinSys } {
+    let dead_params: Vec<u64> = []
+    for k in m.params.keys_view() {
+        if m.params.get_view(k) is .Some(bp) {
+            if bp.client_id == client_id {
+                dead_params.push(k)
+            }
+        }
+    }
+    for k in dead_params {
+        if m.params.remove(k) is .Some(bp) {
+            close_params_fds(bp)
+        }
+    }
+    let dead_bufs: Vec<u64> = []
+    for k in m.buffers.keys_view() {
+        if m.buffers.get_view(k) is .Some(db) {
+            if db.client_id == client_id {
+                dead_bufs.push(k)
+            }
+        }
+    }
+    for k in dead_bufs {
+        if m.buffers.remove(k) is .Some(db) {
+            close_dmabuf_fds(db)
+        }
+    }
+    dead_bufs
 }
 
 pub fn DmabufManager.handle_bind(m: DmabufManager, obj_id: u64, version: u32) needs { vein.VeinSys } {
@@ -234,6 +299,7 @@ pub fn DmabufManager.handle_bind(m: DmabufManager, obj_id: u64, version: u32) ne
 }
 
 pub fn DmabufManager.handle_request(mut m: DmabufManager, ev: vein.wl.WlEvent, table_fd: i32) -> bool needs { vein.VeinSys } {
+    m.last_created_buf_obj = 0u64
     let r = ev.raw
     if r.iface_idx == vein.proto.IFACE_ZWP_LINUX_DMABUF_V1 {
         if r.opcode == vein.proto.REQ_ZWP_LINUX_DMABUF_V1_CREATE_PARAMS {
@@ -255,53 +321,73 @@ pub fn DmabufManager.handle_request(mut m: DmabufManager, ev: vein.wl.WlEvent, t
 
     if r.iface_idx == vein.proto.IFACE_ZWP_LINUX_BUFFER_PARAMS_V1 {
         if r.opcode == vein.proto.REQ_ZWP_LINUX_BUFFER_PARAMS_V1_DESTROY {
-            let _ = m.params.remove(r.obj_id)
+            if m.params.remove(r.obj_id) is .Some(bp) {
+                close_params_fds(bp)
+            }
             return true
         } else if r.opcode == vein.proto.REQ_ZWP_LINUX_BUFFER_PARAMS_V1_ADD {
-            if r.arg_count >= 6u32 {
-                let fd = r.args[0].fd
-                let plane_idx = r.args[1].u
-                let offset = r.args[2].u
-                let stride = r.args[3].u
-                let mod_hi = r.args[4].u
-                let mod_lo = r.args[5].u
-                let existing = m.params.remove(r.obj_id)
-                match move existing {
-                    .Some(bp) => {
-                        let res: Result<BufferParams, DmabufError> = try {
-                            bp.add_plane(plane_idx, fd, offset, stride, mod_hi, mod_lo)?
-                            Result.Ok(move bp)
-                        } catch {
-                            DmabufError.AlreadyUsed => Result.Err(.AlreadyUsed),
-                            DmabufError.InvalidPlaneIdx => Result.Err(.InvalidPlaneIdx),
-                            DmabufError.PlaneAlreadySet => Result.Err(.PlaneAlreadySet),
-                            DmabufError.Incomplete => Result.Err(.Incomplete),
-                            DmabufError.InvalidFormat => Result.Err(.InvalidFormat),
-                            DmabufError.InvalidDimensions => Result.Err(.InvalidDimensions),
-                            DmabufError.OutOfBounds => Result.Err(.OutOfBounds),
-                            DmabufError.InvalidBuffer => Result.Err(.InvalidBuffer),
-                        }
-                        match res {
-                            .Ok(updated) => m.params.insert(r.obj_id, move updated),
-                            .Err(err) => {
-                                let code = dmabuf_error_to_wl(err)
-                                vein.wl.post_error(r.obj_id, code, "zwp_linux_buffer_params_v1.add failed")
+            if r.arg_count < 6u32 {
+                return true
+            }
+            let fd = r.args[0].fd
+            let plane_idx = r.args[1].u
+            let offset = r.args[2].u
+            let stride = r.args[3].u
+            let mod_hi = r.args[4].u
+            let mod_lo = r.args[5].u
+            let existing = m.params.remove(r.obj_id)
+            match move existing {
+                .Some(bp) => {
+                    let add_err: Option<DmabufError> = try {
+                        bp.add_plane(plane_idx, fd, offset, stride, mod_hi, mod_lo)?
+                        .None
+                    } catch {
+                        DmabufError.AlreadyUsed => .Some(.AlreadyUsed),
+                        DmabufError.InvalidPlaneIdx => .Some(.InvalidPlaneIdx),
+                        DmabufError.PlaneAlreadySet => .Some(.PlaneAlreadySet),
+                        DmabufError.Incomplete => .Some(.Incomplete),
+                        DmabufError.InvalidFormat => .Some(.InvalidFormat),
+                        DmabufError.InvalidDimensions => .Some(.InvalidDimensions),
+                        DmabufError.OutOfBounds => .Some(.OutOfBounds),
+                        DmabufError.InvalidBuffer => .Some(.InvalidBuffer),
+                    }
+                    match add_err {
+                        .None => m.params.insert(r.obj_id, move bp),
+                        .Some(err) => {
+                            if fd >= 0i32 { vein.VeinSys.wl_close_fd(fd) }
+                            if !(err is .AlreadyUsed) {
+                                m.params.insert(r.obj_id, move bp)
                             }
+                            let code = dmabuf_error_to_wl(err)
+                            vein.wl.post_error(r.obj_id, code, "zwp_linux_buffer_params_v1.add failed")
                         }
                     }
-                    .None => {}
+                }
+                .None => {
+                    if fd >= 0i32 { vein.VeinSys.wl_close_fd(fd) }
+                    vein.wl.post_error(
+                        r.obj_id,
+                        vein.proto.ENUM_ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_ALREADY_USED,
+                        "buffer params already used",
+                    )
                 }
             }
             return true
         } else if r.opcode == vein.proto.REQ_ZWP_LINUX_BUFFER_PARAMS_V1_SET_SAMPLING_DEVICE {
+            let .Some(bp) = m.params.remove(r.obj_id) else {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_ALREADY_USED,
+                    "buffer params already used",
+                )
+                return true
+            }
             let dev_bytes = ev.arg_bytes(0u64)
             if dev_bytes.len() == 8u64 {
-                let dev = decode_u64_le(dev_bytes.view_of())
-                if m.params.remove(r.obj_id) is .Some(bp) {
-                    bp.sampling_device = dev
-                    m.params.insert(r.obj_id, move bp)
-                }
+                bp.sampling_device = decode_u64_le(dev_bytes.view_of())
+                m.params.insert(r.obj_id, move bp)
             } else {
+                m.params.insert(r.obj_id, move bp)
                 vein.wl.post_error(
                     r.obj_id,
                     vein.proto.ENUM_ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_DEV_T_SIZE,
@@ -313,52 +399,78 @@ pub fn DmabufManager.handle_request(mut m: DmabufManager, ev: vein.wl.WlEvent, t
                || r.opcode == vein.proto.REQ_ZWP_LINUX_BUFFER_PARAMS_V1_CREATE_IMMED {
             let is_immed = r.opcode == vein.proto.REQ_ZWP_LINUX_BUFFER_PARAMS_V1_CREATE_IMMED
             let base: u64 = if is_immed { 1u64 } else { 0u64 }
-            let buf_obj_id: u64 = if is_immed { r.new_obj_id } else {
-                vein.wl.create_server_resource(r.client_id, vein.proto.IFACE_WL_BUFFER, 1u32)
+            if r.arg_count.to_u64() < base + 4u64 {
+                return true
             }
             let width = r.args[base].i
             let height = r.args[base + 1u64].i
             let fourcc = r.args[base + 2u64].u
             let flags = r.args[base + 3u64].u
 
-            if m.params.remove(r.obj_id) is .Some(bp) {
-                let bid = m.next_buf_id
-                m.next_buf_id += 1u64
-                let built: Result<Dmabuf, DmabufError> = try {
-                    Result.Ok(bp.build(bid, width, height, fourcc, flags)?)
-                } catch {
-                    DmabufError.AlreadyUsed => Result.Err(.AlreadyUsed),
-                    DmabufError.InvalidPlaneIdx => Result.Err(.InvalidPlaneIdx),
-                    DmabufError.PlaneAlreadySet => Result.Err(.PlaneAlreadySet),
-                    DmabufError.Incomplete => Result.Err(.Incomplete),
-                    DmabufError.InvalidFormat => Result.Err(.InvalidFormat),
-                    DmabufError.InvalidDimensions => Result.Err(.InvalidDimensions),
-                    DmabufError.OutOfBounds => Result.Err(.OutOfBounds),
-                    DmabufError.InvalidBuffer => Result.Err(.InvalidBuffer),
-                }
-                match built {
-                    .Ok(dmabuf) => {
-                        m.buffers.insert(buf_obj_id, move dmabuf)
-                        if !is_immed {
-                            let args: [vein.wl.RawArg; 1] = [vein.wl.RawArg.obj(buf_obj_id)]
-                            vein.wl.post_event(r.obj_id, vein.proto.EV_ZWP_LINUX_BUFFER_PARAMS_V1_CREATED, args, [])
-                        }
-                    }
-                    .Err(err) => {
-                        if is_immed {
-                            vein.wl.post_error(r.obj_id, dmabuf_error_to_wl(err), "create_immed failed")
-                        } else {
-                            if buf_obj_id != 0u64 { vein.wl.destroy_resource(buf_obj_id) }
-                            vein.wl.post_event(r.obj_id, vein.proto.EV_ZWP_LINUX_BUFFER_PARAMS_V1_FAILED, [], [])
-                        }
-                    }
-                }
-            } else {
+            let .Some(bp) = m.params.remove(r.obj_id) else {
                 vein.wl.post_error(
                     r.obj_id,
                     vein.proto.ENUM_ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_ALREADY_USED,
                     "buffer params already used",
                 )
+                return true
+            }
+
+            if !m.is_format_supported(fourcc, bp.modifier) {
+                close_params_fds(bp)
+                if is_immed {
+                    vein.wl.post_error(
+                        r.obj_id,
+                        vein.proto.ENUM_ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_FORMAT,
+                        "unsupported dmabuf format or modifier",
+                    )
+                } else {
+                    vein.wl.post_event(r.obj_id, vein.proto.EV_ZWP_LINUX_BUFFER_PARAMS_V1_FAILED, [], [])
+                }
+                return true
+            }
+
+            let bid = m.next_buf_id
+            m.next_buf_id += 1u64
+            let built: Result<Dmabuf, DmabufError> = try {
+                Result.Ok(bp.build(bid, width, height, fourcc, flags)?)
+            } catch {
+                DmabufError.AlreadyUsed => Result.Err(.AlreadyUsed),
+                DmabufError.InvalidPlaneIdx => Result.Err(.InvalidPlaneIdx),
+                DmabufError.PlaneAlreadySet => Result.Err(.PlaneAlreadySet),
+                DmabufError.Incomplete => Result.Err(.Incomplete),
+                DmabufError.InvalidFormat => Result.Err(.InvalidFormat),
+                DmabufError.InvalidDimensions => Result.Err(.InvalidDimensions),
+                DmabufError.OutOfBounds => Result.Err(.OutOfBounds),
+                DmabufError.InvalidBuffer => Result.Err(.InvalidBuffer),
+            }
+            match built {
+                .Ok(dmabuf) => {
+                    let buf_obj_id: u64 = if is_immed { r.new_obj_id } else {
+                        vein.wl.create_server_resource(r.client_id, vein.proto.IFACE_WL_BUFFER, 1u32)
+                    }
+                    if buf_obj_id == 0u64 {
+                        close_dmabuf_fds(dmabuf)
+                        if !is_immed {
+                            vein.wl.post_event(r.obj_id, vein.proto.EV_ZWP_LINUX_BUFFER_PARAMS_V1_FAILED, [], [])
+                        }
+                        return true
+                    }
+                    m.buffers.insert(buf_obj_id, move dmabuf)
+                    m.last_created_buf_obj = buf_obj_id
+                    if !is_immed {
+                        let args: [vein.wl.RawArg; 1] = [vein.wl.RawArg.obj(buf_obj_id)]
+                        vein.wl.post_event(r.obj_id, vein.proto.EV_ZWP_LINUX_BUFFER_PARAMS_V1_CREATED, args, [])
+                    }
+                }
+                .Err(err) => {
+                    close_params_fds(bp)
+                    if is_immed {
+                        vein.wl.post_error(r.obj_id, dmabuf_error_to_wl(err), "create_immed failed")
+                    } else {
+                        vein.wl.post_event(r.obj_id, vein.proto.EV_ZWP_LINUX_BUFFER_PARAMS_V1_FAILED, [], [])
+                    }
+                }
             }
             return true
         }

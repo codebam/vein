@@ -1,0 +1,796 @@
+namespace vein
+
+priv fn xdg_req(iface: u32, opcode: u32, obj: u64, new_obj: u64, args: [wl.RawArg]) -> wl.WlEvent {
+    let re = wl.RawEvent.zero()
+    re.kind = wl.EV_REQUEST
+    re.iface_idx = iface
+    re.opcode = opcode
+    re.obj_id = obj
+    re.new_obj_id = new_obj
+    let i: u64 = 0u64
+    for a in args {
+        re.args[i] = a
+        i += 1u64
+    }
+    re.arg_count = args.len().to_u32()
+    wl.WlEvent { raw: re, payload: [] }
+}
+
+priv fn xdg_event_kind(kind: u32, iface: u32, opcode: u32, obj: u64) -> wl.WlEvent {
+    let re = wl.RawEvent.zero()
+    re.kind = kind
+    re.iface_idx = iface
+    re.opcode = opcode
+    re.obj_id = obj
+    wl.WlEvent { raw: re, payload: [] }
+}
+
+priv fn xdg_add_str(ev: wl.WlEvent, idx: u64, text: str) -> wl.WlEvent {
+    let payload: Vec<u8> = []
+    payload.push_str(text)
+    let re = ev.raw
+    let a = wl.RawArg.empty()
+    a.kind = wl.ARG_STR
+    a.offset = 0u32
+    a.len = payload.len().to_u32()
+    re.args[idx] = a
+    if idx + 1u64 > re.arg_count.to_u64() {
+        re.arg_count = (idx + 1u64).to_u32()
+    }
+    wl.WlEvent { raw: re, payload: payload }
+}
+
+priv fn xdg_u32(bytes: Vec<u8>, off: u64) -> u32 {
+    bytes[off + 0u64].to_u32()
+        | (bytes[off + 1u64].to_u32() << 8u32)
+        | (bytes[off + 2u64].to_u32() << 16u32)
+        | (bytes[off + 3u64].to_u32() << 24u32)
+}
+
+pub struct XdgTestClient {
+    pub disp: wl.Display
+    pub cid: u64
+    pub fd: i32
+}
+
+priv fn xdg_client_new() -> XdgTestClient needs { VeinSys, vein.loop.VeinLoopSys } {
+    let dh = VeinSys.wl_display_create()
+    assert dh != 0u64
+    let disp = wl.Display { handle: dh }
+    let srv_fd: i32 = -1i32
+    let cli_fd: i32 = -1i32
+    assert vein.loop.VeinLoopSys.test_socketpair(mut srv_fd, mut cli_fd) == 0i32
+    let cid = disp.create_client_fd(srv_fd, wl.CAP_DEFAULT)
+    assert cid != 0u64
+    XdgTestClient { disp: disp, cid: cid, fd: cli_fd }
+}
+
+priv fn xdg_client_obj(c: XdgTestClient, iface: u32, ver: u32) -> u64 needs { VeinSys } {
+    let id = wl.create_server_resource(c.cid, iface, ver)
+    assert id != 0u64
+    id
+}
+
+priv fn xdg_client_drain(c: XdgTestClient) -> Vec<u8> needs { VeinSys, backend.VeinBackendSys } {
+    c.disp.flush()
+    let out: Vec<u8> = []
+    let tmp: Vec<u8> = std.Vec.filled(16384u64, 0u8)
+    loop {
+        let n = backend.VeinBackendSys.seat_fd_read(c.fd, mut tmp.slice_mut(0u64, 16384u64), std.ffi.CSize.from_u64(16384u64))
+        if n <= 0i32 { break }
+        for i in 0..n.to_u64() {
+            out.push(tmp[i])
+        }
+    }
+    out
+}
+
+priv fn xdg_client_close(c: XdgTestClient) needs { VeinSys } {
+    VeinSys.wl_close_fd(c.fd)
+    VeinSys.wl_display_destroy(c.disp.handle)
+}
+
+priv fn xdg_error_code(bytes: Vec<u8>) -> u32 {
+    let off: u64 = 0u64
+    let code: u32 = 0xFFFFFFFFu32
+    while off + 16u64 <= bytes.len() {
+        let obj = xdg_u32(bytes, off)
+        let hdr = xdg_u32(bytes, off + 4u64)
+        let op = hdr & 0xFFFFu32
+        let size = hdr >> 16u32
+        if size < 8u32 || off + size.to_u64() > bytes.len() { break }
+        if obj == 1u32 && op == 0u32 && size >= 16u32 {
+            code = xdg_u32(bytes, off + 12u64)
+            break
+        }
+        off += size.to_u64()
+    }
+    code
+}
+
+priv fn xdg_event_count(bytes: Vec<u8>, opcode: u32) -> u32 {
+    let off: u64 = 0u64
+    let count: u32 = 0u32
+    while off + 8u64 <= bytes.len() {
+        let hdr = xdg_u32(bytes, off + 4u64)
+        let op = hdr & 0xFFFFu32
+        let size = hdr >> 16u32
+        if size < 8u32 || off + size.to_u64() > bytes.len() { break }
+        if op == opcode { count += 1u32 }
+        off += size.to_u64()
+    }
+    count
+}
+
+priv fn xdg_event_arg0(bytes: Vec<u8>, opcode: u32) -> u32 {
+    let off: u64 = 0u64
+    let val: u32 = 0u32
+    while off + 12u64 <= bytes.len() {
+        let hdr = xdg_u32(bytes, off + 4u64)
+        let op = hdr & 0xFFFFu32
+        let size = hdr >> 16u32
+        if size < 8u32 || off + size.to_u64() > bytes.len() { break }
+        if op == opcode && size >= 12u32 {
+            val = xdg_u32(bytes, off + 8u64)
+            break
+        }
+        off += size.to_u64()
+    }
+    val
+}
+
+priv fn xdg_event_str(bytes: Vec<u8>, opcode: u32) -> str {
+    let off: u64 = 0u64
+    let out: str = ""
+    while off + 12u64 <= bytes.len() {
+        let hdr = xdg_u32(bytes, off + 4u64)
+        let op = hdr & 0xFFFFu32
+        let size = hdr >> 16u32
+        if size < 8u32 || off + size.to_u64() > bytes.len() { break }
+        if op == opcode && size >= 16u32 {
+            let slen = xdg_u32(bytes, off + 8u64).to_u64()
+            let start = off + 12u64
+            if slen > 1u64 && start + slen <= bytes.len() {
+                out = std.text.from_utf8_slice(bytes.view_of()[start..start + slen - 1u64]) ?? ""
+            }
+            break
+        }
+        off += size.to_u64()
+    }
+    out
+}
+
+test "xdg wm_base ping pong and positioner invalid_input" {
+    provide { VeinSys, vein.loop.VeinLoopSys, backend.VeinBackendSys } {
+        let cli = xdg_client_new()
+        let wm = xdg_client_obj(cli, proto.IFACE_XDG_WM_BASE, 6u32)
+        let pos = xdg_client_obj(cli, proto.IFACE_XDG_POSITIONER, 6u32)
+        let s = handlers.XdgShellState.new()
+        let space = desktop.Space.new()
+
+        let serial = s.send_ping(wm)
+        assert s.last_ping_serial == serial
+        let ping_bytes = xdg_client_drain(cli)
+        assert xdg_event_count(ping_bytes, proto.EV_XDG_WM_BASE_PING) == 1u32
+        assert xdg_event_arg0(ping_bytes, proto.EV_XDG_WM_BASE_PING) == serial
+
+        let pong = xdg_req(proto.IFACE_XDG_WM_BASE, proto.REQ_XDG_WM_BASE_PONG, wm, 0u64, [wl.RawArg.uint(serial)])
+        assert s.handle_event(pong, mut space)
+        assert s.last_pong_serial == serial
+
+        let mkpos = xdg_req(proto.IFACE_XDG_WM_BASE, proto.REQ_XDG_WM_BASE_CREATE_POSITIONER, wm, pos, [])
+        assert s.handle_event(mkpos, mut space)
+        assert s.positioners.len() == 1u64
+        assert s.positioners[0].obj_id == pos
+
+        let set_size = xdg_req(proto.IFACE_XDG_POSITIONER, proto.REQ_XDG_POSITIONER_SET_SIZE, pos, 0u64, [wl.RawArg.int(0i32), wl.RawArg.int(120i32)])
+        assert s.handle_event(set_size, mut space)
+        let size_bytes = xdg_client_drain(cli)
+        assert xdg_error_code(size_bytes) == proto.ENUM_XDG_POSITIONER_ERROR_INVALID_INPUT
+        assert s.positioners[0].state.width == 0i32
+
+        let bad_anchor = xdg_req(proto.IFACE_XDG_POSITIONER, proto.REQ_XDG_POSITIONER_SET_ANCHOR_RECT, pos, 0u64, [
+            wl.RawArg.int(0i32),
+            wl.RawArg.int(0i32),
+            wl.RawArg.int(-10i32),
+            wl.RawArg.int(20i32),
+        ])
+        assert s.handle_event(bad_anchor, mut space)
+        assert s.positioners[0].state.anchor_rect.width == 0i32
+        xdg_client_close(cli)
+    }
+}
+
+test "xdg surface get_toplevel and get_popup role ALREADY_CONSTRUCTED" {
+    provide { VeinSys, vein.loop.VeinLoopSys, backend.VeinBackendSys } {
+        let cli = xdg_client_new()
+        let wm = xdg_client_obj(cli, proto.IFACE_XDG_WM_BASE, 6u32)
+        let xs = xdg_client_obj(cli, proto.IFACE_XDG_SURFACE, 6u32)
+        let s = handlers.XdgShellState.new()
+        let space = desktop.Space.new()
+
+        let get_xs = xdg_req(proto.IFACE_XDG_WM_BASE, proto.REQ_XDG_WM_BASE_GET_XDG_SURFACE, wm, xs, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(401u64),
+        ])
+        assert s.handle_event(get_xs, mut space)
+        assert s.surfaces.len() == 1u64
+
+        let get_tl = xdg_req(proto.IFACE_XDG_SURFACE, proto.REQ_XDG_SURFACE_GET_TOPLEVEL, xs, 402u64, [wl.RawArg.obj(0u64)])
+        assert s.handle_event(get_tl, mut space)
+        assert s.surfaces[0].has_role
+        assert s.toplevels.len() == 1u64
+        assert s.toplevels[0].window_id != 0u64
+
+        let get_tl_again = xdg_req(proto.IFACE_XDG_SURFACE, proto.REQ_XDG_SURFACE_GET_TOPLEVEL, xs, 403u64, [wl.RawArg.obj(0u64)])
+        assert s.handle_event(get_tl_again, mut space)
+        let err_bytes = xdg_client_drain(cli)
+        assert xdg_error_code(err_bytes) == proto.ENUM_XDG_SURFACE_ERROR_ALREADY_CONSTRUCTED
+        assert s.toplevels.len() == 1u64
+
+        let get_popup = xdg_req(proto.IFACE_XDG_SURFACE, proto.REQ_XDG_SURFACE_GET_POPUP, xs, 404u64, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(405u64),
+        ])
+        assert s.handle_event(get_popup, mut space)
+        assert s.popups.len() == 0u64
+        xdg_client_close(cli)
+    }
+}
+
+test "xdg surface get_popup ALREADY_CONSTRUCTED on already role surface" {
+    provide { VeinSys, vein.loop.VeinLoopSys, backend.VeinBackendSys } {
+        let cli = xdg_client_new()
+        let xs = xdg_client_obj(cli, proto.IFACE_XDG_SURFACE, 6u32)
+        let s = handlers.XdgShellState.new()
+        let space = desktop.Space.new()
+
+        let get_xs = xdg_req(proto.IFACE_XDG_WM_BASE, proto.REQ_XDG_WM_BASE_GET_XDG_SURFACE, 700u64, xs, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(701u64),
+        ])
+        assert s.handle_event(get_xs, mut space)
+        let get_tl = xdg_req(proto.IFACE_XDG_SURFACE, proto.REQ_XDG_SURFACE_GET_TOPLEVEL, xs, 702u64, [wl.RawArg.obj(0u64)])
+        assert s.handle_event(get_tl, mut space)
+        assert s.surfaces[0].has_role
+
+        let get_popup = xdg_req(proto.IFACE_XDG_SURFACE, proto.REQ_XDG_SURFACE_GET_POPUP, xs, 703u64, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(704u64),
+        ])
+        assert s.handle_event(get_popup, mut space)
+        let err_bytes = xdg_client_drain(cli)
+        assert xdg_error_code(err_bytes) == proto.ENUM_XDG_SURFACE_ERROR_ALREADY_CONSTRUCTED
+        assert s.popups.len() == 0u64
+        xdg_client_close(cli)
+    }
+}
+
+test "xdg wm_base destroy posts DEFUNCT_SURFACES while xdg_surface lives" {
+    provide { VeinSys, vein.loop.VeinLoopSys, backend.VeinBackendSys } {
+        let cli = xdg_client_new()
+        let wm = xdg_client_obj(cli, proto.IFACE_XDG_WM_BASE, 6u32)
+        let s = handlers.XdgShellState.new()
+        let space = desktop.Space.new()
+
+        let get_xs = xdg_req(proto.IFACE_XDG_WM_BASE, proto.REQ_XDG_WM_BASE_GET_XDG_SURFACE, wm, 801u64, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(802u64),
+        ])
+        assert s.handle_event(get_xs, mut space)
+        assert s.surfaces.len() == 1u64
+
+        let destroy = xdg_req(proto.IFACE_XDG_WM_BASE, proto.REQ_XDG_WM_BASE_DESTROY, wm, 0u64, [])
+        assert s.handle_event(destroy, mut space)
+        let err_bytes = xdg_client_drain(cli)
+        assert xdg_error_code(err_bytes) == proto.ENUM_XDG_WM_BASE_ERROR_DEFUNCT_SURFACES
+        assert s.surfaces.len() == 1u64
+        xdg_client_close(cli)
+    }
+}
+
+test "xdg wm_base destroy succeeds after surfaces destroyed" {
+    provide { VeinSys, vein.loop.VeinLoopSys, backend.VeinBackendSys } {
+        let cli = xdg_client_new()
+        let wm = xdg_client_obj(cli, proto.IFACE_XDG_WM_BASE, 6u32)
+        let xs = xdg_client_obj(cli, proto.IFACE_XDG_SURFACE, 6u32)
+        let s = handlers.XdgShellState.new()
+        let space = desktop.Space.new()
+
+        let get_xs = xdg_req(proto.IFACE_XDG_WM_BASE, proto.REQ_XDG_WM_BASE_GET_XDG_SURFACE, wm, xs, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(811u64),
+        ])
+        assert s.handle_event(get_xs, mut space)
+        let destroy_xs = xdg_req(proto.IFACE_XDG_SURFACE, proto.REQ_XDG_SURFACE_DESTROY, xs, 0u64, [])
+        assert s.handle_event(destroy_xs, mut space)
+        assert s.surfaces.len() == 0u64
+
+        let destroy = xdg_req(proto.IFACE_XDG_WM_BASE, proto.REQ_XDG_WM_BASE_DESTROY, wm, 0u64, [])
+        assert s.handle_event(destroy, mut space)
+        let bytes = xdg_client_drain(cli)
+        assert xdg_error_code(bytes) == 0xFFFFFFFFu32
+        xdg_client_close(cli)
+    }
+}
+
+test "xdg surface ack_configure validates sent serial and consumes older ones" {
+    provide { VeinSys, vein.loop.VeinLoopSys, backend.VeinBackendSys } {
+        let cli = xdg_client_new()
+        let wm = xdg_client_obj(cli, proto.IFACE_XDG_WM_BASE, 6u32)
+        let xs = xdg_client_obj(cli, proto.IFACE_XDG_SURFACE, 6u32)
+        let tl = xdg_client_obj(cli, proto.IFACE_XDG_TOPLEVEL, 6u32)
+        let s = handlers.XdgShellState.new()
+        let space = desktop.Space.new()
+
+        let get_xs = xdg_req(proto.IFACE_XDG_WM_BASE, proto.REQ_XDG_WM_BASE_GET_XDG_SURFACE, wm, xs, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(901u64),
+        ])
+        assert s.handle_event(get_xs, mut space)
+        let get_tl = xdg_req(proto.IFACE_XDG_SURFACE, proto.REQ_XDG_SURFACE_GET_TOPLEVEL, xs, tl, [wl.RawArg.obj(0u64)])
+        assert s.handle_event(get_tl, mut space)
+        assert s.surfaces[0].pending_serial != 0u32
+
+        let serial1 = s.surfaces[0].pending_serial
+        let ack1 = xdg_req(proto.IFACE_XDG_SURFACE, proto.REQ_XDG_SURFACE_ACK_CONFIGURE, xs, 0u64, [wl.RawArg.uint(serial1)])
+        assert s.handle_event(ack1, mut space)
+        assert s.surfaces[0].acked_serial == serial1
+        assert s.surfaces[0].sent_serials.len() == 0u64
+
+        let serial2 = s.configure_toplevel(tl, xs, 640i32, 480i32, [])
+        let serial3 = s.configure_toplevel(tl, xs, 800i32, 600i32, [])
+        assert serial2 != serial3
+        assert s.surfaces[0].sent_serials.len() == 2u64
+
+        let ack2 = xdg_req(proto.IFACE_XDG_SURFACE, proto.REQ_XDG_SURFACE_ACK_CONFIGURE, xs, 0u64, [wl.RawArg.uint(serial2)])
+        assert s.handle_event(ack2, mut space)
+        assert s.surfaces[0].acked_serial == serial2
+        assert s.surfaces[0].sent_serials.len() == 1u64
+        assert s.surfaces[0].sent_serials[0] == serial3
+        let ack3 = xdg_req(proto.IFACE_XDG_SURFACE, proto.REQ_XDG_SURFACE_ACK_CONFIGURE, xs, 0u64, [wl.RawArg.uint(serial3)])
+        assert s.handle_event(ack3, mut space)
+        assert s.surfaces[0].acked_serial == serial3
+        assert s.surfaces[0].sent_serials.len() == 0u64
+
+        let stale = xdg_req(proto.IFACE_XDG_SURFACE, proto.REQ_XDG_SURFACE_ACK_CONFIGURE, xs, 0u64, [wl.RawArg.uint(serial2)])
+        assert s.handle_event(stale, mut space)
+        let err_bytes = xdg_client_drain(cli)
+        assert xdg_error_code(err_bytes) == proto.ENUM_XDG_SURFACE_ERROR_INVALID_SERIAL
+        assert s.surfaces[0].acked_serial == serial3
+        xdg_client_close(cli)
+    }
+}
+
+test "xdg toplevel negative min and max sizes post INVALID_SIZE" {
+    provide { VeinSys, vein.loop.VeinLoopSys, backend.VeinBackendSys } {
+        let cli = xdg_client_new()
+        let tl = xdg_client_obj(cli, proto.IFACE_XDG_TOPLEVEL, 6u32)
+        let s = handlers.XdgShellState.new()
+        let space = desktop.Space.new()
+        let get_xs = xdg_req(proto.IFACE_XDG_WM_BASE, proto.REQ_XDG_WM_BASE_GET_XDG_SURFACE, 1001u64, 1002u64, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(1003u64),
+        ])
+        assert s.handle_event(get_xs, mut space)
+        let get_tl = xdg_req(proto.IFACE_XDG_SURFACE, proto.REQ_XDG_SURFACE_GET_TOPLEVEL, 1002u64, tl, [wl.RawArg.obj(0u64)])
+        assert s.handle_event(get_tl, mut space)
+
+        let set_min = xdg_req(proto.IFACE_XDG_TOPLEVEL, proto.REQ_XDG_TOPLEVEL_SET_MIN_SIZE, tl, 0u64, [
+            wl.RawArg.int(-1i32),
+            wl.RawArg.int(200i32),
+        ])
+        assert s.handle_event(set_min, mut space)
+        let min_err = xdg_client_drain(cli)
+        assert xdg_error_code(min_err) == proto.ENUM_XDG_TOPLEVEL_ERROR_INVALID_SIZE
+        assert s.toplevels[0].min_w == 0i32
+
+        let set_max = xdg_req(proto.IFACE_XDG_TOPLEVEL, proto.REQ_XDG_TOPLEVEL_SET_MAX_SIZE, tl, 0u64, [
+            wl.RawArg.int(200i32),
+            wl.RawArg.int(-5i32),
+        ])
+        assert s.handle_event(set_max, mut space)
+        assert s.toplevels[0].max_h == 0i32
+
+        let ok_min = xdg_req(proto.IFACE_XDG_TOPLEVEL, proto.REQ_XDG_TOPLEVEL_SET_MIN_SIZE, tl, 0u64, [
+            wl.RawArg.int(320i32),
+            wl.RawArg.int(240i32),
+        ])
+        assert s.handle_event(ok_min, mut space)
+        assert s.toplevels[0].min_w == 320i32
+        assert s.toplevels[0].min_h == 240i32
+        assert space.windows[0].min_width == 320i32
+        assert space.windows[0].min_height == 240i32
+        let ok_max = xdg_req(proto.IFACE_XDG_TOPLEVEL, proto.REQ_XDG_TOPLEVEL_SET_MAX_SIZE, tl, 0u64, [
+            wl.RawArg.int(1280i32),
+            wl.RawArg.int(720i32),
+        ])
+        assert s.handle_event(ok_max, mut space)
+        assert s.toplevels[0].max_w == 1280i32
+        assert space.windows[0].max_width == 1280i32
+        assert space.windows[0].max_height == 720i32
+        xdg_client_close(cli)
+    }
+}
+
+test "xdg dialog modal state updates and destroy clears modal" {
+    provide { VeinSys } {
+        let s = handlers.XdgShellState.new()
+        let space = desktop.Space.new()
+        let get_xs = xdg_req(proto.IFACE_XDG_WM_BASE, proto.REQ_XDG_WM_BASE_GET_XDG_SURFACE, 1101u64, 1102u64, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(1103u64),
+        ])
+        assert s.handle_event(get_xs, mut space)
+        let get_tl = xdg_req(proto.IFACE_XDG_SURFACE, proto.REQ_XDG_SURFACE_GET_TOPLEVEL, 1102u64, 1104u64, [wl.RawArg.obj(0u64)])
+        assert s.handle_event(get_tl, mut space)
+        assert s.toplevels[0].modal == false
+        assert space.windows[0].modal == false
+
+        let get_dialog = xdg_req(proto.IFACE_XDG_WM_DIALOG_V1, proto.REQ_XDG_WM_DIALOG_V1_GET_XDG_DIALOG, 1105u64, 1106u64, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(1104u64),
+        ])
+        assert s.handle_event(get_dialog, mut space)
+        assert s.dialogs.len() == 1u64
+        assert s.dialogs[0].toplevel_obj_id == 1104u64
+        assert s.dialogs[0].surface_id == 1102u64
+
+        let set_modal = xdg_req(proto.IFACE_XDG_DIALOG_V1, proto.REQ_XDG_DIALOG_V1_SET_MODAL, 1106u64, 0u64, [])
+        assert s.handle_event(set_modal, mut space)
+        assert s.dialogs[0].modal
+        assert s.toplevels[0].modal
+        assert space.windows[0].modal
+
+        let unset_modal = xdg_req(proto.IFACE_XDG_DIALOG_V1, proto.REQ_XDG_DIALOG_V1_UNSET_MODAL, 1106u64, 0u64, [])
+        assert s.handle_event(unset_modal, mut space)
+        assert !s.dialogs[0].modal
+        assert !s.toplevels[0].modal
+        assert !space.windows[0].modal
+
+        let set_modal2 = xdg_req(proto.IFACE_XDG_DIALOG_V1, proto.REQ_XDG_DIALOG_V1_SET_MODAL, 1106u64, 0u64, [])
+        assert s.handle_event(set_modal2, mut space)
+        assert s.toplevels[0].modal
+        let destroy = xdg_req(proto.IFACE_XDG_DIALOG_V1, proto.REQ_XDG_DIALOG_V1_DESTROY, 1106u64, 0u64, [])
+        assert s.handle_event(destroy, mut space)
+        assert s.dialogs.len() == 0u64
+        assert !s.toplevels[0].modal
+        assert !space.windows[0].modal
+    }
+}
+
+test "xdg dialog MANAGER already_used error for second dialog on same toplevel" {
+    provide { VeinSys, vein.loop.VeinLoopSys, backend.VeinBackendSys } {
+        let cli = xdg_client_new()
+        let mgr = xdg_client_obj(cli, proto.IFACE_XDG_WM_DIALOG_V1, 1u32)
+        let s = handlers.XdgShellState.new()
+        let space = desktop.Space.new()
+        let first = xdg_req(proto.IFACE_XDG_WM_DIALOG_V1, proto.REQ_XDG_WM_DIALOG_V1_GET_XDG_DIALOG, mgr, 1201u64, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(1202u64),
+        ])
+        assert s.handle_event(first, mut space)
+        let second = xdg_req(proto.IFACE_XDG_WM_DIALOG_V1, proto.REQ_XDG_WM_DIALOG_V1_GET_XDG_DIALOG, mgr, 1203u64, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(1202u64),
+        ])
+        assert s.handle_event(second, mut space)
+        let err_bytes = xdg_client_drain(cli)
+        assert xdg_error_code(err_bytes) == proto.ENUM_XDG_WM_DIALOG_V1_ERROR_ALREADY_USED
+        assert s.dialogs.len() == 1u64
+        xdg_client_close(cli)
+    }
+}
+
+test "zxdg decoration ALREADY_CONSTRUCTED and INVALID_MODE" {
+    provide { VeinSys, vein.loop.VeinLoopSys, backend.VeinBackendSys } {
+        let cli = xdg_client_new()
+        let deco = xdg_client_obj(cli, proto.IFACE_ZXDG_TOPLEVEL_DECORATION_V1, 2u32)
+        let s = handlers.XdgShellState.new()
+        let space = desktop.Space.new()
+
+        let get_deco = xdg_req(proto.IFACE_ZXDG_DECORATION_MANAGER_V1, proto.REQ_ZXDG_DECORATION_MANAGER_V1_GET_TOPLEVEL_DECORATION, 1301u64, deco, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(1302u64),
+        ])
+        assert s.handle_event(get_deco, mut space)
+        assert s.decorations.len() == 1u64
+        assert s.decorations[0].mode == proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
+        let deco_events = xdg_client_drain(cli)
+        assert xdg_event_count(deco_events, proto.EV_ZXDG_TOPLEVEL_DECORATION_V1_CONFIGURE) == 1u32
+        assert xdg_event_arg0(deco_events, proto.EV_ZXDG_TOPLEVEL_DECORATION_V1_CONFIGURE) == proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
+
+        let set_client = xdg_req(proto.IFACE_ZXDG_TOPLEVEL_DECORATION_V1, proto.REQ_ZXDG_TOPLEVEL_DECORATION_V1_SET_MODE, deco, 0u64, [
+            wl.RawArg.uint(proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE),
+        ])
+        assert s.handle_event(set_client, mut space)
+        assert s.decorations[0].mode == proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
+        let mode_events = xdg_client_drain(cli)
+        assert xdg_event_arg0(mode_events, proto.EV_ZXDG_TOPLEVEL_DECORATION_V1_CONFIGURE) == proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
+
+        let bad_mode = xdg_req(proto.IFACE_ZXDG_TOPLEVEL_DECORATION_V1, proto.REQ_ZXDG_TOPLEVEL_DECORATION_V1_SET_MODE, deco, 0u64, [wl.RawArg.uint(99u32)])
+        assert s.handle_event(bad_mode, mut space)
+        let err_bytes = xdg_client_drain(cli)
+        assert xdg_error_code(err_bytes) == proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_ERROR_INVALID_MODE
+        assert s.decorations[0].mode == proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
+        xdg_client_close(cli)
+    }
+}
+
+test "zxdg decoration second GET_TOPLEVEL_DECORATION posts ALREADY_CONSTRUCTED" {
+    provide { VeinSys, vein.loop.VeinLoopSys, backend.VeinBackendSys } {
+        let cli = xdg_client_new()
+        let deco2 = xdg_client_obj(cli, proto.IFACE_ZXDG_TOPLEVEL_DECORATION_V1, 2u32)
+        let s = handlers.XdgShellState.new()
+        let space = desktop.Space.new()
+        let get1 = xdg_req(proto.IFACE_ZXDG_DECORATION_MANAGER_V1, proto.REQ_ZXDG_DECORATION_MANAGER_V1_GET_TOPLEVEL_DECORATION, 1401u64, 1402u64, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(1403u64),
+        ])
+        assert s.handle_event(get1, mut space)
+        let get2 = xdg_req(proto.IFACE_ZXDG_DECORATION_MANAGER_V1, proto.REQ_ZXDG_DECORATION_MANAGER_V1_GET_TOPLEVEL_DECORATION, 1401u64, deco2, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(1403u64),
+        ])
+        assert s.handle_event(get2, mut space)
+        let err_bytes = xdg_client_drain(cli)
+        assert xdg_error_code(err_bytes) == proto.ENUM_ZXDG_TOPLEVEL_DECORATION_V1_ERROR_ALREADY_CONSTRUCTED
+        assert s.decorations.len() == 1u64
+        xdg_client_close(cli)
+    }
+}
+
+test "xdg popup grab and reposition post events and update state" {
+    provide { VeinSys, vein.loop.VeinLoopSys, backend.VeinBackendSys } {
+        let cli = xdg_client_new()
+        let popup = xdg_client_obj(cli, proto.IFACE_XDG_POPUP, 6u32)
+        let s = handlers.XdgShellState.new()
+        let space = desktop.Space.new()
+
+        let get_xs = xdg_req(proto.IFACE_XDG_WM_BASE, proto.REQ_XDG_WM_BASE_GET_XDG_SURFACE, 1501u64, 1502u64, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(1503u64),
+        ])
+        assert s.handle_event(get_xs, mut space)
+        let mkpos = xdg_req(proto.IFACE_XDG_WM_BASE, proto.REQ_XDG_WM_BASE_CREATE_POSITIONER, 1501u64, 1504u64, [])
+        assert s.handle_event(mkpos, mut space)
+        let get_popup = xdg_req(proto.IFACE_XDG_SURFACE, proto.REQ_XDG_SURFACE_GET_POPUP, 1502u64, popup, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(1505u64),
+            wl.RawArg.obj(1504u64),
+        ])
+        assert s.handle_event(get_popup, mut space)
+        assert s.popups.len() == 1u64
+        assert s.surfaces[0].has_role
+        let popup_events = xdg_client_drain(cli)
+        assert xdg_event_count(popup_events, proto.EV_XDG_POPUP_CONFIGURE) == 1u32
+
+        let grab = xdg_req(proto.IFACE_XDG_POPUP, proto.REQ_XDG_POPUP_GRAB, popup, 0u64, [
+            wl.RawArg.obj(1506u64),
+            wl.RawArg.uint(77u32),
+        ])
+        assert s.handle_event(grab, mut space)
+        assert s.popups[0].grabbed
+        assert s.popups[0].grab_serial == 77u32
+        assert space.popups.popups[0].grabbed
+        assert space.popups.popups[0].grab_serial == 77u32
+
+        let reposition = xdg_req(proto.IFACE_XDG_POPUP, proto.REQ_XDG_POPUP_REPOSITION, popup, 0u64, [
+            wl.RawArg.obj(1504u64),
+            wl.RawArg.uint(88u32),
+        ])
+        assert s.handle_event(reposition, mut space)
+        let repos_events = xdg_client_drain(cli)
+        assert xdg_event_count(repos_events, proto.EV_XDG_POPUP_REPOSITIONED) == 1u32
+        assert xdg_event_arg0(repos_events, proto.EV_XDG_POPUP_REPOSITIONED) == 88u32
+        assert xdg_event_count(repos_events, proto.EV_XDG_POPUP_CONFIGURE) == 1u32
+
+        let destroy = xdg_req(proto.IFACE_XDG_POPUP, proto.REQ_XDG_POPUP_DESTROY, popup, 0u64, [])
+        assert s.handle_event(destroy, mut space)
+        assert s.popups.len() == 0u64
+        xdg_client_close(cli)
+    }
+}
+
+test "xdg activation token done and already_used error" {
+    provide { VeinSys, vein.loop.VeinLoopSys, backend.VeinBackendSys } {
+        let cli = xdg_client_new()
+        let token = xdg_client_obj(cli, proto.IFACE_XDG_ACTIVATION_TOKEN_V1, 1u32)
+        let s = handlers.XdgShellState.new()
+        let space = desktop.Space.new()
+        let get_token = xdg_req(proto.IFACE_XDG_ACTIVATION_V1, proto.REQ_XDG_ACTIVATION_V1_GET_ACTIVATION_TOKEN, 1601u64, token, [wl.RawArg.obj(0u64)])
+        assert s.handle_event(get_token, mut space)
+        assert s.tokens.len() == 1u64
+
+        let set_serial = xdg_req(proto.IFACE_XDG_ACTIVATION_TOKEN_V1, proto.REQ_XDG_ACTIVATION_TOKEN_V1_SET_SERIAL, token, 0u64, [wl.RawArg.uint(555u32)])
+        assert s.handle_event(set_serial, mut space)
+        assert s.tokens[0].serial == 555u32
+        let set_surface = xdg_req(proto.IFACE_XDG_ACTIVATION_TOKEN_V1, proto.REQ_XDG_ACTIVATION_TOKEN_V1_SET_SURFACE, token, 0u64, [wl.RawArg.obj(1602u64)])
+        assert s.handle_event(set_surface, mut space)
+        assert s.tokens[0].surface_id == 1602u64
+
+        let commit = xdg_req(proto.IFACE_XDG_ACTIVATION_TOKEN_V1, proto.REQ_XDG_ACTIVATION_TOKEN_V1_COMMIT, token, 0u64, [])
+        assert s.handle_event(commit, mut space)
+        assert s.tokens[0].committed
+        let done_events = xdg_client_drain(cli)
+        assert xdg_event_count(done_events, proto.EV_XDG_ACTIVATION_TOKEN_V1_DONE) == 1u32
+        assert xdg_event_str(done_events, proto.EV_XDG_ACTIVATION_TOKEN_V1_DONE) == "vein-act-1"
+
+        let commit2 = xdg_req(proto.IFACE_XDG_ACTIVATION_TOKEN_V1, proto.REQ_XDG_ACTIVATION_TOKEN_V1_COMMIT, token, 0u64, [])
+        assert s.handle_event(commit2, mut space)
+        let err_bytes = xdg_client_drain(cli)
+        assert xdg_error_code(err_bytes) == proto.ENUM_XDG_ACTIVATION_TOKEN_V1_ERROR_ALREADY_USED
+        xdg_client_close(cli)
+    }
+}
+
+test "zxdg exporter and importer handle lookup" {
+    provide { VeinSys, vein.loop.VeinLoopSys, backend.VeinBackendSys } {
+        let cli = xdg_client_new()
+        let exported = xdg_client_obj(cli, proto.IFACE_ZXDG_EXPORTED_V2, 1u32)
+        let imported_unknown = xdg_client_obj(cli, proto.IFACE_ZXDG_IMPORTED_V2, 1u32)
+        let imported_known = xdg_client_obj(cli, proto.IFACE_ZXDG_IMPORTED_V2, 1u32)
+        let s = handlers.XdgShellState.new()
+        let space = desktop.Space.new()
+
+        let export = xdg_req(proto.IFACE_ZXDG_EXPORTER_V2, proto.REQ_ZXDG_EXPORTER_V2_EXPORT_TOPLEVEL, 1701u64, exported, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(1702u64),
+        ])
+        assert s.handle_event(export, mut space)
+        assert s.exports.len() == 1u64
+        assert s.exports[0].handle == "vein-export-1"
+        let export_events = xdg_client_drain(cli)
+        assert xdg_event_count(export_events, proto.EV_ZXDG_EXPORTED_V2_HANDLE) == 1u32
+        assert xdg_event_str(export_events, proto.EV_ZXDG_EXPORTED_V2_HANDLE) == "vein-export-1"
+
+        let imp_bad_base = xdg_req(proto.IFACE_ZXDG_IMPORTER_V2, proto.REQ_ZXDG_IMPORTER_V2_IMPORT_TOPLEVEL, 1703u64, imported_unknown, [wl.RawArg.obj(0u64)])
+        let imp_bad = xdg_add_str(imp_bad_base, 1u64, "missing-handle")
+        assert s.handle_event(imp_bad, mut space)
+        let bad_events = xdg_client_drain(cli)
+        assert xdg_event_count(bad_events, proto.EV_ZXDG_IMPORTED_V2_DESTROYED) == 1u32
+
+        let imp_ok_base = xdg_req(proto.IFACE_ZXDG_IMPORTER_V2, proto.REQ_ZXDG_IMPORTER_V2_IMPORT_TOPLEVEL, 1703u64, imported_known, [wl.RawArg.obj(0u64)])
+        let imp_ok = xdg_add_str(imp_ok_base, 1u64, "vein-export-1")
+        assert s.handle_event(imp_ok, mut space)
+        let ok_events = xdg_client_drain(cli)
+        assert xdg_event_count(ok_events, proto.EV_ZXDG_IMPORTED_V2_DESTROYED) == 0u32
+        xdg_client_close(cli)
+    }
+}
+
+test "xdg toplevel icon validation immutable and no_buffer" {
+    provide { VeinSys, vein.loop.VeinLoopSys, backend.VeinBackendSys } {
+        let cli = xdg_client_new()
+        let buf = xdg_client_obj(cli, proto.IFACE_WL_BUFFER, 1u32)
+        let icon = xdg_client_obj(cli, proto.IFACE_XDG_TOPLEVEL_ICON_V1, 1u32)
+        let s = handlers.XdgShellState.new()
+        let space = desktop.Space.new()
+        let create = xdg_req(proto.IFACE_XDG_TOPLEVEL_ICON_MANAGER_V1, proto.REQ_XDG_TOPLEVEL_ICON_MANAGER_V1_CREATE_ICON, 1801u64, icon, [wl.RawArg.obj(0u64)])
+        assert s.handle_event(create, mut space)
+        assert s.icons.len() == 1u64
+
+        let bad_scale = xdg_req(proto.IFACE_XDG_TOPLEVEL_ICON_V1, proto.REQ_XDG_TOPLEVEL_ICON_V1_ADD_BUFFER, icon, 0u64, [
+            wl.RawArg.obj(buf),
+            wl.RawArg.int(0i32),
+        ])
+        assert s.handle_event(bad_scale, mut space)
+        let bad_scale_events = xdg_client_drain(cli)
+        assert xdg_error_code(bad_scale_events) == proto.ENUM_XDG_TOPLEVEL_ICON_V1_ERROR_INVALID_BUFFER
+        assert s.icons[0].buffer_count == 0u32
+        xdg_client_close(cli)
+
+        let cli2 = xdg_client_new()
+        let buf2 = xdg_client_obj(cli2, proto.IFACE_WL_BUFFER, 1u32)
+        let icon2 = xdg_client_obj(cli2, proto.IFACE_XDG_TOPLEVEL_ICON_V1, 1u32)
+        let s2 = handlers.XdgShellState.new()
+        let space2 = desktop.Space.new()
+        let create2 = xdg_req(proto.IFACE_XDG_TOPLEVEL_ICON_MANAGER_V1, proto.REQ_XDG_TOPLEVEL_ICON_MANAGER_V1_CREATE_ICON, 1811u64, icon2, [wl.RawArg.obj(0u64)])
+        assert s2.handle_event(create2, mut space2)
+        let add = xdg_req(proto.IFACE_XDG_TOPLEVEL_ICON_V1, proto.REQ_XDG_TOPLEVEL_ICON_V1_ADD_BUFFER, icon2, 0u64, [
+            wl.RawArg.obj(buf2),
+            wl.RawArg.int(2i32),
+        ])
+        assert s2.handle_event(add, mut space2)
+        assert s2.icons[0].buffer_count == 1u32
+        let set_icon = xdg_req(proto.IFACE_XDG_TOPLEVEL_ICON_MANAGER_V1, proto.REQ_XDG_TOPLEVEL_ICON_MANAGER_V1_SET_ICON, 1811u64, 0u64, [
+            wl.RawArg.obj(1812u64),
+            wl.RawArg.obj(icon2),
+        ])
+        assert s2.handle_event(set_icon, mut space2)
+        assert s2.icons[0].immutable
+        let bad_name_base = xdg_req(proto.IFACE_XDG_TOPLEVEL_ICON_V1, proto.REQ_XDG_TOPLEVEL_ICON_V1_SET_NAME, icon2, 0u64, [])
+        let bad_name = xdg_add_str(bad_name_base, 0u64, "late-name")
+        assert s2.handle_event(bad_name, mut space2)
+        let imm_events = xdg_client_drain(cli2)
+        assert xdg_error_code(imm_events) == proto.ENUM_XDG_TOPLEVEL_ICON_V1_ERROR_IMMUTABLE
+        assert s2.icons[0].name == ""
+        xdg_client_close(cli2)
+
+        let cli3 = xdg_client_new()
+        let buf3 = xdg_client_obj(cli3, proto.IFACE_WL_BUFFER, 1u32)
+        let icon3 = xdg_client_obj(cli3, proto.IFACE_XDG_TOPLEVEL_ICON_V1, 1u32)
+        let s3 = handlers.XdgShellState.new()
+        let space3 = desktop.Space.new()
+        let create3 = xdg_req(proto.IFACE_XDG_TOPLEVEL_ICON_MANAGER_V1, proto.REQ_XDG_TOPLEVEL_ICON_MANAGER_V1_CREATE_ICON, 1821u64, icon3, [wl.RawArg.obj(0u64)])
+        assert s3.handle_event(create3, mut space3)
+        let add3 = xdg_req(proto.IFACE_XDG_TOPLEVEL_ICON_V1, proto.REQ_XDG_TOPLEVEL_ICON_V1_ADD_BUFFER, icon3, 0u64, [
+            wl.RawArg.obj(buf3),
+            wl.RawArg.int(1i32),
+        ])
+        assert s3.handle_event(add3, mut space3)
+        let destroy_buf3 = xdg_event_kind(wl.EV_OBJ_DESTROY, proto.IFACE_WL_BUFFER, 0u32, buf3)
+        assert s3.handle_event(destroy_buf3, mut space3)
+        let set_icon3 = xdg_req(proto.IFACE_XDG_TOPLEVEL_ICON_MANAGER_V1, proto.REQ_XDG_TOPLEVEL_ICON_MANAGER_V1_SET_ICON, 1821u64, 0u64, [
+            wl.RawArg.obj(1822u64),
+            wl.RawArg.obj(icon3),
+        ])
+        assert s3.handle_event(set_icon3, mut space3)
+        let nb_events = xdg_client_drain(cli3)
+        assert xdg_error_code(nb_events) == proto.ENUM_XDG_TOPLEVEL_ICON_V1_ERROR_NO_BUFFER
+        assert !s3.icons[0].immutable
+        xdg_client_close(cli3)
+    }
+}
+
+test "xdg toplevel icon buffer destroy event posts NO_BUFFER" {
+    provide { VeinSys, vein.loop.VeinLoopSys, backend.VeinBackendSys } {
+        let cli = xdg_client_new()
+        let buf = xdg_client_obj(cli, proto.IFACE_WL_BUFFER, 1u32)
+        let icon = xdg_client_obj(cli, proto.IFACE_XDG_TOPLEVEL_ICON_V1, 1u32)
+        let s = handlers.XdgShellState.new()
+        let space = desktop.Space.new()
+        let create = xdg_req(proto.IFACE_XDG_TOPLEVEL_ICON_MANAGER_V1, proto.REQ_XDG_TOPLEVEL_ICON_MANAGER_V1_CREATE_ICON, 1901u64, icon, [wl.RawArg.obj(0u64)])
+        assert s.handle_event(create, mut space)
+        let add = xdg_req(proto.IFACE_XDG_TOPLEVEL_ICON_V1, proto.REQ_XDG_TOPLEVEL_ICON_V1_ADD_BUFFER, icon, 0u64, [
+            wl.RawArg.obj(buf),
+            wl.RawArg.int(1i32),
+        ])
+        assert s.handle_event(add, mut space)
+        let destroyed = xdg_event_kind(wl.EV_OBJ_DESTROY, proto.IFACE_WL_BUFFER, 0u32, buf)
+        assert s.handle_event(destroyed, mut space)
+        let err_bytes = xdg_client_drain(cli)
+        assert xdg_error_code(err_bytes) == proto.ENUM_XDG_TOPLEVEL_ICON_V1_ERROR_NO_BUFFER
+        xdg_client_close(cli)
+    }
+}
+
+test "xdg toplevel tag description and system bell" {
+    provide { VeinSys } {
+        let s = handlers.XdgShellState.new()
+        let space = desktop.Space.new()
+        let get_xs = xdg_req(proto.IFACE_XDG_WM_BASE, proto.REQ_XDG_WM_BASE_GET_XDG_SURFACE, 2001u64, 2002u64, [
+            wl.RawArg.obj(0u64),
+            wl.RawArg.obj(2003u64),
+        ])
+        assert s.handle_event(get_xs, mut space)
+        let get_tl = xdg_req(proto.IFACE_XDG_SURFACE, proto.REQ_XDG_SURFACE_GET_TOPLEVEL, 2002u64, 2004u64, [wl.RawArg.obj(0u64)])
+        assert s.handle_event(get_tl, mut space)
+
+        let tag_base = xdg_req(proto.IFACE_XDG_TOPLEVEL_TAG_MANAGER_V1, proto.REQ_XDG_TOPLEVEL_TAG_MANAGER_V1_SET_TOPLEVEL_TAG, 2005u64, 0u64, [
+            wl.RawArg.obj(2004u64),
+        ])
+        let tag_ev = xdg_add_str(tag_base, 1u64, "media")
+        assert s.handle_event(tag_ev, mut space)
+        assert s.toplevels[0].tag == "media"
+        assert space.windows[0].tag == "media"
+
+        let desc_base = xdg_req(proto.IFACE_XDG_TOPLEVEL_TAG_MANAGER_V1, proto.REQ_XDG_TOPLEVEL_TAG_MANAGER_V1_SET_TOPLEVEL_DESCRIPTION, 2005u64, 0u64, [
+            wl.RawArg.obj(2004u64),
+        ])
+        let desc_ev = xdg_add_str(desc_base, 1u64, "Video player")
+        assert s.handle_event(desc_ev, mut space)
+        assert s.toplevels[0].description == "Video player"
+        assert space.windows[0].description == "Video player"
+
+        let bell1 = xdg_req(proto.IFACE_XDG_SYSTEM_BELL_V1, proto.REQ_XDG_SYSTEM_BELL_V1_RING, 2006u64, 0u64, [wl.RawArg.obj(2003u64)])
+        assert s.handle_event(bell1, mut space)
+        assert s.bell_count == 1u64
+        assert s.last_bell_surface == 2003u64
+        let bell2 = xdg_req(proto.IFACE_XDG_SYSTEM_BELL_V1, proto.REQ_XDG_SYSTEM_BELL_V1_RING, 2006u64, 0u64, [wl.RawArg.obj(2003u64)])
+        assert s.handle_event(bell2, mut space)
+        assert s.bell_count == 2u64
+    }
+}

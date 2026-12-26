@@ -2,18 +2,25 @@ namespace vein.compositor
 
 pub const MAX_REGION_OPS: u64 = 256u64
 pub const MAX_REGION_RECTS: u64 = 1024u64
+pub const MAX_REGION_WORK: u64 = 65536u64
 
 /// Non-overlapping axis-aligned rectangle region backing wl_region.
-/// Caps ops (<= 256) and rect count (<= 1024) by collapsing to bounds if exceeded.
+/// Caps ops (<= 256), rect count (<= 1024), and cumulative subtraction work (<= 65536).
+/// Exceeding any bound drops the region (`overflowed = true`, `rects = []`) instead of
+/// expanding to a bounding box (which would leak blur into subtracted holes).
 pub struct WlRegion {
     pub rects: Vec<vein.util.RectI32>
     pub op_count: u64
+    pub work_count: u64 = 0u64
+    pub overflowed: bool = false
 }
 
 pub fn WlRegion.new() -> WlRegion {
     WlRegion {
         rects: [],
         op_count: 0u64,
+        work_count: 0u64,
+        overflowed: false,
     }
 }
 
@@ -36,6 +43,8 @@ pub fn WlRegion.rect_count(r: WlRegion) -> u64 {
 pub fn WlRegion.clear(mut r: WlRegion) {
     r.rects.clear()
     r.op_count = 0u64
+    r.work_count = 0u64
+    r.overflowed = false
 }
 
 pub fn WlRegion.bounds(r: WlRegion) -> vein.util.RectI32 {
@@ -103,36 +112,56 @@ priv fn make_rect_i64(x: i64, y: i64, w: i64, h: i64) -> vein.util.RectI32 {
 }
 
 priv fn collapse_if_oversized(mut r: WlRegion) {
-    if r.rects.len() > MAX_REGION_RECTS {
-        let bb = r.bounds()
+    if r.overflowed
+        || r.op_count > MAX_REGION_OPS
+        || r.rects.len() > MAX_REGION_RECTS
+        || r.work_count > MAX_REGION_WORK
+    {
         r.rects.clear()
-        if !bb.is_empty() {
-            r.rects.push(bb)
-        }
+        r.overflowed = true
     }
+}
+
+priv fn charge_work(mut r: WlRegion, units: u64) -> bool {
+    if r.overflowed || units > MAX_REGION_WORK || r.work_count > MAX_REGION_WORK - units {
+        r.rects.clear()
+        r.overflowed = true
+        return false
+    }
+    r.work_count += units
+    true
 }
 
 pub fn WlRegion.add(mut r: WlRegion, x: i32, y: i32, w: i32, h: i32) {
     if w <= 0i32 || h <= 0i32 { return }
     let add_rect = vein.util.RectI32.new(x, y, w, h)
     r.op_count += 1u64
-    if r.op_count > MAX_REGION_OPS {
-        let bb = vein.util.RectI32.union(r.bounds(), add_rect)
+    if r.overflowed || r.op_count > MAX_REGION_OPS {
         r.rects.clear()
-        if !bb.is_empty() {
-            r.rects.push(bb)
-        }
+        r.overflowed = true
         return
     }
     // Keep rects non-overlapping by subtracting existing rects from the new pieces
     let pieces: Vec<vein.util.RectI32> = [add_rect]
-    for existing in r.rects {
+    let existing_len = r.rects.len()
+    let ei: u64 = 0u64
+    while ei < existing_len {
+        let existing = r.rects[ei]
+        if !charge_work(mut r, pieces.len()) {
+            return
+        }
         let next_pieces: Vec<vein.util.RectI32> = []
         for p in pieces {
             subtract_rect_into(p, existing, mut next_pieces)
         }
         pieces = move next_pieces
+        if pieces.len() > MAX_REGION_RECTS {
+            r.rects.clear()
+            r.overflowed = true
+            return
+        }
         if pieces.is_empty() { break }
+        ei += 1u64
     }
     for p in pieces {
         if !p.is_empty() {
@@ -143,15 +172,16 @@ pub fn WlRegion.add(mut r: WlRegion, x: i32, y: i32, w: i32, h: i32) {
 }
 
 pub fn WlRegion.subtract(mut r: WlRegion, x: i32, y: i32, w: i32, h: i32) {
-    if w <= 0i32 || h <= 0i32 || r.rects.is_empty() { return }
+    if w <= 0i32 || h <= 0i32 { return }
     let cut = vein.util.RectI32.new(x, y, w, h)
     r.op_count += 1u64
-    if r.op_count > MAX_REGION_OPS {
-        // After op cap, skip further splits if cut doesn't cover full bounds
-        let bb = r.bounds()
-        if cut.contains_rect(bb) {
-            r.rects.clear()
-        }
+    if r.overflowed || r.op_count > MAX_REGION_OPS {
+        r.rects.clear()
+        r.overflowed = true
+        return
+    }
+    if r.rects.is_empty() { return }
+    if !charge_work(mut r, r.rects.len()) {
         return
     }
     let next: Vec<vein.util.RectI32> = []
@@ -166,5 +196,7 @@ pub fn WlRegion.clone_region(r: WlRegion) -> WlRegion {
     WlRegion {
         rects: r.rects.clone(),
         op_count: r.op_count,
+        work_count: r.work_count,
+        overflowed: r.overflowed,
     }
 }

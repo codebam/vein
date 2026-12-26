@@ -1,5 +1,33 @@
 namespace vein.scanner
 
+// Escape a string for embedding inside a C double-quoted literal.
+priv fn escape_c_string(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34u8 {
+            out.push("\\\"")
+        } else if b == 92u8 {
+            out.push("\\\\")
+        } else if b == 10u8 {
+            out.push("\\n")
+        } else if b == 13u8 {
+            out.push("\\r")
+        } else if b == 9u8 {
+            out.push("\\t")
+        } else if b < 32u8 || b >= 127u8 {
+            // Fixed-width 3-digit octal avoids hex-escape run-on in C.
+            out.push("\\")
+            out.push_byte(48u8 + b / 64u8)
+            out.push_byte(48u8 + (b / 8u8) % 8u8)
+            out.push_byte(48u8 + b % 8u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out
+}
+
 priv fn push_sig_for_msg(mut out: str, msg: Message) -> u64 {
     let type_count: u64 = 0u64
     if msg.since > 1u32 {
@@ -113,7 +141,7 @@ pub fn emit_c_source(ifaces: [Interface]) -> str {
             let offset = total_slots
             push_types_entries(mut types_buf, r, known)
             total_slots += nslots
-            req_entries.push("    { \"${r.name}\", \"${sig}\", vein_types_${iface.name} + ${offset} },\n")
+            req_entries.push("    { \"${escape_c_string(r.name)}\", \"${escape_c_string(sig)}\", vein_types_${iface.name} + ${offset} },\n")
 
             let is_destr: u64 = if r.is_destructor { 1u64 } else { 0u64 }
             let nid_idx: i64 = -1i64
@@ -142,7 +170,7 @@ pub fn emit_c_source(ifaces: [Interface]) -> str {
             let offset = total_slots
             push_types_entries(mut types_buf, ev, known)
             total_slots += nslots
-            ev_entries.push("    { \"${ev.name}\", \"${sig}\", vein_types_${iface.name} + ${offset} },\n")
+            ev_entries.push("    { \"${escape_c_string(ev.name)}\", \"${escape_c_string(sig)}\", vein_types_${iface.name} + ${offset} },\n")
         }
 
         out.push("static const struct wl_interface * const vein_types_${iface.name}[] = {\n")
@@ -164,7 +192,7 @@ pub fn emit_c_source(ifaces: [Interface]) -> str {
         let req_ptr = if iface.requests.len() > 0u64 { "vein_reqs_${iface.name}" } else { "NULL" }
         let ev_ptr = if iface.events.len() > 0u64 { "vein_evs_${iface.name}" } else { "NULL" }
         out.push("static const struct wl_interface vein_iface_${iface.name} = {\n")
-        out.push("    \"${iface.name}\", ${iface.version}, ${iface.requests.len()}, ${req_ptr}, ${iface.events.len()}, ${ev_ptr},\n")
+        out.push("    \"${escape_c_string(iface.name)}\", ${iface.version}, ${iface.requests.len()}, ${req_ptr}, ${iface.events.len()}, ${ev_ptr},\n")
         out.push("};\n\n")
     }
 

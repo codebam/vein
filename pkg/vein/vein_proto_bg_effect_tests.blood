@@ -1,0 +1,230 @@
+namespace vein
+
+priv fn bge_mk_req(
+    iface_idx: u32,
+    opcode: u32,
+    client_id: u64,
+    obj_id: u64,
+    new_obj_id: u64,
+    args: [wl.RawArg],
+) -> wl.WlEvent {
+    let ev = wl.RawEvent.zero()
+    ev.kind = wl.EV_REQUEST
+    ev.iface_idx = iface_idx
+    ev.opcode = opcode
+    ev.client_id = client_id
+    ev.obj_id = obj_id
+    ev.new_obj_id = new_obj_id
+    ev.arg_count = args.len().to_u32()
+    for i in 0..args.len() {
+        ev.args[i] = args[i]
+    }
+    wl.WlEvent { raw: ev, payload: [] }
+}
+
+priv fn bge_mk_bind(
+    client_id: u64,
+    obj_id: u64,
+    iface_idx: u32,
+    version: u32,
+    global_id: u32,
+) -> wl.WlEvent {
+    let ev = wl.RawEvent.zero()
+    ev.kind = wl.EV_GLOBAL_BIND
+    ev.iface_idx = iface_idx
+    ev.version = version
+    ev.client_id = client_id
+    ev.obj_id = obj_id
+    ev.global_id = global_id
+    wl.WlEvent { raw: ev, payload: [] }
+}
+
+priv fn bge_mk_disconnect(client_id: u64) -> wl.WlEvent {
+    let ev = wl.RawEvent.zero()
+    ev.kind = wl.EV_CLIENT_DISCONNECT
+    ev.client_id = client_id
+    wl.WlEvent { raw: ev, payload: [] }
+}
+
+priv fn bge_mk_get(
+    client_id: u64,
+    manager_id: u64,
+    effect_obj_id: u64,
+    surface_id: u64,
+) -> wl.WlEvent {
+    bge_mk_req(
+        proto.IFACE_EXT_BACKGROUND_EFFECT_MANAGER_V1,
+        proto.REQ_EXT_BACKGROUND_EFFECT_MANAGER_V1_GET_BACKGROUND_EFFECT,
+        client_id,
+        manager_id,
+        effect_obj_id,
+        [wl.RawArg.empty(), wl.RawArg.obj(surface_id)],
+    )
+}
+
+priv fn bge_mk_set_blur(
+    client_id: u64,
+    effect_obj_id: u64,
+    region_id: u64,
+) -> wl.WlEvent {
+    bge_mk_req(
+        proto.IFACE_EXT_BACKGROUND_EFFECT_SURFACE_V1,
+        proto.REQ_EXT_BACKGROUND_EFFECT_SURFACE_V1_SET_BLUR_REGION,
+        client_id,
+        effect_obj_id,
+        0u64,
+        [wl.RawArg.obj(region_id)],
+    )
+}
+
+test "bg effect bind capabilities, duplicate surface error, and 64 effect cap" {
+    provide { VeinSys } {
+        let bg = handlers.BackgroundEffectState.new()
+
+        // Binding the manager posts the capabilities event and is handled.
+        assert bg.handle_event(bge_mk_bind(1u64, 10u64, proto.IFACE_EXT_BACKGROUND_EFFECT_MANAGER_V1, 1u32, 7u32))
+        // Other globals are not consumed.
+        assert !bg.handle_event(bge_mk_bind(1u64, 11u64, proto.IFACE_EXT_BACKGROUND_EFFECT_SURFACE_V1, 1u32, 8u32))
+        assert bg.effects.is_empty()
+
+        // First effect for surface 100 succeeds.
+        assert bg.handle_event(bge_mk_get(1u64, 10u64, 50u64, 100u64))
+        assert bg.effects.len() == 1u64
+        assert bg.effects[0].obj_id == 50u64
+        assert bg.effects[0].surface_id == 100u64
+        assert bg.effects[0].client_id == 1u64
+        assert !bg.effects[0].active
+
+        // Duplicate surface is rejected with BACKGROUND_EFFECT_EXISTS (no new record).
+        assert bg.handle_event(bge_mk_get(1u64, 10u64, 51u64, 100u64))
+        assert bg.effects.len() == 1u64
+
+        // Fill up to MAX_BG_EFFECTS (64 total) then reject one more.
+        for i in 0..63 {
+            let obj = 51u64 + i
+            let surf = 101u64 + i
+            assert bg.handle_event(bge_mk_get(1u64, 10u64, obj, surf))
+        }
+        assert bg.effects.len() == 64u64
+        assert !bg.can_add_effect()
+        assert bg.handle_event(bge_mk_get(1u64, 10u64, 200u64, 500u64))
+        assert bg.effects.len() == 64u64
+        assert bg.total_rects == 0u64
+    }
+}
+
+test "bg effect active transitions, total_rects bounds, and destroy cleanup" {
+    provide { VeinSys } {
+        let bg = handlers.BackgroundEffectState.new()
+        assert bg.handle_event(bge_mk_get(1u64, 10u64, 50u64, 100u64))
+        assert bg.handle_event(bge_mk_get(1u64, 10u64, 60u64, 200u64))
+        assert bg.effects.len() == 2u64
+
+        // Zero-sized surface cannot become active even with a region.
+        assert bg.handle_event(bge_mk_set_blur(1u64, 50u64, 11u64))
+        assert bg.effects[0].blur_region_id == 11u64
+        assert !bg.effects[0].active
+
+        // Still zero-sized (height 0) after metrics update -> inactive.
+        assert bg.set_surface_metrics(50u64, 100u32, 0u32, 4u64, 10u64)
+        assert !bg.effects[0].active
+
+        // Non-zero dims + non-zero region -> active.
+        assert bg.set_surface_metrics(50u64, 100u32, 100u32, 4u64, 10u64)
+        assert bg.effects[0].active
+
+        // Clearing the region deactivates; re-setting it reactivates.
+        assert bg.handle_event(bge_mk_set_blur(1u64, 50u64, 0u64))
+        assert !bg.effects[0].active
+        assert bg.handle_event(bge_mk_set_blur(1u64, 50u64, 12u64))
+        assert bg.effects[0].active
+
+        // Non-zero region with zero-width metrics deactivates.
+        assert bg.set_surface_metrics(50u64, 0u32, 100u32, 4u64, 10u64)
+        assert !bg.effects[0].active
+        assert bg.handle_event(bge_mk_set_blur(1u64, 50u64, 12u64))
+        assert !bg.effects[0].active
+
+        // total_rects tracks the first effect.
+        assert bg.set_surface_metrics(50u64, 100u32, 100u32, 4u64, 600u64)
+        assert bg.total_rects == 600u64
+
+        // Second effect fits within MAX_BG_RECTS (600 + 400 == 1000).
+        assert bg.set_surface_metrics(60u64, 100u32, 100u32, 4u64, 400u64)
+        assert bg.total_rects == 1000u64
+
+        // Aggregate overflow (1000 + 50 > 1024) is rejected without mutation.
+        assert !bg.set_surface_metrics(50u64, 100u32, 100u32, 4u64, 650u64)
+        assert bg.effects[0].rect_count == 600u64
+        assert bg.total_rects == 1000u64
+
+        // Per-effect overflow (> MAX_BG_RECTS) is rejected.
+        assert !bg.set_surface_metrics(60u64, 100u32, 100u32, 4u64, 1025u64)
+        assert bg.total_rects == 1000u64
+
+        // Exact aggregate limit (624 + 400 == 1024) is accepted.
+        assert bg.set_surface_metrics(50u64, 100u32, 100u32, 4u64, 624u64)
+        assert bg.total_rects == 1024u64
+        assert !bg.set_surface_metrics(60u64, 100u32, 100u32, 4u64, 401u64)
+        assert bg.total_rects == 1024u64
+
+        // Destroying effect obj 50 recomputes total_rects down to effect 60's 400.
+        assert bg.handle_event(bge_mk_req(
+            proto.IFACE_EXT_BACKGROUND_EFFECT_SURFACE_V1,
+            proto.REQ_EXT_BACKGROUND_EFFECT_SURFACE_V1_DESTROY,
+            1u64,
+            50u64,
+            0u64,
+            [],
+        ))
+        assert bg.effects.len() == 1u64
+        assert bg.effects[0].obj_id == 60u64
+        assert bg.total_rects == 400u64
+
+        // Freed budget can now be reused by the remaining effect.
+        assert bg.set_surface_metrics(60u64, 100u32, 100u32, 4u64, 1024u64)
+        assert bg.total_rects == 1024u64
+    }
+}
+
+test "bg effect client disconnect prunes effects and recomputes total_rects" {
+    provide { VeinSys } {
+        let bg = handlers.BackgroundEffectState.new()
+        assert bg.handle_event(bge_mk_get(1u64, 10u64, 50u64, 100u64))
+        assert bg.handle_event(bge_mk_get(1u64, 10u64, 60u64, 200u64))
+        assert bg.handle_event(bge_mk_get(2u64, 11u64, 70u64, 300u64))
+        assert bg.handle_event(bge_mk_get(3u64, 12u64, 80u64, 400u64))
+        assert bg.effects.len() == 4u64
+
+        assert bg.set_surface_metrics(50u64, 100u32, 100u32, 4u64, 10u64)
+        assert bg.set_surface_metrics(60u64, 100u32, 100u32, 4u64, 20u64)
+        assert bg.set_surface_metrics(70u64, 100u32, 100u32, 4u64, 30u64)
+        assert bg.set_surface_metrics(80u64, 100u32, 100u32, 4u64, 40u64)
+        assert bg.total_rects == 100u64
+
+        // Disconnecting client 1 prunes both of its effects.
+        assert !bg.handle_event(bge_mk_disconnect(1u64))
+        assert bg.effects.len() == 2u64
+        assert bg.total_rects == 70u64
+        for e in bg.effects {
+            assert e.client_id != 1u64
+        }
+
+        // Disconnecting client 2 leaves only client 3's effect.
+        assert !bg.handle_event(bge_mk_disconnect(2u64))
+        assert bg.effects.len() == 1u64
+        assert bg.effects[0].client_id == 3u64
+        assert bg.effects[0].obj_id == 80u64
+        assert bg.total_rects == 40u64
+
+        // Unknown client disconnect is a no-op.
+        assert !bg.handle_event(bge_mk_disconnect(99u64))
+        assert bg.effects.len() == 1u64
+        assert bg.total_rects == 40u64
+
+        // Last client disconnect empties effects and zeroes total_rects.
+        assert !bg.handle_event(bge_mk_disconnect(3u64))
+        assert bg.effects.is_empty()
+        assert bg.total_rects == 0u64
+    }
+}
