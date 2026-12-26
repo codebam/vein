@@ -1,0 +1,863 @@
+namespace vein
+
+priv fn core_mk_req(
+    iface_idx: u32,
+    opcode: u32,
+    client_id: u64,
+    obj_id: u64,
+    new_obj_id: u64,
+    args: [wl.RawArg],
+    payload: [u8],
+) -> wl.WlEvent {
+    let raw = wl.RawEvent.zero()
+    raw.kind = wl.EV_REQUEST
+    raw.iface_idx = iface_idx
+    raw.opcode = opcode
+    raw.version = 6u32
+    raw.client_id = client_id
+    raw.obj_id = obj_id
+    raw.new_obj_id = new_obj_id
+    raw.arg_count = args.len().to_u32()
+    for i in 0..args.len() {
+        raw.args[i] = args[i]
+    }
+    wl.WlEvent { raw, payload: payload.to_vec() }
+}
+
+priv fn core_mk_destroy(iface_idx: u32, client_id: u64, obj_id: u64) -> wl.WlEvent {
+    let raw = wl.RawEvent.zero()
+    raw.kind = wl.EV_OBJ_DESTROY
+    raw.iface_idx = iface_idx
+    raw.client_id = client_id
+    raw.obj_id = obj_id
+    wl.WlEvent { raw, payload: [] }
+}
+
+priv fn core_mk_disconnect(client_id: u64) -> wl.WlEvent {
+    let raw = wl.RawEvent.zero()
+    raw.kind = wl.EV_CLIENT_DISCONNECT
+    raw.client_id = client_id
+    wl.WlEvent { raw, payload: [] }
+}
+
+priv fn core_mk_surface(mut comp: compositor.CompositorState, client_id: u64, surf_id: u64) needs { VeinSys } {
+    let _ = comp.handle_request(
+        core_mk_req(proto.IFACE_WL_COMPOSITOR, proto.REQ_WL_COMPOSITOR_CREATE_SURFACE, client_id, 1u64, surf_id, [wl.RawArg.obj(surf_id)], []),
+        0u64,
+        -1i32,
+    )
+}
+
+test "wl_surface NULL opaque_region and input_region reset on direct and cached commit" {
+    provide { VeinSys } {
+        let comp = compositor.CompositorState.new(0u64)
+        let s: u64 = 10u64
+        let reg_id: u64 = 20u64
+        core_mk_surface(mut comp, 1u64, s)
+
+        // Create region (0,0,100,100)
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_COMPOSITOR, proto.REQ_WL_COMPOSITOR_CREATE_REGION, 1u64, 1u64, reg_id, [wl.RawArg.obj(reg_id)], []),
+            0u64, -1i32,
+        )
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_REGION, proto.REQ_WL_REGION_ADD, 1u64, reg_id, 0u64, [
+                wl.RawArg.int(0i32), wl.RawArg.int(0i32), wl.RawArg.int(100i32), wl.RawArg.int(100i32),
+            ], []),
+            0u64, -1i32,
+        )
+
+        // Set opaque + input regions and commit
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SURFACE, proto.REQ_WL_SURFACE_SET_OPAQUE_REGION, 1u64, s, 0u64, [wl.RawArg.obj(reg_id)], []),
+            0u64, -1i32,
+        )
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SURFACE, proto.REQ_WL_SURFACE_SET_INPUT_REGION, 1u64, s, 0u64, [wl.RawArg.obj(reg_id)], []),
+            0u64, -1i32,
+        )
+        assert comp.commit_surface(s, 100u64)
+        if comp.get_surface_view(s) is .Some(sv) {
+            assert sv.current.opaque_region.is_some()
+            assert sv.current.input_region.is_some()
+        } else {
+            assert false
+        }
+
+        // Unrelated commit preserves current opaque/input regions
+        assert comp.commit_surface(s, 200u64)
+        if comp.get_surface_view(s) is .Some(sv) {
+            assert sv.current.opaque_region.is_some()
+            assert sv.current.input_region.is_some()
+        } else {
+            assert false
+        }
+
+        // set_opaque_region(NULL) and set_input_region(NULL) stage reset without touching current yet
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SURFACE, proto.REQ_WL_SURFACE_SET_OPAQUE_REGION, 1u64, s, 0u64, [wl.RawArg.obj(0u64)], []),
+            0u64, -1i32,
+        )
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SURFACE, proto.REQ_WL_SURFACE_SET_INPUT_REGION, 1u64, s, 0u64, [wl.RawArg.obj(0u64)], []),
+            0u64, -1i32,
+        )
+        if comp.get_surface_view(s) is .Some(sv) {
+            assert sv.current.opaque_region.is_some()
+            assert sv.current.input_region.is_some()
+            assert sv.pending.has_opaque_update
+            assert sv.pending.has_input_update
+        } else {
+            assert false
+        }
+        assert comp.commit_surface(s, 300u64)
+        if comp.get_surface_view(s) is .Some(sv) {
+            assert sv.current.opaque_region.is_none()
+            assert sv.current.input_region.is_none()
+        } else {
+            assert false
+        }
+
+        // Verify NULL reset also propagates through cached state on a sync subsurface
+        let p: u64 = 11u64
+        let sub_obj: u64 = 30u64
+        core_mk_surface(mut comp, 1u64, p)
+        assert comp.subcompositor.add_subsurface(sub_obj, s, p)
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SURFACE, proto.REQ_WL_SURFACE_SET_OPAQUE_REGION, 1u64, s, 0u64, [wl.RawArg.obj(reg_id)], []),
+            0u64, -1i32,
+        )
+        assert !comp.commit_surface(s, 400u64)
+        assert comp.commit_surface(p, 400u64)
+        if comp.get_surface_view(s) is .Some(sv) {
+            assert sv.current.opaque_region.is_some()
+        } else {
+            assert false
+        }
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SURFACE, proto.REQ_WL_SURFACE_SET_OPAQUE_REGION, 1u64, s, 0u64, [wl.RawArg.obj(0u64)], []),
+            0u64, -1i32,
+        )
+        assert !comp.commit_surface(s, 500u64)
+        // Still set before parent commits
+        if comp.get_surface_view(s) is .Some(sv) {
+            assert sv.current.opaque_region.is_some()
+        } else {
+            assert false
+        }
+        assert comp.commit_surface(p, 500u64)
+        if comp.get_surface_view(s) is .Some(sv) {
+            assert sv.current.opaque_region.is_none()
+        } else {
+            assert false
+        }
+    }
+}
+
+test "wl_surface rejects invalid scale and transform without mutating pending state" {
+    provide { VeinSys } {
+        let comp = compositor.CompositorState.new(0u64)
+        let s: u64 = 100u64
+        core_mk_surface(mut comp, 1u64, s)
+
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SURFACE, proto.REQ_WL_SURFACE_SET_BUFFER_SCALE, 1u64, s, 0u64, [wl.RawArg.int(2i32)], []),
+            0u64, -1i32,
+        )
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SURFACE, proto.REQ_WL_SURFACE_SET_BUFFER_SCALE, 1u64, s, 0u64, [wl.RawArg.int(0i32)], []),
+            0u64, -1i32,
+        )
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SURFACE, proto.REQ_WL_SURFACE_SET_BUFFER_SCALE, 1u64, s, 0u64, [wl.RawArg.int(-3i32)], []),
+            0u64, -1i32,
+        )
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SURFACE, proto.REQ_WL_SURFACE_SET_BUFFER_TRANSFORM, 1u64, s, 0u64, [wl.RawArg.int(1i32)], []),
+            0u64, -1i32,
+        )
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SURFACE, proto.REQ_WL_SURFACE_SET_BUFFER_TRANSFORM, 1u64, s, 0u64, [wl.RawArg.int(8i32)], []),
+            0u64, -1i32,
+        )
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SURFACE, proto.REQ_WL_SURFACE_SET_BUFFER_TRANSFORM, 1u64, s, 0u64, [wl.RawArg.int(-1i32)], []),
+            0u64, -1i32,
+        )
+        if comp.get_surface_view(s) is .Some(sv) {
+            assert sv.pending.buffer_scale == 2i32
+            assert sv.pending.buffer_transform is .Rot90
+        } else {
+            assert false
+        }
+    }
+}
+
+test "wl_subsurface place_above and place_below ordering, invalid sibling guard, and deferred position" {
+    provide { VeinSys } {
+        let comp = compositor.CompositorState.new(0u64)
+        let parent: u64 = 1u64
+        let a: u64 = 2u64
+        let b: u64 = 3u64
+        let c: u64 = 4u64
+        let sa: u64 = 21u64
+        let sb: u64 = 22u64
+        let sc: u64 = 23u64
+        core_mk_surface(mut comp, 1u64, parent)
+        core_mk_surface(mut comp, 1u64, a)
+        core_mk_surface(mut comp, 1u64, b)
+        core_mk_surface(mut comp, 1u64, c)
+
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SUBCOMPOSITOR, proto.REQ_WL_SUBCOMPOSITOR_GET_SUBSURFACE, 1u64, 99u64, sa, [
+                wl.RawArg.obj(sa), wl.RawArg.obj(a), wl.RawArg.obj(parent),
+            ], []), 0u64, -1i32,
+        )
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SUBCOMPOSITOR, proto.REQ_WL_SUBCOMPOSITOR_GET_SUBSURFACE, 1u64, 99u64, sb, [
+                wl.RawArg.obj(sb), wl.RawArg.obj(b), wl.RawArg.obj(parent),
+            ], []), 0u64, -1i32,
+        )
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SUBCOMPOSITOR, proto.REQ_WL_SUBCOMPOSITOR_GET_SUBSURFACE, 1u64, 99u64, sc, [
+                wl.RawArg.obj(sc), wl.RawArg.obj(c), wl.RawArg.obj(parent),
+            ], []), 0u64, -1i32,
+        )
+
+        // Initial: [a, b, c]
+        let initial = comp.subcompositor.children_z_order(parent)
+        assert initial.len() == 3u64
+        assert initial[0] == a && initial[1] == b && initial[2] == c
+
+        // Invalid sibling preserves order and returns false (never drops the child).
+        assert !comp.subcompositor.place_above(sa, 9999u64)
+        assert !comp.subcompositor.place_below(sa, 9999u64)
+        let unchanged = comp.subcompositor.children_z_order(parent)
+        assert unchanged[0] == a && unchanged[1] == b && unchanged[2] == c
+
+        // place_below(c, a) -> [c, a, b], then place_above(a, b) -> [c, b, a].
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SUBSURFACE, proto.REQ_WL_SUBSURFACE_PLACE_BELOW, 1u64, sc, 0u64, [wl.RawArg.obj(a)], []),
+            0u64, -1i32,
+        )
+        let mid = comp.subcompositor.children_z_order(parent)
+        assert mid[0] == c && mid[1] == a && mid[2] == b
+
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SUBSURFACE, proto.REQ_WL_SUBSURFACE_PLACE_ABOVE, 1u64, sa, 0u64, [wl.RawArg.obj(b)], []),
+            0u64, -1i32,
+        )
+        let after = comp.subcompositor.children_z_order(parent)
+        assert after[0] == c && after[1] == b && after[2] == a
+
+        // Position updates on a sync subsurface defer until parent commit.
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WL_SUBSURFACE, proto.REQ_WL_SUBSURFACE_SET_POSITION, 1u64, sa, 0u64, [wl.RawArg.int(25i32), wl.RawArg.int(-10i32)], []),
+            0u64, -1i32,
+        )
+        if comp.subcompositor.nodes.get_cloned(a) is .Some(node) {
+            assert node.pos_x == 0i32 && node.pos_y == 0i32
+            assert node.pending_x == 25i32 && node.pending_y == -10i32
+            assert node.has_pending_pos
+        } else { assert false }
+        assert !comp.commit_surface(a, 100u64)
+        assert comp.commit_surface(parent, 100u64)
+        if comp.subcompositor.nodes.get_cloned(a) is .Some(node) {
+            assert node.pos_x == 25i32 && node.pos_y == -10i32
+            assert !node.has_pending_pos
+        } else { assert false }
+    }
+}
+
+test "wp_viewporter validates BAD_VALUE, BAD_SIZE, OUT_OF_BUFFER, unset, and destroy reset" {
+    provide { VeinSys } {
+        let comp = compositor.CompositorState.new(0u64)
+        let s: u64 = 10u64
+        let vp: u64 = 50u64
+        core_mk_surface(mut comp, 1u64, s)
+
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_VIEWPORTER, proto.REQ_WP_VIEWPORTER_GET_VIEWPORT, 1u64, 5u64, vp, [
+                wl.RawArg.obj(vp), wl.RawArg.obj(s),
+            ], []), 0u64, -1i32,
+        )
+        // Duplicate viewport rejected (map stays bound to vp)
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_VIEWPORTER, proto.REQ_WP_VIEWPORTER_GET_VIEWPORT, 1u64, 5u64, 51u64, [
+                wl.RawArg.obj(51u64), wl.RawArg.obj(s),
+            ], []), 0u64, -1i32,
+        )
+        assert (comp.surface_has_viewport.get_cloned(s) ?? 0u64) == vp
+
+        // BAD_VALUE: negative/zero source rejected
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_VIEWPORT, proto.REQ_WP_VIEWPORT_SET_SOURCE, 1u64, vp, 0u64, [
+                wl.RawArg.fixed_raw(-256i32), wl.RawArg.fixed_raw(0i32), wl.RawArg.fixed_raw(2560i32), wl.RawArg.fixed_raw(2560i32),
+            ], []), 0u64, -1i32,
+        )
+        // BAD_VALUE: zero dst rejected
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_VIEWPORT, proto.REQ_WP_VIEWPORT_SET_DESTINATION, 1u64, vp, 0u64, [
+                wl.RawArg.int(0i32), wl.RawArg.int(10i32),
+            ], []), 0u64, -1i32,
+        )
+        if comp.get_surface_view(s) is .Some(sv) {
+            assert sv.pending.viewport_src.is_none()
+            assert sv.pending.viewport_dst.is_none()
+        } else {
+            assert false
+        }
+
+        // Fractional source width (10.5) with unset dst -> BAD_SIZE
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_VIEWPORT, proto.REQ_WP_VIEWPORT_SET_SOURCE, 1u64, vp, 0u64, [
+                wl.RawArg.fixed_raw(0i32), wl.RawArg.fixed_raw(0i32), wl.RawArg.fixed_raw(10i32 * 256i32 + 128i32), wl.RawArg.fixed_raw(10i32 * 256i32),
+            ], []), 0u64, -1i32,
+        )
+        if comp.validate_viewport_commit(s, 100i32, 100i32, 1i32, .Normal) is .Some(ep) {
+            let (code, _msg) = ep
+            assert code == proto.ENUM_WP_VIEWPORT_ERROR_BAD_SIZE
+        } else {
+            assert false
+        }
+
+        // Setting dst makes fractional src valid when inside buffer
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_VIEWPORT, proto.REQ_WP_VIEWPORT_SET_DESTINATION, 1u64, vp, 0u64, [
+                wl.RawArg.int(50i32), wl.RawArg.int(50i32),
+            ], []), 0u64, -1i32,
+        )
+        assert comp.validate_viewport_commit(s, 100i32, 100i32, 1i32, .Normal).is_none()
+
+        // Scale=2 shrinks logical buffer from 100x100 to 50x50 -> src 0..60x0..20 is OUT_OF_BUFFER
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_VIEWPORT, proto.REQ_WP_VIEWPORT_SET_SOURCE, 1u64, vp, 0u64, [
+                wl.RawArg.fixed_raw(0i32), wl.RawArg.fixed_raw(0i32), wl.RawArg.fixed_raw(60i32 * 256i32), wl.RawArg.fixed_raw(20i32 * 256i32),
+            ], []), 0u64, -1i32,
+        )
+        if comp.validate_viewport_commit(s, 100i32, 100i32, 2i32, .Normal) is .Some(ep) {
+            let (code, _msg) = ep
+            assert code == proto.ENUM_WP_VIEWPORT_ERROR_OUT_OF_BUFFER
+        } else {
+            assert false
+        }
+        // Rot90 on 40x100 scale=1 -> 100x40 logical -> src 60x20 fits
+        assert comp.validate_viewport_commit(s, 40i32, 100i32, 1i32, .Rot90).is_none()
+
+        // Commit, then destroy wp_viewport -> pending reset, current preserved until next commit
+        assert comp.commit_surface(s, 100u64)
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_VIEWPORT, proto.REQ_WP_VIEWPORT_DESTROY, 1u64, vp, 0u64, [], []),
+            0u64, -1i32,
+        )
+        if comp.get_surface_view(s) is .Some(sv) {
+            assert sv.current.viewport_src.is_some()
+            assert sv.pending.viewport_src.is_none()
+            assert sv.pending.viewport_dst.is_none()
+        } else {
+            assert false
+        }
+        assert comp.commit_surface(s, 200u64)
+        if comp.get_surface_view(s) is .Some(sv) {
+            assert sv.current.viewport_src.is_none()
+            assert sv.current.viewport_dst.is_none()
+        } else {
+            assert false
+        }
+    }
+}
+
+test "wp_alpha_modifier, wp_content_type, and wp_tearing_control enforce uniqueness and double-buffered destroy reset" {
+    provide { VeinSys } {
+        let comp = compositor.CompositorState.new(0u64)
+        let s: u64 = 10u64
+        let al: u64 = 60u64
+        let ct: u64 = 70u64
+        let tc: u64 = 80u64
+        core_mk_surface(mut comp, 1u64, s)
+
+        // Attach all three + reject duplicates
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_ALPHA_MODIFIER_V1, proto.REQ_WP_ALPHA_MODIFIER_V1_GET_SURFACE, 1u64, 6u64, al, [
+                wl.RawArg.obj(al), wl.RawArg.obj(s),
+            ], []), 0u64, -1i32,
+        )
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_ALPHA_MODIFIER_V1, proto.REQ_WP_ALPHA_MODIFIER_V1_GET_SURFACE, 1u64, 6u64, 61u64, [
+                wl.RawArg.obj(61u64), wl.RawArg.obj(s),
+            ], []), 0u64, -1i32,
+        )
+        assert (comp.surface_has_alpha.get_cloned(s) ?? 0u64) == al
+
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_CONTENT_TYPE_MANAGER_V1, proto.REQ_WP_CONTENT_TYPE_MANAGER_V1_GET_SURFACE_CONTENT_TYPE, 1u64, 7u64, ct, [
+                wl.RawArg.obj(ct), wl.RawArg.obj(s),
+            ], []), 0u64, -1i32,
+        )
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_CONTENT_TYPE_MANAGER_V1, proto.REQ_WP_CONTENT_TYPE_MANAGER_V1_GET_SURFACE_CONTENT_TYPE, 1u64, 7u64, 71u64, [
+                wl.RawArg.obj(71u64), wl.RawArg.obj(s),
+            ], []), 0u64, -1i32,
+        )
+        assert (comp.surface_has_content_type.get_cloned(s) ?? 0u64) == ct
+
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_TEARING_CONTROL_MANAGER_V1, proto.REQ_WP_TEARING_CONTROL_MANAGER_V1_GET_TEARING_CONTROL, 1u64, 8u64, tc, [
+                wl.RawArg.obj(tc), wl.RawArg.obj(s),
+            ], []), 0u64, -1i32,
+        )
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_TEARING_CONTROL_MANAGER_V1, proto.REQ_WP_TEARING_CONTROL_MANAGER_V1_GET_TEARING_CONTROL, 1u64, 8u64, 81u64, [
+                wl.RawArg.obj(81u64), wl.RawArg.obj(s),
+            ], []), 0u64, -1i32,
+        )
+        assert (comp.surface_has_tearing.get_cloned(s) ?? 0u64) == tc
+
+        // Set non-default values and commit
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_ALPHA_MODIFIER_SURFACE_V1, proto.REQ_WP_ALPHA_MODIFIER_SURFACE_V1_SET_MULTIPLIER, 1u64, al, 0u64, [wl.RawArg.uint(12345u32)], []),
+            0u64, -1i32,
+        )
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_CONTENT_TYPE_V1, proto.REQ_WP_CONTENT_TYPE_V1_SET_CONTENT_TYPE, 1u64, ct, 0u64, [wl.RawArg.uint(proto.ENUM_WP_CONTENT_TYPE_V1_TYPE_GAME)], []),
+            0u64, -1i32,
+        )
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_TEARING_CONTROL_V1, proto.REQ_WP_TEARING_CONTROL_V1_SET_PRESENTATION_HINT, 1u64, tc, 0u64, [wl.RawArg.uint(proto.ENUM_WP_TEARING_CONTROL_V1_PRESENTATION_HINT_ASYNC)], []),
+            0u64, -1i32,
+        )
+        assert comp.commit_surface(s, 100u64)
+
+        // Destroy all three: current MUST keep old values until next commit!
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_WP_ALPHA_MODIFIER_SURFACE_V1, proto.REQ_WP_ALPHA_MODIFIER_SURFACE_V1_DESTROY, 1u64, al, 0u64, [], []), 0u64, -1i32)
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_WP_CONTENT_TYPE_V1, proto.REQ_WP_CONTENT_TYPE_V1_DESTROY, 1u64, ct, 0u64, [], []), 0u64, -1i32)
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_WP_TEARING_CONTROL_V1, proto.REQ_WP_TEARING_CONTROL_V1_DESTROY, 1u64, tc, 0u64, [], []), 0u64, -1i32)
+        if comp.get_surface_view(s) is .Some(sv) {
+            assert sv.current.alpha_modifier == 12345u32
+            assert sv.current.content_type is .Game
+            assert sv.current.tearing_control is .Async
+            assert sv.pending.alpha_modifier == std.u32.MAX
+            assert sv.pending.content_type is .None
+            assert sv.pending.tearing_control is .Vsync
+        } else {
+            assert false
+        }
+        assert comp.commit_surface(s, 200u64)
+        if comp.get_surface_view(s) is .Some(sv) {
+            assert sv.current.alpha_modifier == std.u32.MAX
+            assert sv.current.content_type is .None
+            assert sv.current.tearing_control is .Vsync
+        } else {
+            assert false
+        }
+    }
+}
+
+test "wp_single_pixel_buffer_v1 preserves full u32 channel precision" {
+    let sp = compositor.SinglePixelManager.new()
+    let c_r: u32 = 0x1234_5678u32
+    let c_g: u32 = 0x8000_4000u32
+    let _ = sp.handle_request(core_mk_req(
+        proto.IFACE_WP_SINGLE_PIXEL_BUFFER_MANAGER_V1,
+        proto.REQ_WP_SINGLE_PIXEL_BUFFER_MANAGER_V1_CREATE_U32_RGBA_BUFFER,
+        1u64, 1u64, 500u64,
+        [wl.RawArg.obj(500u64), wl.RawArg.uint(c_r), wl.RawArg.uint(c_g), wl.RawArg.uint(0u32), wl.RawArg.uint(std.u32.MAX)],
+        [],
+    ))
+    let .Some(col) = sp.get_color(500u64) else {
+        assert false
+        return
+    }
+    assert col.r == c_r
+    assert col.g == c_g
+    assert col.b == 0u32
+    assert col.a == std.u32.MAX
+    sp.remove_buffer(500u64)
+    assert sp.get_color(500u64).is_none()
+}
+
+test "wp_fifo_v1 and wp_commit_timing_v1 enforce uniqueness, timestamp validation, and cleanup" {
+    provide { VeinSys } {
+        let comp = compositor.CompositorState.new(0u64)
+        let s: u64 = 10u64
+        let ff: u64 = 90u64
+        let tm: u64 = 91u64
+        core_mk_surface(mut comp, 1u64, s)
+
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_FIFO_MANAGER_V1, proto.REQ_WP_FIFO_MANAGER_V1_GET_FIFO, 1u64, 9u64, ff, [
+                wl.RawArg.obj(ff), wl.RawArg.obj(s),
+            ], []), 0u64, -1i32,
+        )
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_FIFO_MANAGER_V1, proto.REQ_WP_FIFO_MANAGER_V1_GET_FIFO, 1u64, 9u64, 92u64, [
+                wl.RawArg.obj(92u64), wl.RawArg.obj(s),
+            ], []), 0u64, -1i32,
+        )
+        assert (comp.surface_has_fifo.get_cloned(s) ?? 0u64) == ff
+
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_COMMIT_TIMING_MANAGER_V1, proto.REQ_WP_COMMIT_TIMING_MANAGER_V1_GET_TIMER, 1u64, 10u64, tm, [
+                wl.RawArg.obj(tm), wl.RawArg.obj(s),
+            ], []), 0u64, -1i32,
+        )
+        // Duplicate timer rejected
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_COMMIT_TIMING_MANAGER_V1, proto.REQ_WP_COMMIT_TIMING_MANAGER_V1_GET_TIMER, 1u64, 10u64, 93u64, [
+                wl.RawArg.obj(93u64), wl.RawArg.obj(s),
+            ], []), 0u64, -1i32,
+        )
+        assert (comp.surface_has_commit_timer.get_cloned(s) ?? 0u64) == tm
+
+        // Invalid tv_nsec >= 1e9 rejected
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_COMMIT_TIMER_V1, proto.REQ_WP_COMMIT_TIMER_V1_SET_TIMESTAMP, 1u64, tm, 0u64, [
+                wl.RawArg.uint(0u32), wl.RawArg.uint(1u32), wl.RawArg.uint(1_000_000_000u32),
+            ], []), 0u64, -1i32,
+        )
+        if comp.get_surface_view(s) is .Some(sv) {
+            assert sv.pending.commit_target_ns.is_none()
+        } else {
+            assert false
+        }
+
+        // Valid timestamp accepted, second timestamp before commit rejected
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_COMMIT_TIMER_V1, proto.REQ_WP_COMMIT_TIMER_V1_SET_TIMESTAMP, 1u64, tm, 0u64, [
+                wl.RawArg.uint(0u32), wl.RawArg.uint(5u32), wl.RawArg.uint(100u32),
+            ], []), 0u64, -1i32,
+        )
+        let _ = comp.handle_request(
+            core_mk_req(proto.IFACE_WP_COMMIT_TIMER_V1, proto.REQ_WP_COMMIT_TIMER_V1_SET_TIMESTAMP, 1u64, tm, 0u64, [
+                wl.RawArg.uint(0u32), wl.RawArg.uint(9u32), wl.RawArg.uint(0u32),
+            ], []), 0u64, -1i32,
+        )
+        if comp.get_surface_view(s) is .Some(sv) {
+            assert (sv.pending.commit_target_ns ?? 0u64) == 5_000_000_100u64
+        } else {
+            assert false
+        }
+        assert !comp.commit_surface(s, 1_000_000_000u64)
+        assert (comp.blockers.next_deadline_ns() ?? 0u64) == 5_000_000_100u64
+
+        // Destroying surface cleans ALL auxiliary maps and drops blocked commits
+        let _ = comp.handle_request(core_mk_destroy(proto.IFACE_WL_SURFACE, 1u64, s), 0u64, -1i32)
+        assert comp.fifo_to_surface.len() == 0u64
+        assert comp.surface_has_fifo.len() == 0u64
+        assert comp.commit_timer_to_surface.len() == 0u64
+        assert comp.surface_has_commit_timer.len() == 0u64
+        assert comp.blockers.next_deadline_ns().is_none()
+    }
+}
+
+test "wp_linux_drm_syncobj_v1 timelines, surface points, and timeline signaling" {
+    provide { VeinSys } {
+        let mgr = dmabuf.SyncobjManager.new()
+        let s: u64 = 10u64
+        let so: u64 = 200u64
+        let tl: u64 = 300u64
+
+        let _ = mgr.handle_request(core_mk_req(
+            proto.IFACE_WP_LINUX_DRM_SYNCOBJ_MANAGER_V1,
+            proto.REQ_WP_LINUX_DRM_SYNCOBJ_MANAGER_V1_GET_SURFACE,
+            1u64, 1u64, so,
+            [wl.RawArg.obj(so), wl.RawArg.obj(s)],
+            [],
+        ))
+        // Duplicate GET_SURFACE is rejected; surface_to_obj stays bound to so.
+        let _ = mgr.handle_request(core_mk_req(
+            proto.IFACE_WP_LINUX_DRM_SYNCOBJ_MANAGER_V1,
+            proto.REQ_WP_LINUX_DRM_SYNCOBJ_MANAGER_V1_GET_SURFACE,
+            1u64, 1u64, 201u64,
+            [wl.RawArg.obj(201u64), wl.RawArg.obj(s)],
+            [],
+        ))
+        assert mgr.surface_to_obj.len() == 1u64
+        assert (mgr.surface_to_obj.get_cloned(s) ?? 0u64) == so
+        assert !mgr.surfaces.contains(201u64)
+
+        // Import a valid timeline fd and reject a negative timeline fd.
+        let _ = mgr.handle_request(core_mk_req(
+            proto.IFACE_WP_LINUX_DRM_SYNCOBJ_MANAGER_V1,
+            proto.REQ_WP_LINUX_DRM_SYNCOBJ_MANAGER_V1_IMPORT_TIMELINE,
+            1u64, 1u64, tl,
+            [wl.RawArg.obj(tl), wl.RawArg.fd(42i32)],
+            [],
+        ))
+        let _ = mgr.handle_request(core_mk_req(
+            proto.IFACE_WP_LINUX_DRM_SYNCOBJ_MANAGER_V1,
+            proto.REQ_WP_LINUX_DRM_SYNCOBJ_MANAGER_V1_IMPORT_TIMELINE,
+            1u64, 1u64, 301u64,
+            [wl.RawArg.obj(301u64), wl.RawArg.fd(-1i32)],
+            [],
+        ))
+        assert mgr.timelines.contains(tl)
+        assert !mgr.timelines.contains(301u64)
+
+        let sp5 = dmabuf.SyncPoint.new(tl, 0u32, 5u32)
+        assert !mgr.is_point_signaled(sp5)
+
+        let _ = mgr.handle_request(core_mk_req(
+            proto.IFACE_WP_LINUX_DRM_SYNCOBJ_SURFACE_V1,
+            proto.REQ_WP_LINUX_DRM_SYNCOBJ_SURFACE_V1_SET_ACQUIRE_POINT,
+            1u64, so, 0u64,
+            [wl.RawArg.obj(tl), wl.RawArg.uint(0u32), wl.RawArg.uint(5u32)],
+            [],
+        ))
+        if mgr.pending_acquire(s) is .Some(acq) {
+            assert acq.timeline_id == tl
+            assert acq.point == 5u64
+        } else { assert false }
+        assert mgr.pending_release(s).is_none()
+
+        let _ = mgr.handle_request(core_mk_req(
+            proto.IFACE_WP_LINUX_DRM_SYNCOBJ_SURFACE_V1,
+            proto.REQ_WP_LINUX_DRM_SYNCOBJ_SURFACE_V1_SET_RELEASE_POINT,
+            1u64, so, 0u64,
+            [wl.RawArg.obj(tl), wl.RawArg.uint(0u32), wl.RawArg.uint(6u32)],
+            [],
+        ))
+        if mgr.pending_release(s) is .Some(rel) {
+            assert rel.point == 6u64
+        } else { assert false }
+
+        // Signaling timeline to point 5 satisfies acquire(5) but not release(6).
+        mgr.signal_timeline(tl, 5u64)
+        assert mgr.is_point_signaled(sp5)
+        assert !mgr.is_point_signaled(dmabuf.SyncPoint.new(tl, 0u32, 6u32))
+
+        // Taking points consumes acquire and release exactly once.
+        let (acq, rel) = mgr.take_surface_points(s)
+        if acq is .Some(p) {
+            assert p.timeline_id == tl && p.point == 5u64
+        } else { assert false }
+        if rel is .Some(p) {
+            assert p.timeline_id == tl && p.point == 6u64
+        } else { assert false }
+        let (acq2, rel2) = mgr.take_surface_points(s)
+        assert acq2.is_none() && rel2.is_none()
+
+        // Object removal drops surface and timeline state and reverse maps.
+        mgr.remove_object(so)
+        assert mgr.surfaces.len() == 0u64
+        assert mgr.surface_to_obj.len() == 0u64
+        mgr.remove_object(tl)
+        assert mgr.timelines.len() == 0u64
+    }
+}
+
+test "dmabuf validation checks plane gap, modifier mismatch, overflow, and default feedback tranches" {
+    // 1. Plane gap (plane 0 and plane 2 without plane 1) -> Incomplete
+    let bp_gap = dmabuf.BufferParams.new(1u64, 1u64)
+    let gap_err: Option<dmabuf.DmabufError> = try {
+        bp_gap.add_plane(0u32, 3i32, 0u32, 256u32, 0u32, 0u32)?
+        bp_gap.add_plane(2u32, 4i32, 0u32, 256u32, 0u32, 0u32)?
+        let _ = bp_gap.build(1u64, 64i32, 64i32, dmabuf.FOURCC_ARGB8888, 0u32)?
+        .None
+    } catch {
+        dmabuf.DmabufError.Incomplete => .Some(.Incomplete),
+        _ => .None,
+    }
+    assert gap_err is .Some(.Incomplete)
+
+    // 2. Cross-plane modifier mismatch -> InvalidFormat
+    let bp_mod = dmabuf.BufferParams.new(2u64, 1u64)
+    let mod_err: Option<dmabuf.DmabufError> = try {
+        bp_mod.add_plane(0u32, 3i32, 0u32, 256u32, 0u32, 0u32)?
+        bp_mod.add_plane(1u32, 4i32, 0u32, 256u32, 0u32, 1u32)?
+        .None
+    } catch {
+        dmabuf.DmabufError.InvalidFormat => .Some(.InvalidFormat),
+        _ => .None,
+    }
+    assert mod_err is .Some(.InvalidFormat)
+
+    // 3. stride * height exceeding u32 addressable span -> OutOfBounds
+    let bp_ovf = dmabuf.BufferParams.new(3u64, 1u64)
+    let ovf_err: Option<dmabuf.DmabufError> = try {
+        bp_ovf.add_plane(0u32, 3i32, 0u32, 100_000_000u32, 0u32, 0u32)?
+        let _ = bp_ovf.build(2u64, 64i32, 64i32, dmabuf.FOURCC_ARGB8888, 0u32)?
+        .None
+    } catch {
+        dmabuf.DmabufError.OutOfBounds => .Some(.OutOfBounds),
+        _ => .None,
+    }
+    assert ovf_err is .Some(.OutOfBounds)
+
+    // 4. build_default builds scanout/sampling tranches over all formats and portable linear-only tranche
+    let tiled: u64 = 0x0200_0000_0000_0001u64
+    let fmts: Vec<dmabuf.FormatModifier> = [
+        dmabuf.FormatModifier { fourcc: dmabuf.FOURCC_XRGB8888, modifier: dmabuf.MOD_LINEAR },
+        dmabuf.FormatModifier { fourcc: dmabuf.FOURCC_XRGB8888, modifier: tiled },
+        dmabuf.FormatModifier { fourcc: dmabuf.FOURCC_ARGB8888, modifier: tiled },
+        dmabuf.FormatModifier { fourcc: dmabuf.FOURCC_ARGB8888, modifier: dmabuf.MOD_LINEAR },
+    ]
+    let fb = dmabuf.DmabufFeedback.build_default(42u64, fmts.view_of())
+    assert fb.main_device == 42u64
+    assert fb.table.len() == 4u64
+    assert fb.tranches.len() == 3u64
+    assert fb.tranches[0].kind is .NativeScanout
+    assert fb.tranches[0].flags == proto.ENUM_ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SCANOUT
+    assert fb.tranches[0].indices.len() == 4u64
+    assert fb.tranches[1].kind is .NativeSampling
+    assert fb.tranches[1].flags == proto.ENUM_ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SAMPLING
+    assert fb.tranches[2].kind is .PortableCopy
+    assert fb.tranches[2].flags == 0u32
+    assert fb.tranches[2].indices.len() == 2u64
+    assert fb.tranches[2].indices[0] == 0u16
+    assert fb.tranches[2].indices[1] == 3u16
+    assert fb.table_byte_len() == 64u32
+    assert fb.encode_format_table().len() == 64u64
+}
+
+test "wp_presentation tracks output_id, supports zero-copy flags, discard, and disconnect cleanup" {
+    provide { VeinSys } {
+        let pres = compositor.PresentationState.new()
+        pres.queue_feedback_for_output(1001u64, 10u64, 1u64, 1u64, 100u64)
+        pres.queue_feedback_for_output(1002u64, 11u64, 1u64, 2u64, 200u64)
+        pres.queue_feedback_for_output(1003u64, 12u64, 2u64, 3u64, 200u64)
+        assert pres.pending_count() == 3u64
+
+        // Presenting output 100 only delivers feedback 1001
+        let flags = proto.ENUM_WP_PRESENTATION_FEEDBACK_KIND_VSYNC
+            | proto.ENUM_WP_PRESENTATION_FEEDBACK_KIND_ZERO_COPY
+        pres.present_for_output_with_flags(100u64, 0u64, 10u64, 500u32, 16_666_666u32, 7u64, flags)
+        assert pres.pending_count() == 2u64
+
+        // Destroy feedback 1002 explicitly
+        pres.on_obj_destroy(1002u64)
+        assert pres.pending_count() == 1u64
+
+        // Client 2 disconnect drops 1003
+        pres.on_client_disconnect(2u64)
+        assert pres.pending_count() == 0u64
+
+        // discard_surface removes matching surface entries only
+        pres.queue_feedback_for_output(2001u64, 50u64, 3u64, 1u64, 100u64)
+        pres.queue_feedback_for_output(2002u64, 51u64, 3u64, 1u64, 100u64)
+        pres.discard_surface(50u64)
+        assert pres.pending_count() == 1u64
+        assert pres.pending[0].feedback_obj_id == 2002u64
+    }
+}
+
+test "compositor EV_OBJ_DESTROY cleans all auxiliary maps and fractional scale updates cleanly" {
+    provide { VeinSys } {
+        let comp = compositor.CompositorState.new(0u64)
+        let s: u64 = 10u64
+        core_mk_surface(mut comp, 1u64, s)
+        comp.update_surface_fractional_scale(s, 180u32)
+        assert (comp.surface_preferred_scale_120.get_cloned(s) ?? 0u32) == 180u32
+
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_WP_VIEWPORTER, proto.REQ_WP_VIEWPORTER_GET_VIEWPORT, 1u64, 1u64, 101u64, [wl.RawArg.obj(101u64), wl.RawArg.obj(s)], []), 0u64, -1i32)
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_WP_FRACTIONAL_SCALE_MANAGER_V1, proto.REQ_WP_FRACTIONAL_SCALE_MANAGER_V1_GET_FRACTIONAL_SCALE, 1u64, 2u64, 102u64, [wl.RawArg.obj(102u64), wl.RawArg.obj(s)], []), 0u64, -1i32)
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_WP_ALPHA_MODIFIER_V1, proto.REQ_WP_ALPHA_MODIFIER_V1_GET_SURFACE, 1u64, 3u64, 103u64, [wl.RawArg.obj(103u64), wl.RawArg.obj(s)], []), 0u64, -1i32)
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_WP_CONTENT_TYPE_MANAGER_V1, proto.REQ_WP_CONTENT_TYPE_MANAGER_V1_GET_SURFACE_CONTENT_TYPE, 1u64, 4u64, 104u64, [wl.RawArg.obj(104u64), wl.RawArg.obj(s)], []), 0u64, -1i32)
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_WP_TEARING_CONTROL_MANAGER_V1, proto.REQ_WP_TEARING_CONTROL_MANAGER_V1_GET_TEARING_CONTROL, 1u64, 5u64, 105u64, [wl.RawArg.obj(105u64), wl.RawArg.obj(s)], []), 0u64, -1i32)
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_WP_FIFO_MANAGER_V1, proto.REQ_WP_FIFO_MANAGER_V1_GET_FIFO, 1u64, 6u64, 106u64, [wl.RawArg.obj(106u64), wl.RawArg.obj(s)], []), 0u64, -1i32)
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_WP_COMMIT_TIMING_MANAGER_V1, proto.REQ_WP_COMMIT_TIMING_MANAGER_V1_GET_TIMER, 1u64, 7u64, 107u64, [wl.RawArg.obj(107u64), wl.RawArg.obj(s)], []), 0u64, -1i32)
+        // Duplicate fractional scale rejected
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_WP_FRACTIONAL_SCALE_MANAGER_V1, proto.REQ_WP_FRACTIONAL_SCALE_MANAGER_V1_GET_FRACTIONAL_SCALE, 1u64, 2u64, 199u64, [wl.RawArg.obj(199u64), wl.RawArg.obj(s)], []), 0u64, -1i32)
+        assert (comp.surface_has_frac_scale.get_cloned(s) ?? 0u64) == 102u64
+
+        // Add child subsurface under s
+        let kid: u64 = 11u64
+        core_mk_surface(mut comp, 1u64, kid)
+        assert comp.subcompositor.add_subsurface(201u64, kid, s)
+
+        // Destroy s -> every auxiliary map cleared!
+        let _ = comp.handle_request(core_mk_destroy(proto.IFACE_WL_SURFACE, 1u64, s), 0u64, -1i32)
+        assert comp.surfaces.get_view(s).is_none()
+        assert comp.viewport_to_surface.len() == 0u64
+        assert comp.surface_has_viewport.len() == 0u64
+        assert comp.frac_scale_to_surface.len() == 0u64
+        assert comp.surface_has_frac_scale.len() == 0u64
+        assert comp.surface_preferred_scale_120.len() == 0u64
+        assert comp.alpha_to_surface.len() == 0u64
+        assert comp.surface_has_alpha.len() == 0u64
+        assert comp.content_type_to_surface.len() == 0u64
+        assert comp.surface_has_content_type.len() == 0u64
+        assert comp.tearing_to_surface.len() == 0u64
+        assert comp.surface_has_tearing.len() == 0u64
+        assert comp.fifo_to_surface.len() == 0u64
+        assert comp.surface_has_fifo.len() == 0u64
+        assert comp.commit_timer_to_surface.len() == 0u64
+        assert comp.surface_has_commit_timer.len() == 0u64
+        assert !comp.subcompositor.is_subsurface(kid)
+        assert comp.subcompositor.children_z_order(s).is_empty()
+        let _ = comp.handle_request(core_mk_disconnect(1u64), 0u64, -1i32)
+    }
+}
+
+test "VeinSys default output geometry and global create/destroy preserve API compatibility" {
+    provide { VeinSys } {
+        let disp = wl.Display.create()?
+        VeinSys.wl_set_default_output(disp.handle, 1920i32, 1080i32, 60000i32)
+        let gid = VeinSys.wl_global_create(disp.handle, proto.IFACE_WL_COMPOSITOR, 6u32, wl.CAP_DEFAULT, wl.CAP_SANDBOXED)
+        assert gid > 0u32
+        // Updating default output geometry keeps the existing global valid.
+        VeinSys.wl_set_default_output(disp.handle, 2560i32, 1440i32, 120000i32)
+        let gid2 = VeinSys.wl_global_create(disp.handle, proto.IFACE_WL_COMPOSITOR, 6u32, wl.CAP_DEFAULT, wl.CAP_SANDBOXED)
+        assert gid2 > gid
+        VeinSys.wl_global_destroy(disp.handle, gid2)
+        VeinSys.wl_global_destroy(disp.handle, gid)
+        disp.destroy()
+    }
+}
+
+test "dmabuf params and buffers create and clean up on object destroy without touching other clients" {
+    provide { VeinSys, vein.loop.VeinLoopSys } {
+        let comp = compositor.CompositorState.new(0u64)
+        let fd_buf = vein.loop.VeinLoopSys.waker_create()
+        let fd_param = vein.loop.VeinLoopSys.waker_create()
+        let fd_other = vein.loop.VeinLoopSys.waker_create()
+        assert fd_buf >= 0i32 && fd_param >= 0i32 && fd_other >= 0i32
+
+        // Client 1 creates a dmabuf buffer (obj 500) and consumes params 400.
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_ZWP_LINUX_DMABUF_V1, proto.REQ_ZWP_LINUX_DMABUF_V1_CREATE_PARAMS, 1u64, 10u64, 400u64, [wl.RawArg.obj(400u64)], []), 0u64, -1i32)
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_ZWP_LINUX_BUFFER_PARAMS_V1, proto.REQ_ZWP_LINUX_BUFFER_PARAMS_V1_ADD, 1u64, 400u64, 0u64, [
+            wl.RawArg.fd(fd_buf), wl.RawArg.uint(0u32), wl.RawArg.uint(0u32), wl.RawArg.uint(16u32), wl.RawArg.uint(0u32), wl.RawArg.uint(0u32),
+        ], []), 0u64, -1i32)
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_ZWP_LINUX_BUFFER_PARAMS_V1, proto.REQ_ZWP_LINUX_BUFFER_PARAMS_V1_CREATE_IMMED, 1u64, 400u64, 500u64, [
+            wl.RawArg.obj(500u64), wl.RawArg.int(4i32), wl.RawArg.int(4i32), wl.RawArg.uint(dmabuf.FOURCC_ARGB8888), wl.RawArg.uint(0u32),
+        ], []), 0u64, -1i32)
+        assert comp.dmabuf.buffers.contains(500u64)
+        assert !comp.dmabuf.params.contains(400u64)
+
+        // Unused BufferParams 501 owned by client 1.
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_ZWP_LINUX_DMABUF_V1, proto.REQ_ZWP_LINUX_DMABUF_V1_CREATE_PARAMS, 1u64, 10u64, 501u64, [wl.RawArg.obj(501u64)], []), 0u64, -1i32)
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_ZWP_LINUX_BUFFER_PARAMS_V1, proto.REQ_ZWP_LINUX_BUFFER_PARAMS_V1_ADD, 1u64, 501u64, 0u64, [
+            wl.RawArg.fd(fd_param), wl.RawArg.uint(0u32), wl.RawArg.uint(0u32), wl.RawArg.uint(16u32), wl.RawArg.uint(0u32), wl.RawArg.uint(0u32),
+        ], []), 0u64, -1i32)
+        assert comp.dmabuf.params.contains(501u64)
+
+        // Client 2 creates buffer 600 via params 402.
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_ZWP_LINUX_DMABUF_V1, proto.REQ_ZWP_LINUX_DMABUF_V1_CREATE_PARAMS, 2u64, 20u64, 402u64, [wl.RawArg.obj(402u64)], []), 0u64, -1i32)
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_ZWP_LINUX_BUFFER_PARAMS_V1, proto.REQ_ZWP_LINUX_BUFFER_PARAMS_V1_ADD, 2u64, 402u64, 0u64, [
+            wl.RawArg.fd(fd_other), wl.RawArg.uint(0u32), wl.RawArg.uint(0u32), wl.RawArg.uint(16u32), wl.RawArg.uint(0u32), wl.RawArg.uint(0u32),
+        ], []), 0u64, -1i32)
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_ZWP_LINUX_BUFFER_PARAMS_V1, proto.REQ_ZWP_LINUX_BUFFER_PARAMS_V1_CREATE_IMMED, 2u64, 402u64, 600u64, [
+            wl.RawArg.obj(600u64), wl.RawArg.int(4i32), wl.RawArg.int(4i32), wl.RawArg.uint(dmabuf.FOURCC_ARGB8888), wl.RawArg.uint(0u32),
+        ], []), 0u64, -1i32)
+        assert comp.dmabuf.buffers.contains(600u64)
+
+        // EV_OBJ_DESTROY on client 1's buffer and params removes only those objects.
+        let _ = comp.handle_request(core_mk_destroy(proto.IFACE_WL_BUFFER, 1u64, 500u64), 0u64, -1i32)
+        assert !comp.dmabuf.buffers.contains(500u64)
+        let _ = comp.handle_request(core_mk_destroy(proto.IFACE_ZWP_LINUX_BUFFER_PARAMS_V1, 1u64, 501u64), 0u64, -1i32)
+        assert !comp.dmabuf.params.contains(501u64)
+
+        // Client 2's buffer survives; destroying its params via request also removes it.
+        assert comp.dmabuf.buffers.contains(600u64)
+        assert comp.dmabuf.get_buffer_view(600u64) is .Some
+        let _ = comp.handle_request(core_mk_req(proto.IFACE_ZWP_LINUX_BUFFER_PARAMS_V1, proto.REQ_ZWP_LINUX_BUFFER_PARAMS_V1_DESTROY, 2u64, 402u64, 0u64, [], []), 0u64, -1i32)
+        assert !comp.dmabuf.params.contains(402u64)
+        comp.dmabuf.remove_object(600u64)
+        assert !comp.dmabuf.buffers.contains(600u64)
+
+        // Close the eventfds passed into dmabuf ADD (remove_object only drops bookkeeping).
+        vein.loop.VeinLoopSys.close_fd(fd_buf)
+        vein.loop.VeinLoopSys.close_fd(fd_param)
+        vein.loop.VeinLoopSys.close_fd(fd_other)
+    }
+}
