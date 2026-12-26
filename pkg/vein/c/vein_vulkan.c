@@ -1894,11 +1894,34 @@ static void copy_shm_rows_to_staging(uint8_t *dst, const uint8_t *pixels, uint32
     }
 }
 
+static int fourcc_is_4bpp_shm(uint32_t fourcc) {
+    switch (fourcc) {
+        case DRM_FORMAT_ARGB8888:
+        case DRM_FORMAT_XRGB8888:
+        case DRM_FORMAT_ABGR8888:
+        case DRM_FORMAT_XBGR8888:
+        case DRM_FORMAT_ABGR2101010:
+        case DRM_FORMAT_XBGR2101010:
+        case DRM_FORMAT_ARGB2101010:
+        case DRM_FORMAT_XRGB2101010:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
 uint64_t vein_vk_upload_shm(uint64_t ctx_id, const uint8_t *pixels, uint32_t width, uint32_t height, uint32_t stride, uint32_t fourcc) {
     VkCtx *c = get_vk(ctx_id);
-    if (!c || !pixels || width == 0u || height == 0u || stride < width * 4u) return 0u;
+    if (!c || c->in_frame || !pixels || width == 0u || height == 0u) return 0u;
+    if (!fourcc_is_4bpp_shm(fourcc)) return 0u;
     VkFormat fmt = fourcc_to_vk(fourcc);
     if (fmt == VK_FORMAT_UNDEFINED || fourcc_is_yuv(fourcc)) return 0u;
+
+    if ((size_t)width > SIZE_MAX / 4u) return 0u;
+    size_t row = (size_t)width * 4u;
+    if ((size_t)stride < row) return 0u;
+    if ((size_t)height > SIZE_MAX / row) return 0u;
+    VkDeviceSize total = (VkDeviceSize)(row * (size_t)height);
 
     uint32_t idx = MAX_VK_TEXS;
     for (uint32_t i = 0; i < MAX_VK_TEXS; i++) {
@@ -1906,7 +1929,6 @@ uint64_t vein_vk_upload_shm(uint64_t ctx_id, const uint8_t *pixels, uint32_t wid
     }
     if (idx >= MAX_VK_TEXS) return 0u;
 
-    VkDeviceSize total = (VkDeviceSize)width * (VkDeviceSize)height * 4u;
     if (ensure_upload_buf(c, total) != 0) return 0u;
     copy_shm_rows_to_staging((uint8_t *)c->up_mapped, pixels, width, height, stride, fourcc);
 
@@ -1918,10 +1940,15 @@ uint64_t vein_vk_upload_shm(uint64_t ctx_id, const uint8_t *pixels, uint32_t wid
 
     if (create_image_2d(c, width, height, fmt, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                         &t->image, &t->mem[0], &t->view) != 0) {
+        uint32_t saved_gen = t->gen;
+        memset(t, 0, sizeof(*t));
+        t->gen = saved_gen;
+        t->ycbcr_idx = -1;
         return 0u;
     }
     t->mem_count = 1;
 
+    int uploaded = 0;
     if (run_oneshot_begin(c) == 0) {
         VkImageMemoryBarrier bar;
         memset(&bar, 0, sizeof(bar));
@@ -1949,7 +1976,19 @@ uint64_t vein_vk_upload_shm(uint64_t ctx_id, const uint8_t *pixels, uint32_t wid
         bar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         bar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         vkCmdPipelineBarrier(c->cmd_buf, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &bar);
-        run_oneshot_end(c);
+        uploaded = (run_oneshot_end(c) == 0);
+    }
+
+    if (!uploaded) {
+        vkResetCommandBuffer(c->oneshot_cmd, 0);
+        if (t->view) vkDestroyImageView(c->dev, t->view, NULL);
+        if (t->image) vkDestroyImage(c->dev, t->image, NULL);
+        if (t->mem[0]) vkFreeMemory(c->dev, t->mem[0], NULL);
+        uint32_t saved_gen = t->gen;
+        memset(t, 0, sizeof(*t));
+        t->gen = saved_gen;
+        t->ycbcr_idx = -1;
+        return 0u;
     }
 
     t->width = width;
