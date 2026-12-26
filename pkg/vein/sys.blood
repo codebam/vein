@@ -1,52 +1,111 @@
 namespace vein
 
+/// C-ABI capability surface for the Wayland display core and protocol dispatcher.
 pub shareable extern service VeinSys {
+    /// Probe the C shim ABI by creating and destroying a libwayland display.
+    /// Returns 1 on success, 0 on failure.
     fn probe_abi() -> u64 = "vein_probe_abi"
 
     // Wayland display & universal protocol dispatch
+    /// Allocate a display slot. Returns a generation-counted display handle, or 0 on failure.
     fn wl_display_create() -> u64 = "vein_wl_display_create"
+    /// Destroy a display along with its clients, globals, and queued events; invalidates the handle.
     fn wl_display_destroy(disp_id: u64) = "vein_wl_display_destroy"
+    /// Listen on the named Wayland socket. Returns 0 on success, negative on error.
     fn wl_display_add_socket(disp_id: u64, name: std.ffi.CStr) -> i32 = "vein_wl_display_add_socket"
+    /// Listen on an auto-selected Wayland socket, writing the NUL-terminated name into out_buf.
+    /// Returns the name length, or negative on error.
     fn wl_display_add_socket_auto(disp_id: u64, @ptr mut out_buf: [u8], cap: std.ffi.CSize) -> i32 = "vein_wl_display_add_socket_auto"
+    /// Return the display event-loop fd, or -1 for a stale display handle.
     fn wl_display_get_fd(disp_id: u64) -> i32 = "vein_wl_display_get_fd"
+    /// Adopt a connected client fd with the given capability mask. Returns a client handle, or 0 on failure.
     fn wl_client_create_fd(disp_id: u64, fd: i32, cap_mask: u32) -> u64 = "vein_wl_client_create_fd"
+    /// Replace the capability mask for an existing client.
     fn wl_client_set_caps(client_id: u64, cap_mask: u32) = "vein_wl_client_set_caps"
+    /// Copy client caps, pid, uid, and gid into out_creds. Returns 0 on success, -1 for a stale client.
     fn wl_client_get_creds(client_id: u64, mut out_creds: wl.ClientCreds) -> i32 = "vein_wl_client_get_creds"
+    /// Destroy a client and all resources owned by it.
     fn wl_client_destroy(client_id: u64) = "vein_wl_client_destroy"
+    /// Advertise a protocol interface global with version clamping and capability filters.
+    /// Returns a 1-based global id, or 0 on failure.
     fn wl_global_create(disp_id: u64, iface_idx: u32, version: u32, req_caps: u32, forbid_caps: u32) -> u32 = "vein_wl_global_create"
+    /// Remove a previously created global from the display.
     fn wl_global_destroy(disp_id: u64, global_id: u32) = "vein_wl_global_destroy"
+    /// Set fallback output geometry and refresh rate used for client advertisements.
     fn wl_set_default_output(disp_id: u64, width: i32, height: i32, refresh_mhz: i32) = "vein_wl_set_default_output"
+    /// Set the DMA-BUF feedback table advertised to clients (table fd/size, main device,
+    /// format count, and linear-modifier indices). Replaces any previous table; passing
+    /// invalid inputs disables feedback.
     fn wl_set_dmabuf_feedback(disp_id: u64, table_fd: i32, table_size: u32, main_dev: u64, num_formats: u32, @ptr linear_indices: [u16], linear_count: u32) = "vein_wl_set_dmabuf_feedback"
+    /// Register or update an output descriptor and advertise its wl_output global.
+    /// Returns a 1-based global id, or 0 on failure.
     fn wl_add_output_global(disp_id: u64, output_id: u64, x: i32, y: i32, w: i32, h: i32, refresh_mhz: i32, phys_w_mm: i32, phys_h_mm: i32, name: std.ffi.CStr, desc: std.ffi.CStr) -> u64 = "vein_wl_add_output_global"
+    /// Set the integer scale factor for an output; values below 1 clamp to 1.
     fn wl_set_output_scale(disp_id: u64, output_id: u64, scale: i32) = "vein_wl_set_output_scale"
+    /// Toggle the HDR advertisement flag for an output.
     fn wl_set_output_hdr(disp_id: u64, output_id: u64, enabled: u32) = "vein_wl_set_output_hdr"
+    /// Associate a surface object with an output id.
     fn wl_set_surface_output(surf_obj_id: u64, output_id: u64) = "vein_wl_set_surface_output"
+    /// Return the color-sync id associated with an object, or 0 if none.
     fn wl_obj_color_id(obj_id: u64) -> u32 = "vein_wl_obj_color_id"
+    /// Return the output id associated with an object, or 0 if unknown.
     fn wl_obj_output_id(obj_id: u64) -> u64 = "vein_wl_obj_output_id"
+    /// Insert or update a foreign-toplevel snapshot keyed by win_id for dispatch-time advertisements.
     fn wl_upsert_toplevel_snap(disp_id: u64, win_id: u64, app_id: std.ffi.CStr, title: std.ffi.CStr) = "vein_wl_upsert_toplevel_snap"
+    /// Remove the foreign-toplevel snapshot for win_id.
     fn wl_remove_toplevel_snap(disp_id: u64, win_id: u64) = "vein_wl_remove_toplevel_snap"
+    /// Return the window id associated with a server object, or 0 if unknown.
     fn wl_obj_window_id(obj_id: u64) -> u64 = "vein_wl_obj_window_id"
+    /// Dispatch libwayland events (timeout_ms, -1 blocks) and flush clients.
+    /// Returns the dispatch result, or -1 for a stale display.
     fn wl_dispatch_once(disp_id: u64, timeout_ms: i32) -> i32 = "vein_wl_dispatch_once"
+    /// Flush queued protocol events to all clients of the display.
     fn wl_flush_clients(disp_id: u64) = "vein_wl_flush_clients"
+    /// Return the number of protocol events queued for Blood to pop.
     fn wl_event_count(disp_id: u64) -> u32 = "vein_wl_event_count"
+    /// Pop the next queued event into out_ev, copying its payload if it fits in payload_cap.
+    /// Returns 1 when an event was popped, 0 when empty or stale.
     fn wl_pop_event(disp_id: u64, mut out_ev: wl.RawEvent, @ptr mut payload: [u8], payload_cap: std.ffi.CSize) -> i32 = "vein_wl_pop_event"
+    /// Create a server-side resource for a client and interface. Returns an object handle, or 0 on failure.
     fn wl_resource_create_server(client_id: u64, iface_idx: u32, version: u32) -> u64 = "vein_wl_resource_create_server"
+    /// Destroy the server resource associated with an object handle.
     fn wl_resource_destroy(obj_id: u64) = "vein_wl_resource_destroy"
+    /// Post a protocol event to an object with wire args and payload.
+    /// Returns 0 on success, -1 for an invalid object or arg count.
     fn wl_post_event(obj_id: u64, opcode: u32, @ptr args: [wl.RawArg], arg_count: u32, @ptr payload: [u8], payload_len: std.ffi.CSize) -> i32 = "vein_wl_post_event"
+    /// Post a protocol error on an object.
     fn wl_post_error(obj_id: u64, code: u32, msg: std.ffi.CStr) = "vein_wl_post_error"
+    /// Post a wl_display no_memory error to a client.
     fn wl_post_no_memory(client_id: u64) = "vein_wl_post_no_memory"
+    /// Return the negotiated resource version for an object, or 0 if unknown.
     fn wl_obj_version(obj_id: u64) -> u32 = "vein_wl_obj_version"
+    /// Return the interface index for an object, or 0xFFFFFFFF if unknown.
     fn wl_obj_iface(obj_id: u64) -> u32 = "vein_wl_obj_iface"
+    /// Return the owning client handle for an object, or 0 if unknown.
     fn wl_obj_client(obj_id: u64) -> u64 = "vein_wl_obj_client"
+    /// Initialize wl_shm support on the display. Returns 0 on success, negative on error.
     fn wl_shm_init(disp_id: u64) -> i32 = "vein_wl_shm_init"
+    /// Copy an SHM buffer into dst and write its geometry/format into out_meta.
+    /// Returns 0 on success or a negative error code (distinct codes for non-SHM, bad geometry,
+    /// insufficient dst capacity, missing mapping, and SIGBUS-guarded fault).
     fn wl_shm_copy_buffer(buffer_obj_id: u64, @ptr mut dst: [u8], dst_cap: std.ffi.CSize, mut out_meta: wl.ShmCopyMeta) -> i32 = "vein_wl_shm_copy_buffer"
+    /// Return the byte size (height * stride) of an SHM buffer, or 0 when the object is
+    /// stale, not an SHM buffer, or has invalid geometry.
     fn wl_shm_buffer_size(buffer_obj_id: u64) -> u32 = "vein_wl_shm_buffer_size"
+    /// Blit source RGBA pixels at (reg_x, reg_y) into an SHM buffer, filling out-of-range pixels
+    /// with opaque black. Returns 0 on success or a negative error code.
     fn wl_shm_write_buffer(buffer_obj_id: u64, @ptr src: [u8], src_len: std.ffi.CSize, src_w: u32, src_h: u32, src_stride: u32, reg_x: i32, reg_y: i32) -> i32 = "vein_wl_shm_write_buffer"
+    /// Create an anonymous memfd seeded with len bytes of data and rewound to offset 0.
+    /// Returns the fd, or -1 on error.
     fn wl_create_memfd_with_bytes(@ptr data: [u8], len: std.ffi.CSize) -> i32 = "vein_wl_create_memfd_with_bytes"
+    /// Close fd when non-negative; no-op otherwise.
     fn wl_close_fd(fd: i32) = "vein_wl_close_fd"
+    /// Run an in-process Wayland wire client over a socketpair for unit tests.
+    /// Returns 0 when the roundtrip passes, negative on the failing step.
     fn test_socketpair_client_run(disp_id: u64, cap_mask: u32) -> i32 = "vein_test_socketpair_client_run"
 }
 
+/// Aggregate capability bundle required by the compositor host.
 pub bundle VeinHost = {
     VeinSys,
     vein.loop.VeinLoopSys,
