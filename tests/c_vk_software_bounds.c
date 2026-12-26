@@ -251,11 +251,12 @@ static void test_frame_and_readback(uint64_t ctx) {
     CHECK(vein_vk_begin_frame(ctx, t1, 0.0f, 0.0f, 0.0f, 1.0f) == -1); // re-entrant begin
     CHECK(vein_vk_draw_solid(ctx, &push) == 0);
 
-    // end_frame currently discards target_id (no active-target match check);
-    // a mismatched target still ends the recorded frame without error.
+    // end_frame validates that target_id matches the frame's active target;
+    // a mismatched target is rejected without ending the recorded frame.
     int32_t sig = -1;
-    CHECK(vein_vk_end_frame(ctx, t2, -1, &sig) == 0);
+    CHECK(vein_vk_end_frame(ctx, t2, -1, &sig) == -1);
     CHECK(sig == -1);
+    CHECK(vein_vk_end_frame(ctx, t1, -1, NULL) == 0);
     CHECK(vein_vk_end_frame(ctx, t1, -1, NULL) == -1); // already ended
     CHECK(vein_vk_draw_solid(ctx, &push) == -1);
     CHECK(vein_vk_capture_and_blur(ctx, t1, 0.0f, 0.0f, 4.0f, 4.0f, 1.0f, 8, 8) == -1);
@@ -297,15 +298,14 @@ int main(void) {
     CHECK(vein_vk_device_name(ctx, tiny, sizeof(tiny)) == 1);
     CHECK(tiny[1] == '\0');
 
-    // create_target validation: invalid dimensions rejected; an invalid
-    // fourcc is currently ignored by the implementation (targets use the
-    // device render-pass format) and must still create/destroy cleanly.
+    // create_target validation: invalid dimensions and unknown fourccs are
+    // rejected instead of silently falling back to the render-pass format.
     CHECK(vein_vk_create_target(ctx, 0, 8, DRM_FORMAT_ARGB8888) == 0u);
     CHECK(vein_vk_create_target(ctx, 8, 0, DRM_FORMAT_ARGB8888) == 0u);
     CHECK(vein_vk_create_target(ctx, -4, 8, DRM_FORMAT_ARGB8888) == 0u);
     CHECK(vein_vk_create_target(ctx, 8, -4, DRM_FORMAT_ARGB8888) == 0u);
     uint64_t bad_target = vein_vk_create_target(ctx, 8, 8, 0xdeadbeefu);
-    CHECK(bad_target != 0u);
+    CHECK(bad_target == 0u);
     if (bad_target != 0u) vein_vk_destroy_target(ctx, bad_target);
 
     test_upload_shm_rejections(ctx);
