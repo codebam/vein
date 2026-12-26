@@ -21,6 +21,8 @@ pub struct WorkspaceGroupItem {
 pub struct WorkspaceState {
     pub next_id: u64
     pub managers: Vec<u64>
+    pub manager_clients: Map<u64, u64>
+    pub handle_clients: Map<u64, u64>
     pub groups: Vec<WorkspaceGroupItem>
     pub workspaces: Vec<WorkspaceItem>
     pub dirty: bool
@@ -30,6 +32,8 @@ pub fn WorkspaceState.new() -> WorkspaceState {
     WorkspaceState {
         next_id: 1u64,
         managers: [],
+        manager_clients: Map.new(),
+        handle_clients: Map.new(),
         groups: [],
         workspaces: [],
         dirty: false,
@@ -70,10 +74,13 @@ pub fn WorkspaceState.create_workspace(mut s: WorkspaceState, group_id: u64, nam
 }
 
 pub fn WorkspaceState.send_snapshot(mut s: WorkspaceState, mgr_obj: u64, client_id: u64) needs { vein.VeinSys } {
+    let snap_groups: Vec<u64> = []
     for gi in 0..s.groups.len() {
         let gh = vein.wl.create_server_resource(client_id, vein.proto.IFACE_EXT_WORKSPACE_GROUP_HANDLE_V1, 1u32)
+        snap_groups.push(gh)
         if gh == 0u64 { continue }
         s.groups[gi].handles.push(gh)
+        s.handle_clients.insert(gh, client_id)
         vein.wl.post_event(mgr_obj, vein.proto.EV_EXT_WORKSPACE_MANAGER_V1_WORKSPACE_GROUP, [vein.wl.RawArg.obj(gh)], [])
         vein.wl.post_event(
             gh,
@@ -81,12 +88,23 @@ pub fn WorkspaceState.send_snapshot(mut s: WorkspaceState, mgr_obj: u64, client_
             [vein.wl.RawArg.uint(vein.proto.ENUM_EXT_WORKSPACE_GROUP_HANDLE_V1_GROUP_CAPABILITIES_CREATE_WORKSPACE)],
             [],
         )
+        if s.groups[gi].output_id != 0u64 {
+            vein.wl.post_event(
+                gh,
+                vein.proto.EV_EXT_WORKSPACE_GROUP_HANDLE_V1_OUTPUT_ENTER,
+                [vein.wl.RawArg.obj(s.groups[gi].output_id)],
+                [],
+            )
+        }
     }
 
+    let snap_workspaces: Vec<u64> = []
     for wi in 0..s.workspaces.len() {
         let wh = vein.wl.create_server_resource(client_id, vein.proto.IFACE_EXT_WORKSPACE_HANDLE_V1, 1u32)
+        snap_workspaces.push(wh)
         if wh == 0u64 { continue }
         s.workspaces[wi].handles.push(wh)
+        s.handle_clients.insert(wh, client_id)
         vein.wl.post_event(mgr_obj, vein.proto.EV_EXT_WORKSPACE_MANAGER_V1_WORKSPACE, [vein.wl.RawArg.obj(wh)], [])
 
         let p_id: Vec<u8> = []
@@ -110,14 +128,77 @@ pub fn WorkspaceState.send_snapshot(mut s: WorkspaceState, mgr_obj: u64, client_
         vein.wl.post_event(wh, vein.proto.EV_EXT_WORKSPACE_HANDLE_V1_CAPABILITIES, [vein.wl.RawArg.uint(caps)], [])
     }
 
+    for gi in 0..s.groups.len() {
+        let gh = snap_groups[gi]
+        if gh == 0u64 { continue }
+        for wi in 0..s.workspaces.len() {
+            if s.workspaces[wi].group_id == s.groups[gi].id {
+                let wh = snap_workspaces[wi]
+                if wh != 0u64 {
+                    vein.wl.post_event(
+                        gh,
+                        vein.proto.EV_EXT_WORKSPACE_GROUP_HANDLE_V1_WORKSPACE_ENTER,
+                        [vein.wl.RawArg.obj(wh)],
+                        [],
+                    )
+                }
+            }
+        }
+    }
+
     vein.wl.post_event(mgr_obj, vein.proto.EV_EXT_WORKSPACE_MANAGER_V1_DONE, [], [])
 }
 
 pub fn WorkspaceState.handle_event(mut s: WorkspaceState, ev: vein.wl.WlEvent) -> bool needs { vein.VeinSys } {
     let r = ev.raw
 
+    if r.kind == vein.wl.EV_CLIENT_DISCONNECT {
+        let cid = r.client_id
+        let keep_managers: Vec<u64> = []
+        for mi in 0..s.managers.len() {
+            let m = s.managers[mi]
+            let mc = (s.manager_clients.get_cloned(m) ?? vein.VeinSys.wl_obj_client(m))
+            if mc == cid {
+                let _ = s.manager_clients.remove(m)
+            } else {
+                keep_managers.push(m)
+            }
+        }
+        s.managers = keep_managers
+
+        for gi in 0..s.groups.len() {
+            let keep: Vec<u64> = []
+            for hi in 0..s.groups[gi].handles.len() {
+                let h = s.groups[gi].handles[hi]
+                let hc = (s.handle_clients.get_cloned(h) ?? vein.VeinSys.wl_obj_client(h))
+                if hc == cid {
+                    let _ = s.handle_clients.remove(h)
+                } else {
+                    keep.push(h)
+                }
+            }
+            s.groups[gi].handles = keep
+        }
+
+        for wi in 0..s.workspaces.len() {
+            let keep: Vec<u64> = []
+            for hi in 0..s.workspaces[wi].handles.len() {
+                let h = s.workspaces[wi].handles[hi]
+                let hc = (s.handle_clients.get_cloned(h) ?? vein.VeinSys.wl_obj_client(h))
+                if hc == cid {
+                    let _ = s.handle_clients.remove(h)
+                } else {
+                    keep.push(h)
+                }
+            }
+            s.workspaces[wi].handles = keep
+        }
+        return false
+    }
+
     if r.kind == vein.wl.EV_GLOBAL_BIND && r.iface_idx == vein.proto.IFACE_EXT_WORKSPACE_MANAGER_V1 {
         s.managers.push(r.obj_id)
+        s.manager_clients.insert(r.obj_id, r.client_id)
         s.send_snapshot(r.obj_id, r.client_id)
         return true
     }
@@ -136,6 +217,7 @@ pub fn WorkspaceState.handle_event(mut s: WorkspaceState, ev: vein.wl.WlEvent) -
             }
         } else if r.opcode == vein.proto.REQ_EXT_WORKSPACE_MANAGER_V1_STOP {
             s.managers.retain { m => m != r.obj_id }
+            let _ = s.manager_clients.remove(r.obj_id)
             vein.wl.post_event(r.obj_id, vein.proto.EV_EXT_WORKSPACE_MANAGER_V1_FINISHED, [], [])
         }
         return true
@@ -152,12 +234,24 @@ pub fn WorkspaceState.handle_event(mut s: WorkspaceState, ev: vein.wl.WlEvent) -
             }
             let _ = s.create_workspace(gid, name, false)
         } else if r.opcode == vein.proto.REQ_EXT_WORKSPACE_GROUP_HANDLE_V1_DESTROY {
+            for gi in 0..s.groups.len() {
+                s.groups[gi].handles.retain { h => h != r.obj_id }
+            }
+            let _ = s.handle_clients.remove(r.obj_id)
             vein.wl.destroy_resource(r.obj_id)
         }
         return true
     }
 
     if r.iface_idx == vein.proto.IFACE_EXT_WORKSPACE_HANDLE_V1 {
+        if r.opcode == vein.proto.REQ_EXT_WORKSPACE_HANDLE_V1_DESTROY {
+            for wi in 0..s.workspaces.len() {
+                s.workspaces[wi].handles.retain { h => h != r.obj_id }
+            }
+            let _ = s.handle_clients.remove(r.obj_id)
+            vein.wl.destroy_resource(r.obj_id)
+            return true
+        }
         for wi in 0..s.workspaces.len() {
             let matched = false
             for h in s.workspaces[wi].handles {
@@ -186,10 +280,14 @@ pub fn WorkspaceState.handle_event(mut s: WorkspaceState, ev: vein.wl.WlEvent) -
                     }
                 }
             } else if r.opcode == vein.proto.REQ_EXT_WORKSPACE_HANDLE_V1_REMOVE {
-                vein.wl.post_event(r.obj_id, vein.proto.EV_EXT_WORKSPACE_HANDLE_V1_REMOVED, [], [])
+                let target_wid = s.workspaces[wi].id
+                let target_handles = s.workspaces[wi].handles.clone()
+                for h in target_handles {
+                    vein.wl.post_event(h, vein.proto.EV_EXT_WORKSPACE_HANDLE_V1_REMOVED, [], [])
+                    let _ = s.handle_clients.remove(h)
+                }
+                s.workspaces.retain { w => w.id != target_wid }
                 s.dirty = true
-            } else if r.opcode == vein.proto.REQ_EXT_WORKSPACE_HANDLE_V1_DESTROY {
-                vein.wl.destroy_resource(r.obj_id)
             }
             return true
         }
