@@ -37,6 +37,7 @@ pub struct ParametricCreator {
     pub max_lum: u32
     pub ref_white: u32
     pub used: bool
+    pub has_luminances: bool
 }
 
 pub struct ColorSurfaceState {
@@ -86,8 +87,7 @@ pub fn ColorState.new() -> ColorState {
 }
 
 pub fn is_supported_matrix(coeff: u32) -> bool {
-    coeff == vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_IDENTITY
-        || coeff == vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_BT601
+    coeff == vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_BT601
         || coeff == vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_BT709
         || coeff == vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_BT2020
 }
@@ -103,10 +103,18 @@ pub fn is_supported_range(range: u32) -> bool {
         || range == vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_RANGE_LIMITED
 }
 
+pub fn is_supported_alpha_mode(mode: u32) -> bool {
+    mode == vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ALPHA_MODE_PREMULTIPLIED_ELECTRICAL
+}
+
+pub fn is_supported_chroma_location(loc: u32) -> bool {
+    loc >= vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_CHROMA_LOCATION_TYPE_0
+        && loc <= vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_CHROMA_LOCATION_TYPE_3
+}
+
 pub fn is_advertised_feature(feat: u32) -> bool {
     feat == vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_PARAMETRIC
         || feat == vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_SET_LUMINANCES
-        || feat == vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_EXTENDED_TARGET_VOLUME
         || feat == vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_WINDOWS_SCRGB
         || feat == vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_WINDOWS_BT2100
 }
@@ -115,12 +123,44 @@ pub fn is_forbidden_feature(feat: u32) -> bool {
     feat == vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_ICC_V2_V4
         || feat == vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_SET_PRIMARIES
         || feat == vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_SET_TF_POWER
+        || feat == vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_SET_MASTERING_DISPLAY_PRIMARIES
+        || feat == vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_EXTENDED_TARGET_VOLUME
+}
+
+pub fn is_supported_tf(tf: u32, version: u32) -> bool {
+    if tf == vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_EXT_LINEAR
+        || tf == vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA22
+        || tf == vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA28
+        || tf == vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ
+        || tf == vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_HLG
+    {
+        return true
+    }
+    if version >= 2u32 {
+        return tf == vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_COMPOUND_POWER_2_4
+    }
+    tf == vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_SRGB
+        || tf == vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_EXT_SRGB
+}
+
+pub fn is_supported_primaries(prim: u32) -> bool {
+    prim == vein.proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_SRGB
+        || prim == vein.proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_BT2020
+        || prim == vein.proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_DISPLAY_P3
+        || prim == vein.proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_ADOBE_RGB
+}
+
+pub fn luminances_are_valid(min_lum_0001: u32, max_lum: u32, ref_white: u32) -> bool {
+    let min_cdm2 = min_lum_0001.to_f64() / 10000.0f64
+    max_lum.to_f64() > min_cdm2 && ref_white.to_f64() > min_cdm2
 }
 
 // Pure check: whether a creator request should be refused with unsupported_feature
 pub fn creator_request_refused(opcode: u32) -> bool {
     opcode == vein.proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_PRIMARIES
         || opcode == vein.proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_TF_POWER
+        || opcode == vein.proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_MASTERING_DISPLAY_PRIMARIES
+        || opcode == vein.proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_MASTERING_LUMINANCE
 }
 
 // Pure check: whether get_information must fail with no_information
@@ -147,61 +187,56 @@ priv fn ColorState.record_error(mut s: ColorState, obj_id: u64, code: u32, msg: 
 }
 
 pub fn ColorState.advertise_manager(obj_id: u64) needs { vein.VeinSys } {
-    let intents: [u32; 3] = [
-        vein.proto.ENUM_WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL,
-        vein.proto.ENUM_WP_COLOR_MANAGER_V1_RENDER_INTENT_RELATIVE,
-        vein.proto.ENUM_WP_COLOR_MANAGER_V1_RENDER_INTENT_ABSOLUTE,
-    ]
-    for it in intents {
-        vein.wl.post_event(obj_id, vein.proto.EV_WP_COLOR_MANAGER_V1_SUPPORTED_INTENT, [vein.wl.RawArg.uint(it)], [])
-    }
-
-    // Advertise ONLY parametric, set_luminances, extended_target_volume, windows_scrgb, windows_bt2100
-    // Intentionally OMIT icc_v2_v4, set_primaries, set_tf_power
-    let feats: [u32; 5] = [
-        vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_PARAMETRIC,
-        vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_SET_LUMINANCES,
-        vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_EXTENDED_TARGET_VOLUME,
-        vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_WINDOWS_SCRGB,
-        vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_WINDOWS_BT2100,
-    ]
-    for f in feats {
-        vein.wl.post_event(obj_id, vein.proto.EV_WP_COLOR_MANAGER_V1_SUPPORTED_FEATURE, [vein.wl.RawArg.uint(f)], [])
-    }
-
     let ver = vein.VeinSys.wl_obj_version(obj_id)
+
+    vein.wl.post_event(
+        obj_id,
+        vein.proto.EV_WP_COLOR_MANAGER_V1_SUPPORTED_INTENT,
+        [vein.wl.RawArg.uint(vein.proto.ENUM_WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL)],
+        [],
+    )
+
+    // Advertise ONLY parametric, set_luminances, windows_scrgb, and windows_bt2100 (v3+).
+    // Intentionally OMIT extended_target_volume, icc_v2_v4, set_primaries, set_tf_power,
+    // set_mastering_display_primaries.
+    vein.wl.post_event(obj_id, vein.proto.EV_WP_COLOR_MANAGER_V1_SUPPORTED_FEATURE, [vein.wl.RawArg.uint(vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_PARAMETRIC)], [])
+    vein.wl.post_event(obj_id, vein.proto.EV_WP_COLOR_MANAGER_V1_SUPPORTED_FEATURE, [vein.wl.RawArg.uint(vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_SET_LUMINANCES)], [])
+    vein.wl.post_event(obj_id, vein.proto.EV_WP_COLOR_MANAGER_V1_SUPPORTED_FEATURE, [vein.wl.RawArg.uint(vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_WINDOWS_SCRGB)], [])
+    if ver >= 3u32 {
+        vein.wl.post_event(obj_id, vein.proto.EV_WP_COLOR_MANAGER_V1_SUPPORTED_FEATURE, [vein.wl.RawArg.uint(vein.proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_WINDOWS_BT2100)], [])
+    }
+
     if ver >= 2u32 {
         let tfs: [u32; 6] = [
-            vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_COMPOUND_POWER_2_4,
             vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_EXT_LINEAR,
             vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA22,
-            vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_BT1886,
+            vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA28,
             vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ,
             vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_HLG,
+            vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_COMPOUND_POWER_2_4,
         ]
         for tf in tfs {
             vein.wl.post_event(obj_id, vein.proto.EV_WP_COLOR_MANAGER_V1_SUPPORTED_TF_NAMED, [vein.wl.RawArg.uint(tf)], [])
         }
     } else {
         let tfs: [u32; 7] = [
-            vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_SRGB,
-            vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_EXT_SRGB,
             vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_EXT_LINEAR,
             vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA22,
-            vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_BT1886,
+            vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA28,
             vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ,
             vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_HLG,
+            vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_SRGB,
+            vein.proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_EXT_SRGB,
         ]
         for tf in tfs {
             vein.wl.post_event(obj_id, vein.proto.EV_WP_COLOR_MANAGER_V1_SUPPORTED_TF_NAMED, [vein.wl.RawArg.uint(tf)], [])
         }
     }
 
-    let prims: [u32; 5] = [
+    let prims: [u32; 4] = [
         vein.proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_SRGB,
         vein.proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_BT2020,
         vein.proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_DISPLAY_P3,
-        vein.proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_DCI_P3,
         vein.proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_ADOBE_RGB,
     ]
     for p in prims {
@@ -218,16 +253,9 @@ pub fn ColorState.advertise_repr_manager(obj_id: u64) needs { vein.VeinSys } {
         [vein.wl.RawArg.uint(vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ALPHA_MODE_PREMULTIPLIED_ELECTRICAL)],
         [],
     )
-    vein.wl.post_event(
-        obj_id,
-        vein.proto.EV_WP_COLOR_REPRESENTATION_MANAGER_V1_SUPPORTED_ALPHA_MODE,
-        [vein.wl.RawArg.uint(vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ALPHA_MODE_STRAIGHT)],
-        [],
-    )
-    let coeffs: [u32; 4] = [
-        vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_IDENTITY,
-        vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_BT601,
+    let coeffs: [u32; 3] = [
         vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_BT709,
+        vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_BT601,
         vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_BT2020,
     ]
     for c in coeffs {
@@ -296,6 +324,13 @@ pub fn ColorState.handle_event(mut s: ColorState, ev: vein.wl.WlEvent) -> bool n
         }
         return false
     }
+    if r.kind == vein.wl.EV_OBJ_DESTROY {
+        if r.iface_idx == vein.proto.IFACE_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1 {
+            s.creators.retain { c => c.obj_id != r.obj_id }
+            return true
+        }
+        return false
+    }
     if r.kind != vein.wl.EV_REQUEST {
         return false
     }
@@ -318,6 +353,7 @@ pub fn ColorState.handle_event(mut s: ColorState, ev: vein.wl.WlEvent) -> bool n
                 max_lum: HDR_TARGET_MAX_CDM2,
                 ref_white: HDR_REF_WHITE_CDM2,
                 used: false,
+                has_luminances: false,
             })
         } else if r.opcode == vein.proto.REQ_WP_COLOR_MANAGER_V1_CREATE_WINDOWS_SCRGB {
             let id = s.next_identity
@@ -391,45 +427,72 @@ pub fn ColorState.handle_event(mut s: ColorState, ev: vein.wl.WlEvent) -> bool n
                         s.record_error(r.obj_id, vein.proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_ALREADY_SET, "tf already set")
                         return true
                     }
-                    s.creators[i].tf_named = r.args[0].u
+                    let tf = r.args[0].u
+                    let ver = vein.VeinSys.wl_obj_version(r.obj_id)
+                    let eff_ver = if ver > 0u32 { ver } else { r.version }
+                    if !is_supported_tf(tf, eff_ver) {
+                        s.record_error(r.obj_id, vein.proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_TF, "unsupported transfer function")
+                        return true
+                    }
+                    s.creators[i].tf_named = tf
                     s.creators[i].has_tf = true
                 } else if r.opcode == vein.proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_PRIMARIES_NAMED {
                     if s.creators[i].has_primaries {
                         s.record_error(r.obj_id, vein.proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_ALREADY_SET, "primaries already set")
                         return true
                     }
-                    s.creators[i].primaries_named = r.args[0].u
+                    let prim = r.args[0].u
+                    if !is_supported_primaries(prim) {
+                        s.record_error(r.obj_id, vein.proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_PRIMARIES_NAMED, "unsupported primaries")
+                        return true
+                    }
+                    s.creators[i].primaries_named = prim
                     s.creators[i].has_primaries = true
                 } else if r.opcode == vein.proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_LUMINANCES {
+                    if s.creators[i].has_luminances {
+                        s.record_error(r.obj_id, vein.proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_ALREADY_SET, "luminances already set")
+                        return true
+                    }
                     let min_l = r.args[0].u
                     let max_l = r.args[1].u
                     let ref_w = r.args[2].u
-                    if max_l <= ref_w && max_l != 0u32 {
+                    if !luminances_are_valid(min_l, max_l, ref_w) {
                         s.record_error(r.obj_id, vein.proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE, "invalid luminance range")
                         return true
                     }
                     s.creators[i].min_lum_0001 = min_l
                     s.creators[i].max_lum = max_l
                     s.creators[i].ref_white = ref_w
+                    s.creators[i].has_luminances = true
                 } else if r.opcode == vein.proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_CREATE {
+                    if s.creators[i].used {
+                        s.record_error(r.obj_id, vein.proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_ALREADY_SET, "creator already used")
+                        return true
+                    }
                     if !s.creators[i].has_tf || !s.creators[i].has_primaries {
                         s.record_error(r.obj_id, vein.proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INCOMPLETE_SET, "missing tf or primaries")
                         return true
                     }
                     let id = s.next_identity
                     s.next_identity += 1u32
+                    let prim = s.creators[i].primaries_named
+                    let tf = s.creators[i].tf_named
+                    let min_l = s.creators[i].min_lum_0001
+                    let max_l = s.creators[i].max_lum
+                    let ref_w = s.creators[i].ref_white
                     s.descriptions.push(ImageDescription {
                         obj_id: r.new_obj_id,
                         kind: .Parametric,
                         identity: id,
-                        primaries_named: s.creators[i].primaries_named,
-                        tf_named: s.creators[i].tf_named,
-                        min_lum_0001: s.creators[i].min_lum_0001,
-                        max_lum: s.creators[i].max_lum,
-                        ref_white: s.creators[i].ref_white,
+                        primaries_named: prim,
+                        tf_named: tf,
+                        min_lum_0001: min_l,
+                        max_lum: max_l,
+                        ref_white: ref_w,
                         ready: true,
                     })
                     s.creators[i].used = true
+                    s.creators.retain { c => c.obj_id != r.obj_id }
                     s.emit_ready(r.new_obj_id, id)
                     vein.wl.destroy_resource(r.obj_id)
                 }
@@ -500,10 +563,35 @@ pub fn ColorState.handle_event(mut s: ColorState, ev: vein.wl.WlEvent) -> bool n
 
     if r.iface_idx == vein.proto.IFACE_WP_COLOR_MANAGEMENT_SURFACE_V1 {
         if r.opcode == vein.proto.REQ_WP_COLOR_MANAGEMENT_SURFACE_V1_SET_IMAGE_DESCRIPTION {
+            let desc_id = r.args[0].obj_id
+            let intent = r.args[1].u
+            if intent != vein.proto.ENUM_WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL {
+                s.record_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_COLOR_MANAGEMENT_SURFACE_V1_ERROR_RENDER_INTENT,
+                    "only perceptual render intent is supported",
+                )
+                return true
+            }
+            let found_desc = false
+            for d in s.descriptions {
+                if d.obj_id == desc_id && d.ready {
+                    found_desc = true
+                    break
+                }
+            }
+            if !found_desc {
+                s.record_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_COLOR_MANAGEMENT_SURFACE_V1_ERROR_IMAGE_DESCRIPTION,
+                    "image description is not ready or invalid",
+                )
+                return true
+            }
             for i in 0..s.surfaces.len() {
                 if s.surfaces[i].obj_id == r.obj_id {
-                    s.surfaces[i].desc_obj_id = r.args[0].obj_id
-                    s.surfaces[i].render_intent = r.args[1].u
+                    s.surfaces[i].desc_obj_id = desc_id
+                    s.surfaces[i].render_intent = intent
                 }
             }
         } else if r.opcode == vein.proto.REQ_WP_COLOR_MANAGEMENT_SURFACE_V1_UNSET_IMAGE_DESCRIPTION {
@@ -536,8 +624,8 @@ pub fn ColorState.handle_event(mut s: ColorState, ev: vein.wl.WlEvent) -> bool n
                 obj_id: r.new_obj_id,
                 surface_id: surf_id,
                 alpha_mode: vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ALPHA_MODE_PREMULTIPLIED_ELECTRICAL,
-                coefficients: vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_IDENTITY,
-                range: vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_RANGE_FULL,
+                coefficients: 0u32,
+                range: 0u32,
                 chroma_location: 0u32,
                 has_coefficients: false,
             })
@@ -567,14 +655,23 @@ pub fn ColorState.handle_event(mut s: ColorState, ev: vein.wl.WlEvent) -> bool n
                 }
             }
         } else if r.opcode == vein.proto.REQ_WP_COLOR_REPRESENTATION_SURFACE_V1_SET_ALPHA_MODE {
+            let mode = r.args[0].u
+            if !is_supported_alpha_mode(mode) {
+                s.record_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ERROR_ALPHA_MODE,
+                    "unsupported alpha mode",
+                )
+                return true
+            }
             for i in 0..s.repr_surfaces.len() {
                 if s.repr_surfaces[i].obj_id == r.obj_id {
-                    s.repr_surfaces[i].alpha_mode = r.args[0].u
+                    s.repr_surfaces[i].alpha_mode = mode
                 }
             }
         } else if r.opcode == vein.proto.REQ_WP_COLOR_REPRESENTATION_SURFACE_V1_SET_CHROMA_LOCATION {
             let loc = r.args[0].u
-            if loc > vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_CHROMA_LOCATION_TYPE_3 {
+            if !is_supported_chroma_location(loc) {
                 s.record_error(
                     r.obj_id,
                     vein.proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ERROR_CHROMA_LOCATION,
