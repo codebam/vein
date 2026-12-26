@@ -1,22 +1,70 @@
 namespace vein.compositor
 
+@derive(Copy, Show)
+pub struct SinglePixelF32 {
+    pub r_f32: f32
+    pub g_f32: f32
+    pub b_f32: f32
+    pub a_f32: f32
+}
+
+pub fn SinglePixelF32.from_u32(c: SinglePixelColor) -> SinglePixelF32 {
+    let inv = 4294967295.0f64
+    SinglePixelF32 {
+        r_f32: (c.r.to_f64() / inv).to_f32(),
+        g_f32: (c.g.to_f64() / inv).to_f32(),
+        b_f32: (c.b.to_f64() / inv).to_f32(),
+        a_f32: (c.a.to_f64() / inv).to_f32(),
+    }
+}
+
 /// Tracks wl_buffer objects created via wp_single_pixel_buffer_manager_v1.
+@derive(std.Default)
 pub struct SinglePixelManager {
     pub buffers: Map<u64, SinglePixelColor>
+    pub buffers_f32: Map<u64, SinglePixelF32>
 }
 
 pub fn SinglePixelManager.new() -> SinglePixelManager {
-    SinglePixelManager {
-        buffers: Map.new(),
-    }
+    std.Default.default()
 }
 
 pub fn SinglePixelManager.get_color(m: SinglePixelManager, buf_obj_id: u64) -> Option<SinglePixelColor> {
     m.buffers.get_cloned(buf_obj_id)
 }
 
+pub fn SinglePixelManager.get_color_f32(m: SinglePixelManager, buf_obj_id: u64) -> Option<SinglePixelF32> {
+    if m.buffers_f32.get_cloned(buf_obj_id) is .Some(f) {
+        return .Some(f)
+    }
+    if m.buffers.get_cloned(buf_obj_id) is .Some(c) {
+        return .Some(SinglePixelF32.from_u32(c))
+    }
+    .None
+}
+
+pub fn SinglePixelManager.get_rgba_f32(m: SinglePixelManager, buf_obj_id: u64) -> Option<(f32, f32, f32, f32)> {
+    if m.get_color_f32(buf_obj_id) is .Some(f) {
+        return .Some((f.r_f32, f.g_f32, f.b_f32, f.a_f32))
+    }
+    .None
+}
+
+pub fn SinglePixelManager.get_rgba8(m: SinglePixelManager, buf_obj_id: u64) -> Option<(u8, u8, u8, u8)> {
+    if m.buffers.get_cloned(buf_obj_id) is .Some(c) {
+        return .Some((
+            (c.r >> 24u32).to_u8(),
+            (c.g >> 24u32).to_u8(),
+            (c.b >> 24u32).to_u8(),
+            (c.a >> 24u32).to_u8(),
+        ))
+    }
+    .None
+}
+
 pub fn SinglePixelManager.remove_buffer(mut m: SinglePixelManager, buf_obj_id: u64) {
     let _ = m.buffers.remove(buf_obj_id)
+    let _ = m.buffers_f32.remove(buf_obj_id)
 }
 
 pub fn SinglePixelManager.handle_request(mut m: SinglePixelManager, ev: vein.wl.WlEvent) -> bool {
@@ -35,6 +83,7 @@ pub fn SinglePixelManager.handle_request(mut m: SinglePixelManager, ev: vein.wl.
                 b: r.args[3].u,
                 a: r.args[4].u,
             }
+            m.buffers_f32.insert(r.new_obj_id, SinglePixelF32.from_u32(color))
             m.buffers.insert(r.new_obj_id, color)
         }
         return true

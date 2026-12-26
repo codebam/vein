@@ -61,12 +61,12 @@ pub fn DmabufFeedback.build_default(main_device: u64, formats: [FormatModifier])
             .NativeScanout,
             main_device,
             vein.proto.ENUM_ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SCANOUT,
-            all_indices.clone(),
+            all_indices,
         ))
         tranches.push(FeedbackTranche.new(
             .NativeSampling,
             main_device,
-            vein.proto.ENUM_ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SAMPLING,
+            0u32,
             all_indices,
         ))
     }
@@ -76,6 +76,67 @@ pub fn DmabufFeedback.build_default(main_device: u64, formats: [FormatModifier])
             main_device,
             0u32,
             linear_indices,
+        ))
+    }
+
+    DmabufFeedback {
+        main_device,
+        table: move table,
+        tranches: move tranches,
+    }
+}
+
+/// Build per-output feedback intersecting primary plane scanout pairs with renderer pairs.
+/// Matching pairs go into a SCANOUT tranche; remaining renderer pairs go into a sampling tranche.
+pub fn DmabufFeedback.build_for_output(
+    main_device: u64,
+    render_pairs: [FormatModifier],
+    primary_plane_pairs: [FormatModifier],
+) -> DmabufFeedback {
+    let table: Vec<FormatTableEntry> = []
+    let scanout_indices: Vec<u16> = []
+    let sampling_indices: Vec<u16> = []
+
+    for fm in render_pairs {
+        let dup = for existing in table {
+            if existing.fourcc == fm.fourcc && existing.modifier == fm.modifier {
+                break true
+            }
+        } else {
+            false
+        }
+        if dup { continue }
+        let idx = table.len().to_u16()
+        table.push(FormatTableEntry { fourcc: fm.fourcc, modifier: fm.modifier })
+        let can_scanout = for pm in primary_plane_pairs {
+            if pm.fourcc == fm.fourcc && pm.modifier == fm.modifier {
+                break true
+            }
+        } else {
+            false
+        }
+        if can_scanout {
+            scanout_indices.push(idx)
+        } else {
+            sampling_indices.push(idx)
+        }
+    }
+
+    let tranches: Vec<FeedbackTranche> = []
+    if !scanout_indices.is_empty() {
+        tranches.push(FeedbackTranche.new(
+            .NativeScanout,
+            main_device,
+            vein.proto.ENUM_ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SCANOUT,
+            scanout_indices,
+        ))
+    }
+    if !sampling_indices.is_empty() {
+        tranches.push(FeedbackTranche.new(
+            .NativeSampling,
+            main_device,
+            0u32,
+            sampling_indices,
         ))
     }
 
