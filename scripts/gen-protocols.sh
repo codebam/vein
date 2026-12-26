@@ -5,7 +5,35 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_H="$ROOT/pkg/vein/c/vein_wl_protocols.gen.h"
 OUT_C="$ROOT/pkg/vein/c/vein_wl_protocols.gen.c"
 OUT_BLOOD="$ROOT/pkg/vein/proto/protocols.gen.blood"
-mkdir -p "$ROOT/pkg/vein/proto"
+
+usage() {
+  cat <<'EOF'
+usage: scripts/gen-protocols.sh [--check]
+
+Regenerate the committed Wayland protocol bindings.
+
+  --check   generate into a temporary directory, verify two consecutive runs
+            are byte-identical, and diff against the committed generated files
+            without modifying build/ or the committed outputs.
+EOF
+}
+
+CHECK=0
+case "${1:-}" in
+  "") ;;
+  --check) CHECK=1 ;;
+  -h|--help) usage; exit 0 ;;
+  *)
+    echo "error: unknown argument: $1" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
+if [ "$#" -gt 1 ]; then
+  echo "error: too many arguments" >&2
+  usage >&2
+  exit 2
+fi
 
 if [ -z "${WAYLAND_XML:-}" ] || [ -z "${WAYLAND_PROTOCOLS_DIR:-}" ]; then
   echo "error: WAYLAND_XML and WAYLAND_PROTOCOLS_DIR must be set (run inside nix develop)" >&2
@@ -72,6 +100,88 @@ XMLS=(
   "$ROOT/protocols/wlr-virtual-pointer-unstable-v1.xml"
 )
 
-mkdir -p "$ROOT/build"
-blood build vein.scanner.main -o "$ROOT/build/vein-scanner"
-"$ROOT/build/vein-scanner" "$OUT_H" "$OUT_C" "$OUT_BLOOD" "${XMLS[@]}"
+# Fail before building the scanner if any input XML is absent.
+missing=0
+for xml in "${XMLS[@]}"; do
+  if [ ! -f "$xml" ]; then
+    echo "error: missing protocol XML: $xml" >&2
+    missing=1
+  fi
+done
+if [ "$missing" -ne 0 ]; then
+  echo "error: refusing to invoke vein-scanner with missing protocol XML inputs" >&2
+  exit 1
+fi
+
+TMP_DIR=""
+cleanup() {
+  if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
+    rm -rf -- "$TMP_DIR"
+  fi
+}
+trap cleanup EXIT
+
+if [ "$CHECK" -eq 1 ]; then
+  TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vein-gen-protocols.XXXXXX")"
+  SCANNER="$TMP_DIR/vein-scanner"
+else
+  mkdir -p "$ROOT/build"
+  SCANNER="$ROOT/build/vein-scanner"
+fi
+
+blood build vein.scanner.main -o "$SCANNER"
+
+if [ "$CHECK" -eq 0 ]; then
+  mkdir -p "$ROOT/pkg/vein/proto"
+  "$SCANNER" "$OUT_H" "$OUT_C" "$OUT_BLOOD" "${XMLS[@]}"
+  exit 0
+fi
+
+mkdir -p "$TMP_DIR/run1" "$TMP_DIR/run2"
+"$SCANNER" \
+  "$TMP_DIR/run1/vein_wl_protocols.gen.h" \
+  "$TMP_DIR/run1/vein_wl_protocols.gen.c" \
+  "$TMP_DIR/run1/protocols.gen.blood" \
+  "${XMLS[@]}"
+"$SCANNER" \
+  "$TMP_DIR/run2/vein_wl_protocols.gen.h" \
+  "$TMP_DIR/run2/vein_wl_protocols.gen.c" \
+  "$TMP_DIR/run2/protocols.gen.blood" \
+  "${XMLS[@]}"
+
+failed=0
+
+for rel in vein_wl_protocols.gen.h vein_wl_protocols.gen.c protocols.gen.blood; do
+  if ! cmp -s "$TMP_DIR/run1/$rel" "$TMP_DIR/run2/$rel"; then
+    echo "error: non-deterministic scanner output between two runs: $rel" >&2
+    diff -u "$TMP_DIR/run1/$rel" "$TMP_DIR/run2/$rel" >&2 || true
+    failed=1
+  fi
+done
+
+diff_committed() {
+  local committed="$1"
+  local generated="$2"
+  local label="$3"
+  if [ ! -f "$committed" ]; then
+    echo "error: committed generated file is missing: $label" >&2
+    failed=1
+    return
+  fi
+  if ! cmp -s "$committed" "$generated"; then
+    echo "error: committed $label is out of date" >&2
+    diff -u "$committed" "$generated" >&2 || true
+    failed=1
+  fi
+}
+
+diff_committed "$OUT_H" "$TMP_DIR/run1/vein_wl_protocols.gen.h" "pkg/vein/c/vein_wl_protocols.gen.h"
+diff_committed "$OUT_C" "$TMP_DIR/run1/vein_wl_protocols.gen.c" "pkg/vein/c/vein_wl_protocols.gen.c"
+diff_committed "$OUT_BLOOD" "$TMP_DIR/run1/protocols.gen.blood" "pkg/vein/proto/protocols.gen.blood"
+
+if [ "$failed" -ne 0 ]; then
+  echo "error: protocol bindings are out of date or non-deterministic (run scripts/gen-protocols.sh to regenerate)" >&2
+  exit 1
+fi
+
+echo "ok: protocol bindings are up to date and deterministic"
