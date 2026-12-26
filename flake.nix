@@ -163,14 +163,14 @@
             rm -f package.lock
             blood pkg lock
             blood check --all-errors
-            blood build vein.scanner.main -o vein-scanner 2>/dev/null || true
+            blood build vein.scanner.main -o vein-scanner
             runHook postBuild
           '';
           installPhase = ''
             runHook preInstall
             mkdir -p $out/share/vein $out/bin
             cp -r pkg/vein LICENSE $out/share/vein/
-            [ -x vein-scanner ] && install -m755 vein-scanner $out/bin/vein-scanner || true
+            install -m755 vein-scanner $out/bin/vein-scanner
             runHook postInstall
           '';
         };
