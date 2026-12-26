@@ -11,7 +11,7 @@ test "edge emit header and zero-message interface" {
 
     let c_src = emit_c_source(ifaces.view_of())?
     assert c_src.contains("static const struct wl_interface vein_iface_wl_empty;\n")
-    assert c_src.contains("static const struct wl_interface * const vein_types_wl_empty[] = {\n    NULL,\n};\n")
+    assert c_src.contains("static const struct wl_interface *vein_types_wl_empty[] = {\n    NULL,\n};\n")
     assert !c_src.contains("vein_reqs_wl_empty")
     assert !c_src.contains("vein_req_meta_wl_empty")
     assert !c_src.contains("vein_evs_wl_empty")
@@ -71,7 +71,7 @@ test "edge events with since greater than one and slot offsets" {
     assert hdr.contains("#define VEIN_WL_IFACE_COUNT 1u")
     assert hdr.contains("#define VEIN_IFACE_wl_evs 0u")
     let c_src = emit_c_source(ifaces.view_of())?
-    assert c_src.contains("static const struct wl_interface * const vein_types_wl_evs[] = {\n    NULL,\n    NULL,\n    NULL,\n    NULL,\n};\n")
+    assert c_src.contains("static const struct wl_interface *vein_types_wl_evs[] = {\n    NULL,\n    NULL,\n    NULL,\n    NULL,\n};\n")
     assert c_src.contains("    { \"start\", \"u\", vein_types_wl_evs + 0 },\n")
     assert c_src.contains("static const struct wl_message vein_evs_wl_evs[] = {\n    { \"ev_v3\", \"3us\", vein_types_wl_evs + 1 },\n    { \"ev_plain\", \"h\", vein_types_wl_evs + 3 },\n};\n")
     assert c_src.contains("    { &vein_iface_wl_evs, vein_req_meta_wl_evs, 1u, 2u, 2u },\n")
@@ -108,7 +108,7 @@ test "edge allow-null only prefixes string and object signatures" {
     assert hdr.contains("#define VEIN_IFACE_wl_target 1u")
     let c_src = emit_c_source(ifaces.view_of())?
     assert c_src.contains("    { \"nulls\", \"?s?oiusofahn\", vein_types_wl_nulls + 0 },\n")
-    assert c_src.contains("static const struct wl_interface * const vein_types_wl_nulls[] = {\n    NULL,\n    &vein_iface_wl_target,\n    NULL,\n    NULL,\n    NULL,\n    &vein_iface_wl_target,\n    NULL,\n    NULL,\n    NULL,\n    &vein_iface_wl_target,\n};\n")
+    assert c_src.contains("static const struct wl_interface *vein_types_wl_nulls[] = {\n    NULL,\n    &vein_iface_wl_target,\n    NULL,\n    NULL,\n    NULL,\n    &vein_iface_wl_target,\n    NULL,\n    NULL,\n    NULL,\n    &vein_iface_wl_target,\n};\n")
     assert c_src.contains("    { 0, 9, 1, 0 },\n")
     assert c_src.contains("    { &vein_iface_wl_target, NULL, 0u, 0u, 1u },\n")
     let b_src = emit_blood_protocols(ifaces.view_of())
@@ -145,7 +145,7 @@ test "edge multiple enums emit ordered blood constants" {
     let hdr = emit_c_header(ifaces.view_of())
     assert hdr.contains("#define VEIN_IFACE_wl_enums 0u")
     let c_src = emit_c_source(ifaces.view_of())?
-    assert c_src.contains("static const struct wl_interface * const vein_types_wl_enums[] = {\n    NULL,\n};\n")
+    assert c_src.contains("static const struct wl_interface *vein_types_wl_enums[] = {\n    NULL,\n};\n")
 }
 
 test "edge untyped new_id emits sun and bind metadata" {
@@ -167,7 +167,7 @@ test "edge untyped new_id emits sun and bind metadata" {
     assert hdr.contains("#define VEIN_WL_IFACE_COUNT 1u")
     assert hdr.contains("#define VEIN_IFACE_wl_bind 0u")
     let c_src = emit_c_source(ifaces.view_of())?
-    assert c_src.contains("static const struct wl_interface * const vein_types_wl_bind[] = {\n    NULL,\n    NULL, NULL, NULL,\n    NULL, NULL, NULL,\n};\n")
+    assert c_src.contains("static const struct wl_interface *vein_types_wl_bind[] = {\n    NULL,\n    NULL, NULL, NULL,\n    NULL, NULL, NULL,\n};\n")
     assert c_src.contains("static const struct wl_message vein_reqs_wl_bind[] = {\n    { \"create\", \"usun\", vein_types_wl_bind + 0 },\n    { \"make_any\", \"sun\", vein_types_wl_bind + 4 },\n};\n")
     assert c_src.contains("static const VeinWlReqMeta vein_req_meta_wl_bind[] = {\n    { 0, 1, -1, 1 },\n    { 0, 0, -1, 1 },\n};\n")
     assert c_src.contains("static const struct wl_interface vein_iface_wl_bind = {\n    \"wl_bind\", 1, 2, vein_reqs_wl_bind, 0, NULL,\n};")
@@ -220,7 +220,7 @@ test "edge cross-interface refs resolve known and reject unresolved" {
     assert !hdr.contains("VEIN_IFACE_wl_missing")
 
     let c_src = emit_c_source(ifaces.view_of())?
-    assert c_src.contains("static const struct wl_interface * const vein_types_wl_parent[] = {\n    &vein_iface_wl_child,\n    &vein_iface_wl_child,\n    &vein_iface_wl_sink,\n    &vein_iface_wl_sink,\n    &vein_iface_wl_child,\n    &vein_iface_wl_sink,\n    &vein_iface_wl_sink,\n};\n")
+    assert c_src.contains("static const struct wl_interface *vein_types_wl_parent[] = {\n    &vein_iface_wl_child,\n    &vein_iface_wl_child,\n    &vein_iface_wl_sink,\n    &vein_iface_wl_sink,\n    &vein_iface_wl_child,\n    &vein_iface_wl_sink,\n    &vein_iface_wl_sink,\n};\n")
     assert c_src.contains("static const struct wl_message vein_reqs_wl_parent[] = {\n    { \"attach_child\", \"on\", vein_types_wl_parent + 0 },\n    { \"attach_sink\", \"on\", vein_types_wl_parent + 2 },\n};\n")
     assert c_src.contains("static const VeinWlReqMeta vein_req_meta_wl_parent[] = {\n    { 0, 1, 1, 0 },\n    { 0, 1, 2, 0 },\n};\n")
     assert c_src.contains("static const struct wl_message vein_evs_wl_parent[] = {\n    { \"child_changed\", \"on\", vein_types_wl_parent + 4 },\n    { \"sink_ev\", \"o\", vein_types_wl_parent + 6 },\n};\n")

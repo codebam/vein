@@ -179,7 +179,7 @@ static const struct wl_interface vein_iface_zwlr_screencopy_frame_v1;
 static const struct wl_interface vein_iface_zwlr_virtual_pointer_v1;
 static const struct wl_interface vein_iface_zwlr_virtual_pointer_manager_v1;
 
-static const struct wl_interface * const vein_types_wl_display[] = {
+static const struct wl_interface *vein_types_wl_display[] = {
     &vein_iface_wl_callback,
     &vein_iface_wl_registry,
     NULL,
@@ -206,7 +206,7 @@ static const struct wl_interface vein_iface_wl_display = {
     "wl_display", 1, 2, vein_reqs_wl_display, 2, vein_evs_wl_display,
 };
 
-static const struct wl_interface * const vein_types_wl_registry[] = {
+static const struct wl_interface *vein_types_wl_registry[] = {
     NULL,
     NULL, NULL, NULL,
     NULL,
@@ -231,7 +231,7 @@ static const struct wl_interface vein_iface_wl_registry = {
     "wl_registry", 1, 1, vein_reqs_wl_registry, 2, vein_evs_wl_registry,
 };
 
-static const struct wl_interface * const vein_types_wl_callback[] = {
+static const struct wl_interface *vein_types_wl_callback[] = {
     NULL,
 };
 
@@ -243,7 +243,7 @@ static const struct wl_interface vein_iface_wl_callback = {
     "wl_callback", 1, 0, NULL, 1, vein_evs_wl_callback,
 };
 
-static const struct wl_interface * const vein_types_wl_compositor[] = {
+static const struct wl_interface *vein_types_wl_compositor[] = {
     &vein_iface_wl_surface,
     &vein_iface_wl_region,
 };
@@ -263,7 +263,7 @@ static const struct wl_interface vein_iface_wl_compositor = {
     "wl_compositor", 7, 3, vein_reqs_wl_compositor, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wl_shm_pool[] = {
+static const struct wl_interface *vein_types_wl_shm_pool[] = {
     &vein_iface_wl_buffer,
     NULL,
     NULL,
@@ -288,7 +288,7 @@ static const struct wl_interface vein_iface_wl_shm_pool = {
     "wl_shm_pool", 3, 3, vein_reqs_wl_shm_pool, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wl_shm[] = {
+static const struct wl_interface *vein_types_wl_shm[] = {
     &vein_iface_wl_shm_pool,
     NULL,
     NULL,
@@ -312,7 +312,7 @@ static const struct wl_interface vein_iface_wl_shm = {
     "wl_shm", 3, 2, vein_reqs_wl_shm, 1, vein_evs_wl_shm,
 };
 
-static const struct wl_interface * const vein_types_wl_buffer[] = {
+static const struct wl_interface *vein_types_wl_buffer[] = {
     NULL,
 };
 
@@ -331,7 +331,7 @@ static const struct wl_interface vein_iface_wl_buffer = {
     "wl_buffer", 1, 1, vein_reqs_wl_buffer, 1, vein_evs_wl_buffer,
 };
 
-static const struct wl_interface * const vein_types_wl_data_offer[] = {
+static const struct wl_interface *vein_types_wl_data_offer[] = {
     NULL,
     NULL,
     NULL,
@@ -368,7 +368,7 @@ static const struct wl_interface vein_iface_wl_data_offer = {
     "wl_data_offer", 4, 5, vein_reqs_wl_data_offer, 3, vein_evs_wl_data_offer,
 };
 
-static const struct wl_interface * const vein_types_wl_data_source[] = {
+static const struct wl_interface *vein_types_wl_data_source[] = {
     NULL,
     NULL,
     NULL,
@@ -401,7 +401,7 @@ static const struct wl_interface vein_iface_wl_data_source = {
     "wl_data_source", 4, 3, vein_reqs_wl_data_source, 6, vein_evs_wl_data_source,
 };
 
-static const struct wl_interface * const vein_types_wl_data_device[] = {
+static const struct wl_interface *vein_types_wl_data_device[] = {
     &vein_iface_wl_data_source,
     &vein_iface_wl_surface,
     &vein_iface_wl_surface,
@@ -444,7 +444,7 @@ static const struct wl_interface vein_iface_wl_data_device = {
     "wl_data_device", 4, 3, vein_reqs_wl_data_device, 6, vein_evs_wl_data_device,
 };
 
-static const struct wl_interface * const vein_types_wl_data_device_manager[] = {
+static const struct wl_interface *vein_types_wl_data_device_manager[] = {
     &vein_iface_wl_data_source,
     &vein_iface_wl_data_device,
     &vein_iface_wl_seat,
@@ -465,7 +465,7 @@ static const struct wl_interface vein_iface_wl_data_device_manager = {
     "wl_data_device_manager", 4, 3, vein_reqs_wl_data_device_manager, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wl_shell[] = {
+static const struct wl_interface *vein_types_wl_shell[] = {
     &vein_iface_wl_shell_surface,
     &vein_iface_wl_surface,
 };
@@ -481,7 +481,7 @@ static const struct wl_interface vein_iface_wl_shell = {
     "wl_shell", 1, 1, vein_reqs_wl_shell, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wl_shell_surface[] = {
+static const struct wl_interface *vein_types_wl_shell_surface[] = {
     NULL,
     &vein_iface_wl_seat,
     NULL,
@@ -545,7 +545,7 @@ static const struct wl_interface vein_iface_wl_shell_surface = {
     "wl_shell_surface", 1, 10, vein_reqs_wl_shell_surface, 3, vein_evs_wl_shell_surface,
 };
 
-static const struct wl_interface * const vein_types_wl_surface[] = {
+static const struct wl_interface *vein_types_wl_surface[] = {
     &vein_iface_wl_buffer,
     NULL,
     NULL,
@@ -611,7 +611,7 @@ static const struct wl_interface vein_iface_wl_surface = {
     "wl_surface", 7, 12, vein_reqs_wl_surface, 4, vein_evs_wl_surface,
 };
 
-static const struct wl_interface * const vein_types_wl_seat[] = {
+static const struct wl_interface *vein_types_wl_seat[] = {
     &vein_iface_wl_pointer,
     &vein_iface_wl_keyboard,
     &vein_iface_wl_touch,
@@ -641,7 +641,7 @@ static const struct wl_interface vein_iface_wl_seat = {
     "wl_seat", 11, 4, vein_reqs_wl_seat, 2, vein_evs_wl_seat,
 };
 
-static const struct wl_interface * const vein_types_wl_pointer[] = {
+static const struct wl_interface *vein_types_wl_pointer[] = {
     NULL,
     &vein_iface_wl_surface,
     NULL,
@@ -703,7 +703,7 @@ static const struct wl_interface vein_iface_wl_pointer = {
     "wl_pointer", 11, 2, vein_reqs_wl_pointer, 12, vein_evs_wl_pointer,
 };
 
-static const struct wl_interface * const vein_types_wl_keyboard[] = {
+static const struct wl_interface *vein_types_wl_keyboard[] = {
     NULL,
     NULL,
     NULL,
@@ -745,7 +745,7 @@ static const struct wl_interface vein_iface_wl_keyboard = {
     "wl_keyboard", 11, 1, vein_reqs_wl_keyboard, 6, vein_evs_wl_keyboard,
 };
 
-static const struct wl_interface * const vein_types_wl_touch[] = {
+static const struct wl_interface *vein_types_wl_touch[] = {
     NULL,
     NULL,
     &vein_iface_wl_surface,
@@ -787,7 +787,7 @@ static const struct wl_interface vein_iface_wl_touch = {
     "wl_touch", 11, 1, vein_reqs_wl_touch, 7, vein_evs_wl_touch,
 };
 
-static const struct wl_interface * const vein_types_wl_output[] = {
+static const struct wl_interface *vein_types_wl_output[] = {
     NULL,
     NULL,
     NULL,
@@ -825,7 +825,7 @@ static const struct wl_interface vein_iface_wl_output = {
     "wl_output", 4, 1, vein_reqs_wl_output, 6, vein_evs_wl_output,
 };
 
-static const struct wl_interface * const vein_types_wl_region[] = {
+static const struct wl_interface *vein_types_wl_region[] = {
     NULL,
     NULL,
     NULL,
@@ -851,7 +851,7 @@ static const struct wl_interface vein_iface_wl_region = {
     "wl_region", 7, 3, vein_reqs_wl_region, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wl_subcompositor[] = {
+static const struct wl_interface *vein_types_wl_subcompositor[] = {
     &vein_iface_wl_subsurface,
     &vein_iface_wl_surface,
     &vein_iface_wl_surface,
@@ -870,7 +870,7 @@ static const struct wl_interface vein_iface_wl_subcompositor = {
     "wl_subcompositor", 1, 2, vein_reqs_wl_subcompositor, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wl_subsurface[] = {
+static const struct wl_interface *vein_types_wl_subsurface[] = {
     NULL,
     NULL,
     &vein_iface_wl_surface,
@@ -898,7 +898,7 @@ static const struct wl_interface vein_iface_wl_subsurface = {
     "wl_subsurface", 1, 6, vein_reqs_wl_subsurface, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wl_fixes[] = {
+static const struct wl_interface *vein_types_wl_fixes[] = {
     &vein_iface_wl_registry,
     &vein_iface_wl_registry,
     NULL,
@@ -919,7 +919,7 @@ static const struct wl_interface vein_iface_wl_fixes = {
     "wl_fixes", 2, 3, vein_reqs_wl_fixes, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwp_linux_dmabuf_v1[] = {
+static const struct wl_interface *vein_types_zwp_linux_dmabuf_v1[] = {
     &vein_iface_zwp_linux_buffer_params_v1,
     &vein_iface_zwp_linux_dmabuf_feedback_v1,
     &vein_iface_zwp_linux_dmabuf_feedback_v1,
@@ -952,7 +952,7 @@ static const struct wl_interface vein_iface_zwp_linux_dmabuf_v1 = {
     "zwp_linux_dmabuf_v1", 6, 4, vein_reqs_zwp_linux_dmabuf_v1, 2, vein_evs_zwp_linux_dmabuf_v1,
 };
 
-static const struct wl_interface * const vein_types_zwp_linux_buffer_params_v1[] = {
+static const struct wl_interface *vein_types_zwp_linux_buffer_params_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -996,7 +996,7 @@ static const struct wl_interface vein_iface_zwp_linux_buffer_params_v1 = {
     "zwp_linux_buffer_params_v1", 6, 5, vein_reqs_zwp_linux_buffer_params_v1, 2, vein_evs_zwp_linux_buffer_params_v1,
 };
 
-static const struct wl_interface * const vein_types_zwp_linux_dmabuf_feedback_v1[] = {
+static const struct wl_interface *vein_types_zwp_linux_dmabuf_feedback_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -1026,7 +1026,7 @@ static const struct wl_interface vein_iface_zwp_linux_dmabuf_feedback_v1 = {
     "zwp_linux_dmabuf_feedback_v1", 6, 1, vein_reqs_zwp_linux_dmabuf_feedback_v1, 7, vein_evs_zwp_linux_dmabuf_feedback_v1,
 };
 
-static const struct wl_interface * const vein_types_wp_presentation[] = {
+static const struct wl_interface *vein_types_wp_presentation[] = {
     &vein_iface_wl_surface,
     &vein_iface_wp_presentation_feedback,
     NULL,
@@ -1049,7 +1049,7 @@ static const struct wl_interface vein_iface_wp_presentation = {
     "wp_presentation", 3, 2, vein_reqs_wp_presentation, 1, vein_evs_wp_presentation,
 };
 
-static const struct wl_interface * const vein_types_wp_presentation_feedback[] = {
+static const struct wl_interface *vein_types_wp_presentation_feedback[] = {
     &vein_iface_wl_output,
     NULL,
     NULL,
@@ -1070,7 +1070,7 @@ static const struct wl_interface vein_iface_wp_presentation_feedback = {
     "wp_presentation_feedback", 3, 0, NULL, 3, vein_evs_wp_presentation_feedback,
 };
 
-static const struct wl_interface * const vein_types_zwp_tablet_manager_v2[] = {
+static const struct wl_interface *vein_types_zwp_tablet_manager_v2[] = {
     &vein_iface_zwp_tablet_seat_v2,
     &vein_iface_wl_seat,
 };
@@ -1088,7 +1088,7 @@ static const struct wl_interface vein_iface_zwp_tablet_manager_v2 = {
     "zwp_tablet_manager_v2", 2, 2, vein_reqs_zwp_tablet_manager_v2, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwp_tablet_seat_v2[] = {
+static const struct wl_interface *vein_types_zwp_tablet_seat_v2[] = {
     &vein_iface_zwp_tablet_v2,
     &vein_iface_zwp_tablet_tool_v2,
     &vein_iface_zwp_tablet_pad_v2,
@@ -1111,7 +1111,7 @@ static const struct wl_interface vein_iface_zwp_tablet_seat_v2 = {
     "zwp_tablet_seat_v2", 2, 1, vein_reqs_zwp_tablet_seat_v2, 3, vein_evs_zwp_tablet_seat_v2,
 };
 
-static const struct wl_interface * const vein_types_zwp_tablet_tool_v2[] = {
+static const struct wl_interface *vein_types_zwp_tablet_tool_v2[] = {
     NULL,
     &vein_iface_wl_surface,
     NULL,
@@ -1177,7 +1177,7 @@ static const struct wl_interface vein_iface_zwp_tablet_tool_v2 = {
     "zwp_tablet_tool_v2", 2, 2, vein_reqs_zwp_tablet_tool_v2, 19, vein_evs_zwp_tablet_tool_v2,
 };
 
-static const struct wl_interface * const vein_types_zwp_tablet_v2[] = {
+static const struct wl_interface *vein_types_zwp_tablet_v2[] = {
     NULL,
     NULL,
     NULL,
@@ -1205,7 +1205,7 @@ static const struct wl_interface vein_iface_zwp_tablet_v2 = {
     "zwp_tablet_v2", 2, 1, vein_reqs_zwp_tablet_v2, 6, vein_evs_zwp_tablet_v2,
 };
 
-static const struct wl_interface * const vein_types_zwp_tablet_pad_ring_v2[] = {
+static const struct wl_interface *vein_types_zwp_tablet_pad_ring_v2[] = {
     NULL,
     NULL,
     NULL,
@@ -1233,7 +1233,7 @@ static const struct wl_interface vein_iface_zwp_tablet_pad_ring_v2 = {
     "zwp_tablet_pad_ring_v2", 2, 2, vein_reqs_zwp_tablet_pad_ring_v2, 4, vein_evs_zwp_tablet_pad_ring_v2,
 };
 
-static const struct wl_interface * const vein_types_zwp_tablet_pad_strip_v2[] = {
+static const struct wl_interface *vein_types_zwp_tablet_pad_strip_v2[] = {
     NULL,
     NULL,
     NULL,
@@ -1261,7 +1261,7 @@ static const struct wl_interface vein_iface_zwp_tablet_pad_strip_v2 = {
     "zwp_tablet_pad_strip_v2", 2, 2, vein_reqs_zwp_tablet_pad_strip_v2, 4, vein_evs_zwp_tablet_pad_strip_v2,
 };
 
-static const struct wl_interface * const vein_types_zwp_tablet_pad_group_v2[] = {
+static const struct wl_interface *vein_types_zwp_tablet_pad_group_v2[] = {
     NULL,
     &vein_iface_zwp_tablet_pad_ring_v2,
     &vein_iface_zwp_tablet_pad_strip_v2,
@@ -1293,7 +1293,7 @@ static const struct wl_interface vein_iface_zwp_tablet_pad_group_v2 = {
     "zwp_tablet_pad_group_v2", 2, 1, vein_reqs_zwp_tablet_pad_group_v2, 7, vein_evs_zwp_tablet_pad_group_v2,
 };
 
-static const struct wl_interface * const vein_types_zwp_tablet_pad_v2[] = {
+static const struct wl_interface *vein_types_zwp_tablet_pad_v2[] = {
     NULL,
     NULL,
     NULL,
@@ -1334,7 +1334,7 @@ static const struct wl_interface vein_iface_zwp_tablet_pad_v2 = {
     "zwp_tablet_pad_v2", 2, 2, vein_reqs_zwp_tablet_pad_v2, 8, vein_evs_zwp_tablet_pad_v2,
 };
 
-static const struct wl_interface * const vein_types_zwp_tablet_pad_dial_v2[] = {
+static const struct wl_interface *vein_types_zwp_tablet_pad_dial_v2[] = {
     NULL,
     NULL,
     NULL,
@@ -1359,7 +1359,7 @@ static const struct wl_interface vein_iface_zwp_tablet_pad_dial_v2 = {
     "zwp_tablet_pad_dial_v2", 2, 2, vein_reqs_zwp_tablet_pad_dial_v2, 2, vein_evs_zwp_tablet_pad_dial_v2,
 };
 
-static const struct wl_interface * const vein_types_wp_viewporter[] = {
+static const struct wl_interface *vein_types_wp_viewporter[] = {
     &vein_iface_wp_viewport,
     &vein_iface_wl_surface,
 };
@@ -1377,7 +1377,7 @@ static const struct wl_interface vein_iface_wp_viewporter = {
     "wp_viewporter", 1, 2, vein_reqs_wp_viewporter, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_viewport[] = {
+static const struct wl_interface *vein_types_wp_viewport[] = {
     NULL,
     NULL,
     NULL,
@@ -1401,7 +1401,7 @@ static const struct wl_interface vein_iface_wp_viewport = {
     "wp_viewport", 1, 3, vein_reqs_wp_viewport, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_xdg_wm_base[] = {
+static const struct wl_interface *vein_types_xdg_wm_base[] = {
     &vein_iface_xdg_positioner,
     &vein_iface_xdg_surface,
     &vein_iface_wl_surface,
@@ -1430,7 +1430,7 @@ static const struct wl_interface vein_iface_xdg_wm_base = {
     "xdg_wm_base", 7, 4, vein_reqs_xdg_wm_base, 1, vein_evs_xdg_wm_base,
 };
 
-static const struct wl_interface * const vein_types_xdg_positioner[] = {
+static const struct wl_interface *vein_types_xdg_positioner[] = {
     NULL,
     NULL,
     NULL,
@@ -1476,7 +1476,7 @@ static const struct wl_interface vein_iface_xdg_positioner = {
     "xdg_positioner", 7, 10, vein_reqs_xdg_positioner, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_xdg_surface[] = {
+static const struct wl_interface *vein_types_xdg_surface[] = {
     &vein_iface_xdg_toplevel,
     &vein_iface_xdg_popup,
     &vein_iface_xdg_surface,
@@ -1512,7 +1512,7 @@ static const struct wl_interface vein_iface_xdg_surface = {
     "xdg_surface", 7, 5, vein_reqs_xdg_surface, 1, vein_evs_xdg_surface,
 };
 
-static const struct wl_interface * const vein_types_xdg_toplevel[] = {
+static const struct wl_interface *vein_types_xdg_toplevel[] = {
     &vein_iface_xdg_toplevel,
     NULL,
     NULL,
@@ -1582,7 +1582,7 @@ static const struct wl_interface vein_iface_xdg_toplevel = {
     "xdg_toplevel", 7, 14, vein_reqs_xdg_toplevel, 4, vein_evs_xdg_toplevel,
 };
 
-static const struct wl_interface * const vein_types_xdg_popup[] = {
+static const struct wl_interface *vein_types_xdg_popup[] = {
     &vein_iface_wl_seat,
     NULL,
     &vein_iface_xdg_positioner,
@@ -1615,7 +1615,7 @@ static const struct wl_interface vein_iface_xdg_popup = {
     "xdg_popup", 7, 3, vein_reqs_xdg_popup, 3, vein_evs_xdg_popup,
 };
 
-static const struct wl_interface * const vein_types_wp_alpha_modifier_v1[] = {
+static const struct wl_interface *vein_types_wp_alpha_modifier_v1[] = {
     &vein_iface_wp_alpha_modifier_surface_v1,
     &vein_iface_wl_surface,
 };
@@ -1633,7 +1633,7 @@ static const struct wl_interface vein_iface_wp_alpha_modifier_v1 = {
     "wp_alpha_modifier_v1", 1, 2, vein_reqs_wp_alpha_modifier_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_alpha_modifier_surface_v1[] = {
+static const struct wl_interface *vein_types_wp_alpha_modifier_surface_v1[] = {
     NULL,
 };
 
@@ -1650,7 +1650,7 @@ static const struct wl_interface vein_iface_wp_alpha_modifier_surface_v1 = {
     "wp_alpha_modifier_surface_v1", 1, 2, vein_reqs_wp_alpha_modifier_surface_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_color_manager_v1[] = {
+static const struct wl_interface *vein_types_wp_color_manager_v1[] = {
     &vein_iface_wp_color_management_output_v1,
     &vein_iface_wl_output,
     &vein_iface_wp_color_management_surface_v1,
@@ -1704,7 +1704,7 @@ static const struct wl_interface vein_iface_wp_color_manager_v1 = {
     "wp_color_manager_v1", 3, 9, vein_reqs_wp_color_manager_v1, 5, vein_evs_wp_color_manager_v1,
 };
 
-static const struct wl_interface * const vein_types_wp_color_management_output_v1[] = {
+static const struct wl_interface *vein_types_wp_color_management_output_v1[] = {
     &vein_iface_wp_image_description_v1,
 };
 
@@ -1725,7 +1725,7 @@ static const struct wl_interface vein_iface_wp_color_management_output_v1 = {
     "wp_color_management_output_v1", 3, 2, vein_reqs_wp_color_management_output_v1, 1, vein_evs_wp_color_management_output_v1,
 };
 
-static const struct wl_interface * const vein_types_wp_color_management_surface_v1[] = {
+static const struct wl_interface *vein_types_wp_color_management_surface_v1[] = {
     &vein_iface_wp_image_description_v1,
     NULL,
 };
@@ -1745,7 +1745,7 @@ static const struct wl_interface vein_iface_wp_color_management_surface_v1 = {
     "wp_color_management_surface_v1", 3, 3, vein_reqs_wp_color_management_surface_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_color_management_surface_feedback_v1[] = {
+static const struct wl_interface *vein_types_wp_color_management_surface_feedback_v1[] = {
     &vein_iface_wp_image_description_v1,
     &vein_iface_wp_image_description_v1,
     NULL,
@@ -1773,7 +1773,7 @@ static const struct wl_interface vein_iface_wp_color_management_surface_feedback
     "wp_color_management_surface_feedback_v1", 3, 3, vein_reqs_wp_color_management_surface_feedback_v1, 2, vein_evs_wp_color_management_surface_feedback_v1,
 };
 
-static const struct wl_interface * const vein_types_wp_image_description_creator_icc_v1[] = {
+static const struct wl_interface *vein_types_wp_image_description_creator_icc_v1[] = {
     &vein_iface_wp_image_description_v1,
     NULL,
     NULL,
@@ -1793,7 +1793,7 @@ static const struct wl_interface vein_iface_wp_image_description_creator_icc_v1 
     "wp_image_description_creator_icc_v1", 3, 2, vein_reqs_wp_image_description_creator_icc_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_image_description_creator_params_v1[] = {
+static const struct wl_interface *vein_types_wp_image_description_creator_params_v1[] = {
     &vein_iface_wp_image_description_v1,
     NULL,
     NULL,
@@ -1852,7 +1852,7 @@ static const struct wl_interface vein_iface_wp_image_description_creator_params_
     "wp_image_description_creator_params_v1", 3, 10, vein_reqs_wp_image_description_creator_params_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_image_description_v1[] = {
+static const struct wl_interface *vein_types_wp_image_description_v1[] = {
     &vein_iface_wp_image_description_info_v1,
     NULL,
     NULL,
@@ -1880,7 +1880,7 @@ static const struct wl_interface vein_iface_wp_image_description_v1 = {
     "wp_image_description_v1", 3, 2, vein_reqs_wp_image_description_v1, 3, vein_evs_wp_image_description_v1,
 };
 
-static const struct wl_interface * const vein_types_wp_image_description_info_v1[] = {
+static const struct wl_interface *vein_types_wp_image_description_info_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -1929,7 +1929,7 @@ static const struct wl_interface vein_iface_wp_image_description_info_v1 = {
     "wp_image_description_info_v1", 3, 0, NULL, 11, vein_evs_wp_image_description_info_v1,
 };
 
-static const struct wl_interface * const vein_types_wp_image_description_reference_v1[] = {
+static const struct wl_interface *vein_types_wp_image_description_reference_v1[] = {
     NULL,
 };
 
@@ -1944,7 +1944,7 @@ static const struct wl_interface vein_iface_wp_image_description_reference_v1 = 
     "wp_image_description_reference_v1", 1, 1, vein_reqs_wp_image_description_reference_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_color_representation_manager_v1[] = {
+static const struct wl_interface *vein_types_wp_color_representation_manager_v1[] = {
     &vein_iface_wp_color_representation_surface_v1,
     &vein_iface_wl_surface,
     NULL,
@@ -1971,7 +1971,7 @@ static const struct wl_interface vein_iface_wp_color_representation_manager_v1 =
     "wp_color_representation_manager_v1", 1, 2, vein_reqs_wp_color_representation_manager_v1, 3, vein_evs_wp_color_representation_manager_v1,
 };
 
-static const struct wl_interface * const vein_types_wp_color_representation_surface_v1[] = {
+static const struct wl_interface *vein_types_wp_color_representation_surface_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -1995,7 +1995,7 @@ static const struct wl_interface vein_iface_wp_color_representation_surface_v1 =
     "wp_color_representation_surface_v1", 1, 4, vein_reqs_wp_color_representation_surface_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_commit_timing_manager_v1[] = {
+static const struct wl_interface *vein_types_wp_commit_timing_manager_v1[] = {
     &vein_iface_wp_commit_timer_v1,
     &vein_iface_wl_surface,
 };
@@ -2013,7 +2013,7 @@ static const struct wl_interface vein_iface_wp_commit_timing_manager_v1 = {
     "wp_commit_timing_manager_v1", 1, 2, vein_reqs_wp_commit_timing_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_commit_timer_v1[] = {
+static const struct wl_interface *vein_types_wp_commit_timer_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -2032,7 +2032,7 @@ static const struct wl_interface vein_iface_wp_commit_timer_v1 = {
     "wp_commit_timer_v1", 1, 2, vein_reqs_wp_commit_timer_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_content_type_manager_v1[] = {
+static const struct wl_interface *vein_types_wp_content_type_manager_v1[] = {
     &vein_iface_wp_content_type_v1,
     &vein_iface_wl_surface,
 };
@@ -2050,7 +2050,7 @@ static const struct wl_interface vein_iface_wp_content_type_manager_v1 = {
     "wp_content_type_manager_v1", 1, 2, vein_reqs_wp_content_type_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_content_type_v1[] = {
+static const struct wl_interface *vein_types_wp_content_type_v1[] = {
     NULL,
 };
 
@@ -2067,7 +2067,7 @@ static const struct wl_interface vein_iface_wp_content_type_v1 = {
     "wp_content_type_v1", 1, 2, vein_reqs_wp_content_type_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_cursor_shape_manager_v1[] = {
+static const struct wl_interface *vein_types_wp_cursor_shape_manager_v1[] = {
     &vein_iface_wp_cursor_shape_device_v1,
     &vein_iface_wl_pointer,
     &vein_iface_wp_cursor_shape_device_v1,
@@ -2089,7 +2089,7 @@ static const struct wl_interface vein_iface_wp_cursor_shape_manager_v1 = {
     "wp_cursor_shape_manager_v1", 2, 3, vein_reqs_wp_cursor_shape_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_cursor_shape_device_v1[] = {
+static const struct wl_interface *vein_types_wp_cursor_shape_device_v1[] = {
     NULL,
     NULL,
 };
@@ -2107,7 +2107,7 @@ static const struct wl_interface vein_iface_wp_cursor_shape_device_v1 = {
     "wp_cursor_shape_device_v1", 2, 2, vein_reqs_wp_cursor_shape_device_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_drm_lease_device_v1[] = {
+static const struct wl_interface *vein_types_wp_drm_lease_device_v1[] = {
     &vein_iface_wp_drm_lease_request_v1,
     NULL,
     &vein_iface_wp_drm_lease_connector_v1,
@@ -2133,7 +2133,7 @@ static const struct wl_interface vein_iface_wp_drm_lease_device_v1 = {
     "wp_drm_lease_device_v1", 1, 2, vein_reqs_wp_drm_lease_device_v1, 4, vein_evs_wp_drm_lease_device_v1,
 };
 
-static const struct wl_interface * const vein_types_wp_drm_lease_connector_v1[] = {
+static const struct wl_interface *vein_types_wp_drm_lease_connector_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -2158,7 +2158,7 @@ static const struct wl_interface vein_iface_wp_drm_lease_connector_v1 = {
     "wp_drm_lease_connector_v1", 1, 1, vein_reqs_wp_drm_lease_connector_v1, 5, vein_evs_wp_drm_lease_connector_v1,
 };
 
-static const struct wl_interface * const vein_types_wp_drm_lease_request_v1[] = {
+static const struct wl_interface *vein_types_wp_drm_lease_request_v1[] = {
     &vein_iface_wp_drm_lease_connector_v1,
     &vein_iface_wp_drm_lease_v1,
 };
@@ -2176,7 +2176,7 @@ static const struct wl_interface vein_iface_wp_drm_lease_request_v1 = {
     "wp_drm_lease_request_v1", 1, 2, vein_reqs_wp_drm_lease_request_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_drm_lease_v1[] = {
+static const struct wl_interface *vein_types_wp_drm_lease_v1[] = {
     NULL,
 };
 
@@ -2196,7 +2196,7 @@ static const struct wl_interface vein_iface_wp_drm_lease_v1 = {
     "wp_drm_lease_v1", 1, 1, vein_reqs_wp_drm_lease_v1, 2, vein_evs_wp_drm_lease_v1,
 };
 
-static const struct wl_interface * const vein_types_ext_background_effect_manager_v1[] = {
+static const struct wl_interface *vein_types_ext_background_effect_manager_v1[] = {
     &vein_iface_ext_background_effect_surface_v1,
     &vein_iface_wl_surface,
     NULL,
@@ -2219,7 +2219,7 @@ static const struct wl_interface vein_iface_ext_background_effect_manager_v1 = {
     "ext_background_effect_manager_v1", 1, 2, vein_reqs_ext_background_effect_manager_v1, 1, vein_evs_ext_background_effect_manager_v1,
 };
 
-static const struct wl_interface * const vein_types_ext_background_effect_surface_v1[] = {
+static const struct wl_interface *vein_types_ext_background_effect_surface_v1[] = {
     &vein_iface_wl_region,
 };
 
@@ -2236,7 +2236,7 @@ static const struct wl_interface vein_iface_ext_background_effect_surface_v1 = {
     "ext_background_effect_surface_v1", 1, 2, vein_reqs_ext_background_effect_surface_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_ext_data_control_manager_v1[] = {
+static const struct wl_interface *vein_types_ext_data_control_manager_v1[] = {
     &vein_iface_ext_data_control_source_v1,
     &vein_iface_ext_data_control_device_v1,
     &vein_iface_wl_seat,
@@ -2257,7 +2257,7 @@ static const struct wl_interface vein_iface_ext_data_control_manager_v1 = {
     "ext_data_control_manager_v1", 1, 3, vein_reqs_ext_data_control_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_ext_data_control_device_v1[] = {
+static const struct wl_interface *vein_types_ext_data_control_device_v1[] = {
     &vein_iface_ext_data_control_source_v1,
     &vein_iface_ext_data_control_source_v1,
     &vein_iface_ext_data_control_offer_v1,
@@ -2287,7 +2287,7 @@ static const struct wl_interface vein_iface_ext_data_control_device_v1 = {
     "ext_data_control_device_v1", 1, 3, vein_reqs_ext_data_control_device_v1, 4, vein_evs_ext_data_control_device_v1,
 };
 
-static const struct wl_interface * const vein_types_ext_data_control_source_v1[] = {
+static const struct wl_interface *vein_types_ext_data_control_source_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -2311,7 +2311,7 @@ static const struct wl_interface vein_iface_ext_data_control_source_v1 = {
     "ext_data_control_source_v1", 1, 2, vein_reqs_ext_data_control_source_v1, 2, vein_evs_ext_data_control_source_v1,
 };
 
-static const struct wl_interface * const vein_types_ext_data_control_offer_v1[] = {
+static const struct wl_interface *vein_types_ext_data_control_offer_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -2334,7 +2334,7 @@ static const struct wl_interface vein_iface_ext_data_control_offer_v1 = {
     "ext_data_control_offer_v1", 1, 2, vein_reqs_ext_data_control_offer_v1, 1, vein_evs_ext_data_control_offer_v1,
 };
 
-static const struct wl_interface * const vein_types_ext_foreign_toplevel_list_v1[] = {
+static const struct wl_interface *vein_types_ext_foreign_toplevel_list_v1[] = {
     &vein_iface_ext_foreign_toplevel_handle_v1,
 };
 
@@ -2356,7 +2356,7 @@ static const struct wl_interface vein_iface_ext_foreign_toplevel_list_v1 = {
     "ext_foreign_toplevel_list_v1", 1, 2, vein_reqs_ext_foreign_toplevel_list_v1, 2, vein_evs_ext_foreign_toplevel_list_v1,
 };
 
-static const struct wl_interface * const vein_types_ext_foreign_toplevel_handle_v1[] = {
+static const struct wl_interface *vein_types_ext_foreign_toplevel_handle_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -2381,7 +2381,7 @@ static const struct wl_interface vein_iface_ext_foreign_toplevel_handle_v1 = {
     "ext_foreign_toplevel_handle_v1", 1, 1, vein_reqs_ext_foreign_toplevel_handle_v1, 5, vein_evs_ext_foreign_toplevel_handle_v1,
 };
 
-static const struct wl_interface * const vein_types_ext_idle_notifier_v1[] = {
+static const struct wl_interface *vein_types_ext_idle_notifier_v1[] = {
     &vein_iface_ext_idle_notification_v1,
     NULL,
     &vein_iface_wl_seat,
@@ -2405,7 +2405,7 @@ static const struct wl_interface vein_iface_ext_idle_notifier_v1 = {
     "ext_idle_notifier_v1", 2, 3, vein_reqs_ext_idle_notifier_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_ext_idle_notification_v1[] = {
+static const struct wl_interface *vein_types_ext_idle_notification_v1[] = {
     NULL,
 };
 
@@ -2425,7 +2425,7 @@ static const struct wl_interface vein_iface_ext_idle_notification_v1 = {
     "ext_idle_notification_v1", 2, 1, vein_reqs_ext_idle_notification_v1, 2, vein_evs_ext_idle_notification_v1,
 };
 
-static const struct wl_interface * const vein_types_ext_image_capture_source_v1[] = {
+static const struct wl_interface *vein_types_ext_image_capture_source_v1[] = {
     NULL,
 };
 
@@ -2440,7 +2440,7 @@ static const struct wl_interface vein_iface_ext_image_capture_source_v1 = {
     "ext_image_capture_source_v1", 1, 1, vein_reqs_ext_image_capture_source_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_ext_output_image_capture_source_manager_v1[] = {
+static const struct wl_interface *vein_types_ext_output_image_capture_source_manager_v1[] = {
     &vein_iface_ext_image_capture_source_v1,
     &vein_iface_wl_output,
 };
@@ -2458,7 +2458,7 @@ static const struct wl_interface vein_iface_ext_output_image_capture_source_mana
     "ext_output_image_capture_source_manager_v1", 1, 2, vein_reqs_ext_output_image_capture_source_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_ext_foreign_toplevel_image_capture_source_manager_v1[] = {
+static const struct wl_interface *vein_types_ext_foreign_toplevel_image_capture_source_manager_v1[] = {
     &vein_iface_ext_image_capture_source_v1,
     &vein_iface_ext_foreign_toplevel_handle_v1,
 };
@@ -2476,7 +2476,7 @@ static const struct wl_interface vein_iface_ext_foreign_toplevel_image_capture_s
     "ext_foreign_toplevel_image_capture_source_manager_v1", 1, 2, vein_reqs_ext_foreign_toplevel_image_capture_source_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_ext_image_copy_capture_manager_v1[] = {
+static const struct wl_interface *vein_types_ext_image_copy_capture_manager_v1[] = {
     &vein_iface_ext_image_copy_capture_session_v1,
     &vein_iface_ext_image_capture_source_v1,
     NULL,
@@ -2500,7 +2500,7 @@ static const struct wl_interface vein_iface_ext_image_copy_capture_manager_v1 = 
     "ext_image_copy_capture_manager_v1", 1, 3, vein_reqs_ext_image_copy_capture_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_ext_image_copy_capture_session_v1[] = {
+static const struct wl_interface *vein_types_ext_image_copy_capture_session_v1[] = {
     &vein_iface_ext_image_copy_capture_frame_v1,
     NULL,
     NULL,
@@ -2532,7 +2532,7 @@ static const struct wl_interface vein_iface_ext_image_copy_capture_session_v1 = 
     "ext_image_copy_capture_session_v1", 1, 2, vein_reqs_ext_image_copy_capture_session_v1, 6, vein_evs_ext_image_copy_capture_session_v1,
 };
 
-static const struct wl_interface * const vein_types_ext_image_copy_capture_frame_v1[] = {
+static const struct wl_interface *vein_types_ext_image_copy_capture_frame_v1[] = {
     &vein_iface_wl_buffer,
     NULL,
     NULL,
@@ -2574,7 +2574,7 @@ static const struct wl_interface vein_iface_ext_image_copy_capture_frame_v1 = {
     "ext_image_copy_capture_frame_v1", 1, 4, vein_reqs_ext_image_copy_capture_frame_v1, 5, vein_evs_ext_image_copy_capture_frame_v1,
 };
 
-static const struct wl_interface * const vein_types_ext_image_copy_capture_cursor_session_v1[] = {
+static const struct wl_interface *vein_types_ext_image_copy_capture_cursor_session_v1[] = {
     &vein_iface_ext_image_copy_capture_session_v1,
     NULL,
     NULL,
@@ -2602,7 +2602,7 @@ static const struct wl_interface vein_iface_ext_image_copy_capture_cursor_sessio
     "ext_image_copy_capture_cursor_session_v1", 1, 2, vein_reqs_ext_image_copy_capture_cursor_session_v1, 4, vein_evs_ext_image_copy_capture_cursor_session_v1,
 };
 
-static const struct wl_interface * const vein_types_ext_session_lock_manager_v1[] = {
+static const struct wl_interface *vein_types_ext_session_lock_manager_v1[] = {
     &vein_iface_ext_session_lock_v1,
 };
 
@@ -2619,7 +2619,7 @@ static const struct wl_interface vein_iface_ext_session_lock_manager_v1 = {
     "ext_session_lock_manager_v1", 1, 2, vein_reqs_ext_session_lock_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_ext_session_lock_v1[] = {
+static const struct wl_interface *vein_types_ext_session_lock_v1[] = {
     &vein_iface_ext_session_lock_surface_v1,
     &vein_iface_wl_surface,
     &vein_iface_wl_output,
@@ -2645,7 +2645,7 @@ static const struct wl_interface vein_iface_ext_session_lock_v1 = {
     "ext_session_lock_v1", 1, 3, vein_reqs_ext_session_lock_v1, 2, vein_evs_ext_session_lock_v1,
 };
 
-static const struct wl_interface * const vein_types_ext_session_lock_surface_v1[] = {
+static const struct wl_interface *vein_types_ext_session_lock_surface_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -2669,7 +2669,7 @@ static const struct wl_interface vein_iface_ext_session_lock_surface_v1 = {
     "ext_session_lock_surface_v1", 1, 2, vein_reqs_ext_session_lock_surface_v1, 1, vein_evs_ext_session_lock_surface_v1,
 };
 
-static const struct wl_interface * const vein_types_ext_workspace_manager_v1[] = {
+static const struct wl_interface *vein_types_ext_workspace_manager_v1[] = {
     &vein_iface_ext_workspace_group_handle_v1,
     &vein_iface_ext_workspace_handle_v1,
 };
@@ -2694,7 +2694,7 @@ static const struct wl_interface vein_iface_ext_workspace_manager_v1 = {
     "ext_workspace_manager_v1", 1, 2, vein_reqs_ext_workspace_manager_v1, 4, vein_evs_ext_workspace_manager_v1,
 };
 
-static const struct wl_interface * const vein_types_ext_workspace_group_handle_v1[] = {
+static const struct wl_interface *vein_types_ext_workspace_group_handle_v1[] = {
     NULL,
     NULL,
     &vein_iface_wl_output,
@@ -2725,7 +2725,7 @@ static const struct wl_interface vein_iface_ext_workspace_group_handle_v1 = {
     "ext_workspace_group_handle_v1", 1, 2, vein_reqs_ext_workspace_group_handle_v1, 6, vein_evs_ext_workspace_group_handle_v1,
 };
 
-static const struct wl_interface * const vein_types_ext_workspace_handle_v1[] = {
+static const struct wl_interface *vein_types_ext_workspace_handle_v1[] = {
     &vein_iface_ext_workspace_group_handle_v1,
     NULL,
     NULL,
@@ -2762,7 +2762,7 @@ static const struct wl_interface vein_iface_ext_workspace_handle_v1 = {
     "ext_workspace_handle_v1", 1, 5, vein_reqs_ext_workspace_handle_v1, 6, vein_evs_ext_workspace_handle_v1,
 };
 
-static const struct wl_interface * const vein_types_wp_fifo_manager_v1[] = {
+static const struct wl_interface *vein_types_wp_fifo_manager_v1[] = {
     &vein_iface_wp_fifo_v1,
     &vein_iface_wl_surface,
 };
@@ -2780,7 +2780,7 @@ static const struct wl_interface vein_iface_wp_fifo_manager_v1 = {
     "wp_fifo_manager_v1", 1, 2, vein_reqs_wp_fifo_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_fifo_v1[] = {
+static const struct wl_interface *vein_types_wp_fifo_v1[] = {
     NULL,
 };
 
@@ -2799,7 +2799,7 @@ static const struct wl_interface vein_iface_wp_fifo_v1 = {
     "wp_fifo_v1", 1, 3, vein_reqs_wp_fifo_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_fractional_scale_manager_v1[] = {
+static const struct wl_interface *vein_types_wp_fractional_scale_manager_v1[] = {
     &vein_iface_wp_fractional_scale_v1,
     &vein_iface_wl_surface,
 };
@@ -2817,7 +2817,7 @@ static const struct wl_interface vein_iface_wp_fractional_scale_manager_v1 = {
     "wp_fractional_scale_manager_v1", 1, 2, vein_reqs_wp_fractional_scale_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_fractional_scale_v1[] = {
+static const struct wl_interface *vein_types_wp_fractional_scale_v1[] = {
     NULL,
 };
 
@@ -2836,7 +2836,7 @@ static const struct wl_interface vein_iface_wp_fractional_scale_v1 = {
     "wp_fractional_scale_v1", 1, 1, vein_reqs_wp_fractional_scale_v1, 1, vein_evs_wp_fractional_scale_v1,
 };
 
-static const struct wl_interface * const vein_types_wp_linux_drm_syncobj_manager_v1[] = {
+static const struct wl_interface *vein_types_wp_linux_drm_syncobj_manager_v1[] = {
     &vein_iface_wp_linux_drm_syncobj_surface_v1,
     &vein_iface_wl_surface,
     &vein_iface_wp_linux_drm_syncobj_timeline_v1,
@@ -2858,7 +2858,7 @@ static const struct wl_interface vein_iface_wp_linux_drm_syncobj_manager_v1 = {
     "wp_linux_drm_syncobj_manager_v1", 1, 3, vein_reqs_wp_linux_drm_syncobj_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_linux_drm_syncobj_timeline_v1[] = {
+static const struct wl_interface *vein_types_wp_linux_drm_syncobj_timeline_v1[] = {
     NULL,
 };
 
@@ -2873,7 +2873,7 @@ static const struct wl_interface vein_iface_wp_linux_drm_syncobj_timeline_v1 = {
     "wp_linux_drm_syncobj_timeline_v1", 1, 1, vein_reqs_wp_linux_drm_syncobj_timeline_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_linux_drm_syncobj_surface_v1[] = {
+static const struct wl_interface *vein_types_wp_linux_drm_syncobj_surface_v1[] = {
     &vein_iface_wp_linux_drm_syncobj_timeline_v1,
     NULL,
     NULL,
@@ -2897,7 +2897,7 @@ static const struct wl_interface vein_iface_wp_linux_drm_syncobj_surface_v1 = {
     "wp_linux_drm_syncobj_surface_v1", 1, 3, vein_reqs_wp_linux_drm_syncobj_surface_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_pointer_warp_v1[] = {
+static const struct wl_interface *vein_types_wp_pointer_warp_v1[] = {
     &vein_iface_wl_surface,
     &vein_iface_wl_pointer,
     NULL,
@@ -2918,7 +2918,7 @@ static const struct wl_interface vein_iface_wp_pointer_warp_v1 = {
     "wp_pointer_warp_v1", 1, 2, vein_reqs_wp_pointer_warp_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_security_context_manager_v1[] = {
+static const struct wl_interface *vein_types_wp_security_context_manager_v1[] = {
     &vein_iface_wp_security_context_v1,
     NULL,
     NULL,
@@ -2937,7 +2937,7 @@ static const struct wl_interface vein_iface_wp_security_context_manager_v1 = {
     "wp_security_context_manager_v1", 1, 2, vein_reqs_wp_security_context_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_security_context_v1[] = {
+static const struct wl_interface *vein_types_wp_security_context_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -2962,7 +2962,7 @@ static const struct wl_interface vein_iface_wp_security_context_v1 = {
     "wp_security_context_v1", 1, 5, vein_reqs_wp_security_context_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_single_pixel_buffer_manager_v1[] = {
+static const struct wl_interface *vein_types_wp_single_pixel_buffer_manager_v1[] = {
     &vein_iface_wl_buffer,
     NULL,
     NULL,
@@ -2983,7 +2983,7 @@ static const struct wl_interface vein_iface_wp_single_pixel_buffer_manager_v1 = 
     "wp_single_pixel_buffer_manager_v1", 1, 2, vein_reqs_wp_single_pixel_buffer_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_tearing_control_manager_v1[] = {
+static const struct wl_interface *vein_types_wp_tearing_control_manager_v1[] = {
     &vein_iface_wp_tearing_control_v1,
     &vein_iface_wl_surface,
 };
@@ -3001,7 +3001,7 @@ static const struct wl_interface vein_iface_wp_tearing_control_manager_v1 = {
     "wp_tearing_control_manager_v1", 1, 2, vein_reqs_wp_tearing_control_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_wp_tearing_control_v1[] = {
+static const struct wl_interface *vein_types_wp_tearing_control_v1[] = {
     NULL,
 };
 
@@ -3018,7 +3018,7 @@ static const struct wl_interface vein_iface_wp_tearing_control_v1 = {
     "wp_tearing_control_v1", 1, 2, vein_reqs_wp_tearing_control_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_xdg_activation_v1[] = {
+static const struct wl_interface *vein_types_xdg_activation_v1[] = {
     &vein_iface_xdg_activation_token_v1,
     NULL,
     &vein_iface_wl_surface,
@@ -3039,7 +3039,7 @@ static const struct wl_interface vein_iface_xdg_activation_v1 = {
     "xdg_activation_v1", 1, 3, vein_reqs_xdg_activation_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_xdg_activation_token_v1[] = {
+static const struct wl_interface *vein_types_xdg_activation_token_v1[] = {
     NULL,
     &vein_iface_wl_seat,
     NULL,
@@ -3070,7 +3070,7 @@ static const struct wl_interface vein_iface_xdg_activation_token_v1 = {
     "xdg_activation_token_v1", 1, 5, vein_reqs_xdg_activation_token_v1, 1, vein_evs_xdg_activation_token_v1,
 };
 
-static const struct wl_interface * const vein_types_xdg_wm_dialog_v1[] = {
+static const struct wl_interface *vein_types_xdg_wm_dialog_v1[] = {
     &vein_iface_xdg_dialog_v1,
     &vein_iface_xdg_toplevel,
 };
@@ -3088,7 +3088,7 @@ static const struct wl_interface vein_iface_xdg_wm_dialog_v1 = {
     "xdg_wm_dialog_v1", 1, 2, vein_reqs_xdg_wm_dialog_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_xdg_dialog_v1[] = {
+static const struct wl_interface *vein_types_xdg_dialog_v1[] = {
     NULL,
 };
 
@@ -3107,7 +3107,7 @@ static const struct wl_interface vein_iface_xdg_dialog_v1 = {
     "xdg_dialog_v1", 1, 3, vein_reqs_xdg_dialog_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_xdg_system_bell_v1[] = {
+static const struct wl_interface *vein_types_xdg_system_bell_v1[] = {
     &vein_iface_wl_surface,
 };
 
@@ -3124,7 +3124,7 @@ static const struct wl_interface vein_iface_xdg_system_bell_v1 = {
     "xdg_system_bell_v1", 1, 2, vein_reqs_xdg_system_bell_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_xdg_toplevel_icon_manager_v1[] = {
+static const struct wl_interface *vein_types_xdg_toplevel_icon_manager_v1[] = {
     &vein_iface_xdg_toplevel_icon_v1,
     &vein_iface_xdg_toplevel,
     &vein_iface_xdg_toplevel_icon_v1,
@@ -3151,7 +3151,7 @@ static const struct wl_interface vein_iface_xdg_toplevel_icon_manager_v1 = {
     "xdg_toplevel_icon_manager_v1", 1, 3, vein_reqs_xdg_toplevel_icon_manager_v1, 2, vein_evs_xdg_toplevel_icon_manager_v1,
 };
 
-static const struct wl_interface * const vein_types_xdg_toplevel_icon_v1[] = {
+static const struct wl_interface *vein_types_xdg_toplevel_icon_v1[] = {
     NULL,
     &vein_iface_wl_buffer,
     NULL,
@@ -3172,7 +3172,7 @@ static const struct wl_interface vein_iface_xdg_toplevel_icon_v1 = {
     "xdg_toplevel_icon_v1", 1, 3, vein_reqs_xdg_toplevel_icon_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_xdg_toplevel_tag_manager_v1[] = {
+static const struct wl_interface *vein_types_xdg_toplevel_tag_manager_v1[] = {
     &vein_iface_xdg_toplevel,
     NULL,
     &vein_iface_xdg_toplevel,
@@ -3194,7 +3194,7 @@ static const struct wl_interface vein_iface_xdg_toplevel_tag_manager_v1 = {
     "xdg_toplevel_tag_manager_v1", 1, 3, vein_reqs_xdg_toplevel_tag_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_xwayland_shell_v1[] = {
+static const struct wl_interface *vein_types_xwayland_shell_v1[] = {
     &vein_iface_xwayland_surface_v1,
     &vein_iface_wl_surface,
 };
@@ -3212,7 +3212,7 @@ static const struct wl_interface vein_iface_xwayland_shell_v1 = {
     "xwayland_shell_v1", 1, 2, vein_reqs_xwayland_shell_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_xwayland_surface_v1[] = {
+static const struct wl_interface *vein_types_xwayland_surface_v1[] = {
     NULL,
     NULL,
 };
@@ -3230,7 +3230,7 @@ static const struct wl_interface vein_iface_xwayland_surface_v1 = {
     "xwayland_surface_v1", 1, 2, vein_reqs_xwayland_surface_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwp_idle_inhibit_manager_v1[] = {
+static const struct wl_interface *vein_types_zwp_idle_inhibit_manager_v1[] = {
     &vein_iface_zwp_idle_inhibitor_v1,
     &vein_iface_wl_surface,
 };
@@ -3248,7 +3248,7 @@ static const struct wl_interface vein_iface_zwp_idle_inhibit_manager_v1 = {
     "zwp_idle_inhibit_manager_v1", 1, 2, vein_reqs_zwp_idle_inhibit_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwp_idle_inhibitor_v1[] = {
+static const struct wl_interface *vein_types_zwp_idle_inhibitor_v1[] = {
     NULL,
 };
 
@@ -3263,7 +3263,7 @@ static const struct wl_interface vein_iface_zwp_idle_inhibitor_v1 = {
     "zwp_idle_inhibitor_v1", 1, 1, vein_reqs_zwp_idle_inhibitor_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwp_keyboard_shortcuts_inhibit_manager_v1[] = {
+static const struct wl_interface *vein_types_zwp_keyboard_shortcuts_inhibit_manager_v1[] = {
     &vein_iface_zwp_keyboard_shortcuts_inhibitor_v1,
     &vein_iface_wl_surface,
     &vein_iface_wl_seat,
@@ -3282,7 +3282,7 @@ static const struct wl_interface vein_iface_zwp_keyboard_shortcuts_inhibit_manag
     "zwp_keyboard_shortcuts_inhibit_manager_v1", 1, 2, vein_reqs_zwp_keyboard_shortcuts_inhibit_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwp_keyboard_shortcuts_inhibitor_v1[] = {
+static const struct wl_interface *vein_types_zwp_keyboard_shortcuts_inhibitor_v1[] = {
     NULL,
 };
 
@@ -3302,7 +3302,7 @@ static const struct wl_interface vein_iface_zwp_keyboard_shortcuts_inhibitor_v1 
     "zwp_keyboard_shortcuts_inhibitor_v1", 1, 1, vein_reqs_zwp_keyboard_shortcuts_inhibitor_v1, 2, vein_evs_zwp_keyboard_shortcuts_inhibitor_v1,
 };
 
-static const struct wl_interface * const vein_types_zwp_pointer_constraints_v1[] = {
+static const struct wl_interface *vein_types_zwp_pointer_constraints_v1[] = {
     &vein_iface_zwp_locked_pointer_v1,
     &vein_iface_wl_surface,
     &vein_iface_wl_pointer,
@@ -3330,7 +3330,7 @@ static const struct wl_interface vein_iface_zwp_pointer_constraints_v1 = {
     "zwp_pointer_constraints_v1", 1, 3, vein_reqs_zwp_pointer_constraints_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwp_locked_pointer_v1[] = {
+static const struct wl_interface *vein_types_zwp_locked_pointer_v1[] = {
     NULL,
     NULL,
     &vein_iface_wl_region,
@@ -3356,7 +3356,7 @@ static const struct wl_interface vein_iface_zwp_locked_pointer_v1 = {
     "zwp_locked_pointer_v1", 1, 3, vein_reqs_zwp_locked_pointer_v1, 2, vein_evs_zwp_locked_pointer_v1,
 };
 
-static const struct wl_interface * const vein_types_zwp_confined_pointer_v1[] = {
+static const struct wl_interface *vein_types_zwp_confined_pointer_v1[] = {
     &vein_iface_wl_region,
 };
 
@@ -3378,7 +3378,7 @@ static const struct wl_interface vein_iface_zwp_confined_pointer_v1 = {
     "zwp_confined_pointer_v1", 1, 2, vein_reqs_zwp_confined_pointer_v1, 2, vein_evs_zwp_confined_pointer_v1,
 };
 
-static const struct wl_interface * const vein_types_zwp_pointer_gestures_v1[] = {
+static const struct wl_interface *vein_types_zwp_pointer_gestures_v1[] = {
     &vein_iface_zwp_pointer_gesture_swipe_v1,
     &vein_iface_wl_pointer,
     &vein_iface_zwp_pointer_gesture_pinch_v1,
@@ -3404,7 +3404,7 @@ static const struct wl_interface vein_iface_zwp_pointer_gestures_v1 = {
     "zwp_pointer_gestures_v1", 3, 4, vein_reqs_zwp_pointer_gestures_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwp_pointer_gesture_swipe_v1[] = {
+static const struct wl_interface *vein_types_zwp_pointer_gesture_swipe_v1[] = {
     NULL,
     NULL,
     &vein_iface_wl_surface,
@@ -3434,7 +3434,7 @@ static const struct wl_interface vein_iface_zwp_pointer_gesture_swipe_v1 = {
     "zwp_pointer_gesture_swipe_v1", 3, 1, vein_reqs_zwp_pointer_gesture_swipe_v1, 3, vein_evs_zwp_pointer_gesture_swipe_v1,
 };
 
-static const struct wl_interface * const vein_types_zwp_pointer_gesture_pinch_v1[] = {
+static const struct wl_interface *vein_types_zwp_pointer_gesture_pinch_v1[] = {
     NULL,
     NULL,
     &vein_iface_wl_surface,
@@ -3466,7 +3466,7 @@ static const struct wl_interface vein_iface_zwp_pointer_gesture_pinch_v1 = {
     "zwp_pointer_gesture_pinch_v1", 3, 1, vein_reqs_zwp_pointer_gesture_pinch_v1, 3, vein_evs_zwp_pointer_gesture_pinch_v1,
 };
 
-static const struct wl_interface * const vein_types_zwp_pointer_gesture_hold_v1[] = {
+static const struct wl_interface *vein_types_zwp_pointer_gesture_hold_v1[] = {
     NULL,
     NULL,
     &vein_iface_wl_surface,
@@ -3492,7 +3492,7 @@ static const struct wl_interface vein_iface_zwp_pointer_gesture_hold_v1 = {
     "zwp_pointer_gesture_hold_v1", 3, 1, vein_reqs_zwp_pointer_gesture_hold_v1, 2, vein_evs_zwp_pointer_gesture_hold_v1,
 };
 
-static const struct wl_interface * const vein_types_zwp_primary_selection_device_manager_v1[] = {
+static const struct wl_interface *vein_types_zwp_primary_selection_device_manager_v1[] = {
     &vein_iface_zwp_primary_selection_source_v1,
     &vein_iface_zwp_primary_selection_device_v1,
     &vein_iface_wl_seat,
@@ -3513,7 +3513,7 @@ static const struct wl_interface vein_iface_zwp_primary_selection_device_manager
     "zwp_primary_selection_device_manager_v1", 1, 3, vein_reqs_zwp_primary_selection_device_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwp_primary_selection_device_v1[] = {
+static const struct wl_interface *vein_types_zwp_primary_selection_device_v1[] = {
     &vein_iface_zwp_primary_selection_source_v1,
     NULL,
     &vein_iface_zwp_primary_selection_offer_v1,
@@ -3538,7 +3538,7 @@ static const struct wl_interface vein_iface_zwp_primary_selection_device_v1 = {
     "zwp_primary_selection_device_v1", 1, 2, vein_reqs_zwp_primary_selection_device_v1, 2, vein_evs_zwp_primary_selection_device_v1,
 };
 
-static const struct wl_interface * const vein_types_zwp_primary_selection_offer_v1[] = {
+static const struct wl_interface *vein_types_zwp_primary_selection_offer_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -3561,7 +3561,7 @@ static const struct wl_interface vein_iface_zwp_primary_selection_offer_v1 = {
     "zwp_primary_selection_offer_v1", 1, 2, vein_reqs_zwp_primary_selection_offer_v1, 1, vein_evs_zwp_primary_selection_offer_v1,
 };
 
-static const struct wl_interface * const vein_types_zwp_primary_selection_source_v1[] = {
+static const struct wl_interface *vein_types_zwp_primary_selection_source_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -3585,7 +3585,7 @@ static const struct wl_interface vein_iface_zwp_primary_selection_source_v1 = {
     "zwp_primary_selection_source_v1", 1, 2, vein_reqs_zwp_primary_selection_source_v1, 2, vein_evs_zwp_primary_selection_source_v1,
 };
 
-static const struct wl_interface * const vein_types_zwp_relative_pointer_manager_v1[] = {
+static const struct wl_interface *vein_types_zwp_relative_pointer_manager_v1[] = {
     &vein_iface_zwp_relative_pointer_v1,
     &vein_iface_wl_pointer,
 };
@@ -3603,7 +3603,7 @@ static const struct wl_interface vein_iface_zwp_relative_pointer_manager_v1 = {
     "zwp_relative_pointer_manager_v1", 1, 2, vein_reqs_zwp_relative_pointer_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwp_relative_pointer_v1[] = {
+static const struct wl_interface *vein_types_zwp_relative_pointer_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -3627,7 +3627,7 @@ static const struct wl_interface vein_iface_zwp_relative_pointer_v1 = {
     "zwp_relative_pointer_v1", 1, 1, vein_reqs_zwp_relative_pointer_v1, 1, vein_evs_zwp_relative_pointer_v1,
 };
 
-static const struct wl_interface * const vein_types_zwp_text_input_v3[] = {
+static const struct wl_interface *vein_types_zwp_text_input_v3[] = {
     NULL,
     NULL,
     NULL,
@@ -3699,7 +3699,7 @@ static const struct wl_interface vein_iface_zwp_text_input_v3 = {
     "zwp_text_input_v3", 2, 11, vein_reqs_zwp_text_input_v3, 9, vein_evs_zwp_text_input_v3,
 };
 
-static const struct wl_interface * const vein_types_zwp_text_input_manager_v3[] = {
+static const struct wl_interface *vein_types_zwp_text_input_manager_v3[] = {
     &vein_iface_zwp_text_input_v3,
     &vein_iface_wl_seat,
 };
@@ -3717,7 +3717,7 @@ static const struct wl_interface vein_iface_zwp_text_input_manager_v3 = {
     "zwp_text_input_manager_v3", 2, 2, vein_reqs_zwp_text_input_manager_v3, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zxdg_decoration_manager_v1[] = {
+static const struct wl_interface *vein_types_zxdg_decoration_manager_v1[] = {
     &vein_iface_zxdg_toplevel_decoration_v1,
     &vein_iface_xdg_toplevel,
 };
@@ -3735,7 +3735,7 @@ static const struct wl_interface vein_iface_zxdg_decoration_manager_v1 = {
     "zxdg_decoration_manager_v1", 2, 2, vein_reqs_zxdg_decoration_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zxdg_toplevel_decoration_v1[] = {
+static const struct wl_interface *vein_types_zxdg_toplevel_decoration_v1[] = {
     NULL,
     NULL,
 };
@@ -3759,7 +3759,7 @@ static const struct wl_interface vein_iface_zxdg_toplevel_decoration_v1 = {
     "zxdg_toplevel_decoration_v1", 2, 3, vein_reqs_zxdg_toplevel_decoration_v1, 1, vein_evs_zxdg_toplevel_decoration_v1,
 };
 
-static const struct wl_interface * const vein_types_zxdg_exporter_v2[] = {
+static const struct wl_interface *vein_types_zxdg_exporter_v2[] = {
     &vein_iface_zxdg_exported_v2,
     &vein_iface_wl_surface,
 };
@@ -3777,7 +3777,7 @@ static const struct wl_interface vein_iface_zxdg_exporter_v2 = {
     "zxdg_exporter_v2", 1, 2, vein_reqs_zxdg_exporter_v2, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zxdg_importer_v2[] = {
+static const struct wl_interface *vein_types_zxdg_importer_v2[] = {
     &vein_iface_zxdg_imported_v2,
     NULL,
 };
@@ -3795,7 +3795,7 @@ static const struct wl_interface vein_iface_zxdg_importer_v2 = {
     "zxdg_importer_v2", 1, 2, vein_reqs_zxdg_importer_v2, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zxdg_exported_v2[] = {
+static const struct wl_interface *vein_types_zxdg_exported_v2[] = {
     NULL,
 };
 
@@ -3814,7 +3814,7 @@ static const struct wl_interface vein_iface_zxdg_exported_v2 = {
     "zxdg_exported_v2", 1, 1, vein_reqs_zxdg_exported_v2, 1, vein_evs_zxdg_exported_v2,
 };
 
-static const struct wl_interface * const vein_types_zxdg_imported_v2[] = {
+static const struct wl_interface *vein_types_zxdg_imported_v2[] = {
     &vein_iface_wl_surface,
 };
 
@@ -3835,7 +3835,7 @@ static const struct wl_interface vein_iface_zxdg_imported_v2 = {
     "zxdg_imported_v2", 1, 2, vein_reqs_zxdg_imported_v2, 1, vein_evs_zxdg_imported_v2,
 };
 
-static const struct wl_interface * const vein_types_zxdg_output_manager_v1[] = {
+static const struct wl_interface *vein_types_zxdg_output_manager_v1[] = {
     &vein_iface_zxdg_output_v1,
     &vein_iface_wl_output,
 };
@@ -3853,7 +3853,7 @@ static const struct wl_interface vein_iface_zxdg_output_manager_v1 = {
     "zxdg_output_manager_v1", 3, 2, vein_reqs_zxdg_output_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zxdg_output_v1[] = {
+static const struct wl_interface *vein_types_zxdg_output_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -3881,7 +3881,7 @@ static const struct wl_interface vein_iface_zxdg_output_v1 = {
     "zxdg_output_v1", 3, 1, vein_reqs_zxdg_output_v1, 5, vein_evs_zxdg_output_v1,
 };
 
-static const struct wl_interface * const vein_types_zwp_xwayland_keyboard_grab_manager_v1[] = {
+static const struct wl_interface *vein_types_zwp_xwayland_keyboard_grab_manager_v1[] = {
     &vein_iface_zwp_xwayland_keyboard_grab_v1,
     &vein_iface_wl_surface,
     &vein_iface_wl_seat,
@@ -3900,7 +3900,7 @@ static const struct wl_interface vein_iface_zwp_xwayland_keyboard_grab_manager_v
     "zwp_xwayland_keyboard_grab_manager_v1", 1, 2, vein_reqs_zwp_xwayland_keyboard_grab_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwp_xwayland_keyboard_grab_v1[] = {
+static const struct wl_interface *vein_types_zwp_xwayland_keyboard_grab_v1[] = {
     NULL,
 };
 
@@ -3915,7 +3915,7 @@ static const struct wl_interface vein_iface_zwp_xwayland_keyboard_grab_v1 = {
     "zwp_xwayland_keyboard_grab_v1", 1, 1, vein_reqs_zwp_xwayland_keyboard_grab_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_gtk_primary_selection_device_manager[] = {
+static const struct wl_interface *vein_types_gtk_primary_selection_device_manager[] = {
     &vein_iface_gtk_primary_selection_source,
     &vein_iface_gtk_primary_selection_device,
     &vein_iface_wl_seat,
@@ -3936,7 +3936,7 @@ static const struct wl_interface vein_iface_gtk_primary_selection_device_manager
     "gtk_primary_selection_device_manager", 1, 3, vein_reqs_gtk_primary_selection_device_manager, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_gtk_primary_selection_device[] = {
+static const struct wl_interface *vein_types_gtk_primary_selection_device[] = {
     &vein_iface_gtk_primary_selection_source,
     NULL,
     &vein_iface_gtk_primary_selection_offer,
@@ -3961,7 +3961,7 @@ static const struct wl_interface vein_iface_gtk_primary_selection_device = {
     "gtk_primary_selection_device", 1, 2, vein_reqs_gtk_primary_selection_device, 2, vein_evs_gtk_primary_selection_device,
 };
 
-static const struct wl_interface * const vein_types_gtk_primary_selection_offer[] = {
+static const struct wl_interface *vein_types_gtk_primary_selection_offer[] = {
     NULL,
     NULL,
     NULL,
@@ -3984,7 +3984,7 @@ static const struct wl_interface vein_iface_gtk_primary_selection_offer = {
     "gtk_primary_selection_offer", 1, 2, vein_reqs_gtk_primary_selection_offer, 1, vein_evs_gtk_primary_selection_offer,
 };
 
-static const struct wl_interface * const vein_types_gtk_primary_selection_source[] = {
+static const struct wl_interface *vein_types_gtk_primary_selection_source[] = {
     NULL,
     NULL,
     NULL,
@@ -4008,7 +4008,7 @@ static const struct wl_interface vein_iface_gtk_primary_selection_source = {
     "gtk_primary_selection_source", 1, 2, vein_reqs_gtk_primary_selection_source, 2, vein_evs_gtk_primary_selection_source,
 };
 
-static const struct wl_interface * const vein_types_zwp_input_method_v2[] = {
+static const struct wl_interface *vein_types_zwp_input_method_v2[] = {
     NULL,
     NULL,
     NULL,
@@ -4060,7 +4060,7 @@ static const struct wl_interface vein_iface_zwp_input_method_v2 = {
     "zwp_input_method_v2", 1, 7, vein_reqs_zwp_input_method_v2, 7, vein_evs_zwp_input_method_v2,
 };
 
-static const struct wl_interface * const vein_types_zwp_input_popup_surface_v2[] = {
+static const struct wl_interface *vein_types_zwp_input_popup_surface_v2[] = {
     NULL,
     NULL,
     NULL,
@@ -4082,7 +4082,7 @@ static const struct wl_interface vein_iface_zwp_input_popup_surface_v2 = {
     "zwp_input_popup_surface_v2", 1, 1, vein_reqs_zwp_input_popup_surface_v2, 1, vein_evs_zwp_input_popup_surface_v2,
 };
 
-static const struct wl_interface * const vein_types_zwp_input_method_keyboard_grab_v2[] = {
+static const struct wl_interface *vein_types_zwp_input_method_keyboard_grab_v2[] = {
     NULL,
     NULL,
     NULL,
@@ -4117,7 +4117,7 @@ static const struct wl_interface vein_iface_zwp_input_method_keyboard_grab_v2 = 
     "zwp_input_method_keyboard_grab_v2", 1, 1, vein_reqs_zwp_input_method_keyboard_grab_v2, 4, vein_evs_zwp_input_method_keyboard_grab_v2,
 };
 
-static const struct wl_interface * const vein_types_zwp_input_method_manager_v2[] = {
+static const struct wl_interface *vein_types_zwp_input_method_manager_v2[] = {
     &vein_iface_wl_seat,
     &vein_iface_zwp_input_method_v2,
 };
@@ -4135,7 +4135,7 @@ static const struct wl_interface vein_iface_zwp_input_method_manager_v2 = {
     "zwp_input_method_manager_v2", 1, 2, vein_reqs_zwp_input_method_manager_v2, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_org_kde_kwin_server_decoration_manager[] = {
+static const struct wl_interface *vein_types_org_kde_kwin_server_decoration_manager[] = {
     &vein_iface_org_kde_kwin_server_decoration,
     &vein_iface_wl_surface,
     NULL,
@@ -4156,7 +4156,7 @@ static const struct wl_interface vein_iface_org_kde_kwin_server_decoration_manag
     "org_kde_kwin_server_decoration_manager", 1, 1, vein_reqs_org_kde_kwin_server_decoration_manager, 1, vein_evs_org_kde_kwin_server_decoration_manager,
 };
 
-static const struct wl_interface * const vein_types_org_kde_kwin_server_decoration[] = {
+static const struct wl_interface *vein_types_org_kde_kwin_server_decoration[] = {
     NULL,
     NULL,
 };
@@ -4178,7 +4178,7 @@ static const struct wl_interface vein_iface_org_kde_kwin_server_decoration = {
     "org_kde_kwin_server_decoration", 1, 2, vein_reqs_org_kde_kwin_server_decoration, 1, vein_evs_org_kde_kwin_server_decoration,
 };
 
-static const struct wl_interface * const vein_types_zwp_virtual_keyboard_v1[] = {
+static const struct wl_interface *vein_types_zwp_virtual_keyboard_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -4208,7 +4208,7 @@ static const struct wl_interface vein_iface_zwp_virtual_keyboard_v1 = {
     "zwp_virtual_keyboard_v1", 1, 4, vein_reqs_zwp_virtual_keyboard_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwp_virtual_keyboard_manager_v1[] = {
+static const struct wl_interface *vein_types_zwp_virtual_keyboard_manager_v1[] = {
     &vein_iface_wl_seat,
     &vein_iface_zwp_virtual_keyboard_v1,
 };
@@ -4224,7 +4224,7 @@ static const struct wl_interface vein_iface_zwp_virtual_keyboard_manager_v1 = {
     "zwp_virtual_keyboard_manager_v1", 1, 1, vein_reqs_zwp_virtual_keyboard_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwlr_data_control_manager_v1[] = {
+static const struct wl_interface *vein_types_zwlr_data_control_manager_v1[] = {
     &vein_iface_zwlr_data_control_source_v1,
     &vein_iface_zwlr_data_control_device_v1,
     &vein_iface_wl_seat,
@@ -4245,7 +4245,7 @@ static const struct wl_interface vein_iface_zwlr_data_control_manager_v1 = {
     "zwlr_data_control_manager_v1", 2, 3, vein_reqs_zwlr_data_control_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwlr_data_control_device_v1[] = {
+static const struct wl_interface *vein_types_zwlr_data_control_device_v1[] = {
     &vein_iface_zwlr_data_control_source_v1,
     &vein_iface_zwlr_data_control_source_v1,
     &vein_iface_zwlr_data_control_offer_v1,
@@ -4275,7 +4275,7 @@ static const struct wl_interface vein_iface_zwlr_data_control_device_v1 = {
     "zwlr_data_control_device_v1", 2, 3, vein_reqs_zwlr_data_control_device_v1, 4, vein_evs_zwlr_data_control_device_v1,
 };
 
-static const struct wl_interface * const vein_types_zwlr_data_control_source_v1[] = {
+static const struct wl_interface *vein_types_zwlr_data_control_source_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -4299,7 +4299,7 @@ static const struct wl_interface vein_iface_zwlr_data_control_source_v1 = {
     "zwlr_data_control_source_v1", 1, 2, vein_reqs_zwlr_data_control_source_v1, 2, vein_evs_zwlr_data_control_source_v1,
 };
 
-static const struct wl_interface * const vein_types_zwlr_data_control_offer_v1[] = {
+static const struct wl_interface *vein_types_zwlr_data_control_offer_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -4322,7 +4322,7 @@ static const struct wl_interface vein_iface_zwlr_data_control_offer_v1 = {
     "zwlr_data_control_offer_v1", 1, 2, vein_reqs_zwlr_data_control_offer_v1, 1, vein_evs_zwlr_data_control_offer_v1,
 };
 
-static const struct wl_interface * const vein_types_zwlr_foreign_toplevel_manager_v1[] = {
+static const struct wl_interface *vein_types_zwlr_foreign_toplevel_manager_v1[] = {
     &vein_iface_zwlr_foreign_toplevel_handle_v1,
 };
 
@@ -4342,7 +4342,7 @@ static const struct wl_interface vein_iface_zwlr_foreign_toplevel_manager_v1 = {
     "zwlr_foreign_toplevel_manager_v1", 3, 1, vein_reqs_zwlr_foreign_toplevel_manager_v1, 2, vein_evs_zwlr_foreign_toplevel_manager_v1,
 };
 
-static const struct wl_interface * const vein_types_zwlr_foreign_toplevel_handle_v1[] = {
+static const struct wl_interface *vein_types_zwlr_foreign_toplevel_handle_v1[] = {
     &vein_iface_wl_seat,
     &vein_iface_wl_surface,
     NULL,
@@ -4398,7 +4398,7 @@ static const struct wl_interface vein_iface_zwlr_foreign_toplevel_handle_v1 = {
     "zwlr_foreign_toplevel_handle_v1", 3, 10, vein_reqs_zwlr_foreign_toplevel_handle_v1, 8, vein_evs_zwlr_foreign_toplevel_handle_v1,
 };
 
-static const struct wl_interface * const vein_types_zwlr_gamma_control_manager_v1[] = {
+static const struct wl_interface *vein_types_zwlr_gamma_control_manager_v1[] = {
     &vein_iface_zwlr_gamma_control_v1,
     &vein_iface_wl_output,
 };
@@ -4416,7 +4416,7 @@ static const struct wl_interface vein_iface_zwlr_gamma_control_manager_v1 = {
     "zwlr_gamma_control_manager_v1", 1, 2, vein_reqs_zwlr_gamma_control_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwlr_gamma_control_v1[] = {
+static const struct wl_interface *vein_types_zwlr_gamma_control_v1[] = {
     NULL,
     NULL,
 };
@@ -4439,7 +4439,7 @@ static const struct wl_interface vein_iface_zwlr_gamma_control_v1 = {
     "zwlr_gamma_control_v1", 1, 2, vein_reqs_zwlr_gamma_control_v1, 2, vein_evs_zwlr_gamma_control_v1,
 };
 
-static const struct wl_interface * const vein_types_zwlr_layer_shell_v1[] = {
+static const struct wl_interface *vein_types_zwlr_layer_shell_v1[] = {
     &vein_iface_zwlr_layer_surface_v1,
     &vein_iface_wl_surface,
     &vein_iface_wl_output,
@@ -4460,7 +4460,7 @@ static const struct wl_interface vein_iface_zwlr_layer_shell_v1 = {
     "zwlr_layer_shell_v1", 5, 2, vein_reqs_zwlr_layer_shell_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwlr_layer_surface_v1[] = {
+static const struct wl_interface *vein_types_zwlr_layer_surface_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -4513,7 +4513,7 @@ static const struct wl_interface vein_iface_zwlr_layer_surface_v1 = {
     "zwlr_layer_surface_v1", 5, 10, vein_reqs_zwlr_layer_surface_v1, 2, vein_evs_zwlr_layer_surface_v1,
 };
 
-static const struct wl_interface * const vein_types_zwlr_output_manager_v1[] = {
+static const struct wl_interface *vein_types_zwlr_output_manager_v1[] = {
     &vein_iface_zwlr_output_configuration_v1,
     NULL,
     &vein_iface_zwlr_output_head_v1,
@@ -4539,7 +4539,7 @@ static const struct wl_interface vein_iface_zwlr_output_manager_v1 = {
     "zwlr_output_manager_v1", 4, 2, vein_reqs_zwlr_output_manager_v1, 3, vein_evs_zwlr_output_manager_v1,
 };
 
-static const struct wl_interface * const vein_types_zwlr_output_head_v1[] = {
+static const struct wl_interface *vein_types_zwlr_output_head_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -4585,7 +4585,7 @@ static const struct wl_interface vein_iface_zwlr_output_head_v1 = {
     "zwlr_output_head_v1", 4, 1, vein_reqs_zwlr_output_head_v1, 14, vein_evs_zwlr_output_head_v1,
 };
 
-static const struct wl_interface * const vein_types_zwlr_output_mode_v1[] = {
+static const struct wl_interface *vein_types_zwlr_output_mode_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -4609,7 +4609,7 @@ static const struct wl_interface vein_iface_zwlr_output_mode_v1 = {
     "zwlr_output_mode_v1", 3, 1, vein_reqs_zwlr_output_mode_v1, 4, vein_evs_zwlr_output_mode_v1,
 };
 
-static const struct wl_interface * const vein_types_zwlr_output_configuration_v1[] = {
+static const struct wl_interface *vein_types_zwlr_output_configuration_v1[] = {
     &vein_iface_zwlr_output_configuration_head_v1,
     &vein_iface_zwlr_output_head_v1,
     &vein_iface_zwlr_output_head_v1,
@@ -4640,7 +4640,7 @@ static const struct wl_interface vein_iface_zwlr_output_configuration_v1 = {
     "zwlr_output_configuration_v1", 4, 5, vein_reqs_zwlr_output_configuration_v1, 3, vein_evs_zwlr_output_configuration_v1,
 };
 
-static const struct wl_interface * const vein_types_zwlr_output_configuration_head_v1[] = {
+static const struct wl_interface *vein_types_zwlr_output_configuration_head_v1[] = {
     &vein_iface_zwlr_output_mode_v1,
     NULL,
     NULL,
@@ -4673,7 +4673,7 @@ static const struct wl_interface vein_iface_zwlr_output_configuration_head_v1 = 
     "zwlr_output_configuration_head_v1", 4, 6, vein_reqs_zwlr_output_configuration_head_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwlr_output_power_manager_v1[] = {
+static const struct wl_interface *vein_types_zwlr_output_power_manager_v1[] = {
     &vein_iface_zwlr_output_power_v1,
     &vein_iface_wl_output,
 };
@@ -4691,7 +4691,7 @@ static const struct wl_interface vein_iface_zwlr_output_power_manager_v1 = {
     "zwlr_output_power_manager_v1", 1, 2, vein_reqs_zwlr_output_power_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwlr_output_power_v1[] = {
+static const struct wl_interface *vein_types_zwlr_output_power_v1[] = {
     NULL,
     NULL,
 };
@@ -4714,7 +4714,7 @@ static const struct wl_interface vein_iface_zwlr_output_power_v1 = {
     "zwlr_output_power_v1", 1, 2, vein_reqs_zwlr_output_power_v1, 2, vein_evs_zwlr_output_power_v1,
 };
 
-static const struct wl_interface * const vein_types_zwlr_screencopy_manager_v1[] = {
+static const struct wl_interface *vein_types_zwlr_screencopy_manager_v1[] = {
     &vein_iface_zwlr_screencopy_frame_v1,
     NULL,
     &vein_iface_wl_output,
@@ -4742,7 +4742,7 @@ static const struct wl_interface vein_iface_zwlr_screencopy_manager_v1 = {
     "zwlr_screencopy_manager_v1", 3, 3, vein_reqs_zwlr_screencopy_manager_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwlr_screencopy_frame_v1[] = {
+static const struct wl_interface *vein_types_zwlr_screencopy_frame_v1[] = {
     &vein_iface_wl_buffer,
     &vein_iface_wl_buffer,
     NULL,
@@ -4787,7 +4787,7 @@ static const struct wl_interface vein_iface_zwlr_screencopy_frame_v1 = {
     "zwlr_screencopy_frame_v1", 3, 3, vein_reqs_zwlr_screencopy_frame_v1, 7, vein_evs_zwlr_screencopy_frame_v1,
 };
 
-static const struct wl_interface * const vein_types_zwlr_virtual_pointer_v1[] = {
+static const struct wl_interface *vein_types_zwlr_virtual_pointer_v1[] = {
     NULL,
     NULL,
     NULL,
@@ -4838,7 +4838,7 @@ static const struct wl_interface vein_iface_zwlr_virtual_pointer_v1 = {
     "zwlr_virtual_pointer_v1", 2, 9, vein_reqs_zwlr_virtual_pointer_v1, 0, NULL,
 };
 
-static const struct wl_interface * const vein_types_zwlr_virtual_pointer_manager_v1[] = {
+static const struct wl_interface *vein_types_zwlr_virtual_pointer_manager_v1[] = {
     &vein_iface_wl_seat,
     &vein_iface_zwlr_virtual_pointer_v1,
     &vein_iface_wl_seat,
