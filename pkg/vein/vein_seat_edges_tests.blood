@@ -1,0 +1,209 @@
+namespace vein
+
+test "pointer flush_pending re-entrancy guard rejects nested flushes" {
+    let ptr = seat.PointerHandle.new()
+    ptr.set_focus(seat.FocusTarget.Wayland { surface_id: 10u64 }, 1u32)
+    ptr.queue_command(seat.SeatCommand.Motion { x: 5.0, y: 6.0, time_msec: 7u32 })
+
+    // Simulate a nested call while a flush is already active.
+    ptr.flushing = true
+    let blocked = ptr.flush_pending(seat.FocusTarget.Wayland { surface_id: 20u64 }, 2u32)
+    assert blocked == 0u32
+    assert ptr.pending_cmds.len() == 1u64
+    assert ptr.focus.surface_id() == 10u64
+    assert ptr.x == 0.0
+
+    // Outer flush resumes normally and clears the guard afterwards.
+    ptr.flushing = false
+    let processed = ptr.flush_pending(seat.FocusTarget.Wayland { surface_id: 20u64 }, 3u32)
+    assert processed == 1u32
+    assert ptr.pending_cmds.len() == 0u64
+    assert ptr.x == 5.0
+    assert ptr.y == 6.0
+    assert !ptr.flushing
+
+    // Motion flush records a motion log entry with time_msec as serial.
+    assert ptr.event_log.len() == 2u64
+    assert ptr.event_log[1].kind == seat.PTR_LOG_MOTION
+    assert ptr.event_log[1].serial == 7u32
+}
+
+test "pointer multi-button grab release and empty-button stack release" {
+    let ptr = seat.PointerHandle.new()
+    ptr.set_focus(seat.FocusTarget.Wayland { surface_id: 10u64 }, 1u32)
+    ptr.set_grab(seat.PointerGrab {
+        kind: .Click,
+        target: seat.FocusTarget.Wayland { surface_id: 10u64 },
+        serial: 2u32,
+        button: 272u32,
+        start_x: 0.0,
+        start_y: 0.0,
+        active: true,
+    })
+    assert ptr.is_grabbed()
+
+    ptr.button_step(272u32, true, 3u32)
+    ptr.button_step(272u32, true, 4u32)
+    assert ptr.pressed_buttons.len() == 1u64
+    ptr.button_step(273u32, true, 5u32)
+    assert ptr.pressed_buttons.len() == 2u64
+
+    // Releasing a non-grab button while another button is held keeps the grab.
+    ptr.button_step(273u32, false, 6u32)
+    assert ptr.pressed_buttons.len() == 1u64
+    assert ptr.is_grabbed()
+    assert ptr.pending_cmds.len() == 0u64
+
+    // Releasing the grab button releases the grab and queues RefreshFocus.
+    ptr.button_step(272u32, false, 7u32)
+    assert ptr.pressed_buttons.len() == 0u64
+    assert !ptr.is_grabbed()
+    assert ptr.pending_cmds.len() == 1u64
+
+    // A grab also releases when the last pressed button goes up (len == 0 path).
+    ptr.set_grab(seat.PointerGrab {
+        kind: .Move,
+        target: seat.FocusTarget.Wayland { surface_id: 10u64 },
+        serial: 8u32,
+        button: 300u32,
+        start_x: 0.0,
+        start_y: 0.0,
+        active: true,
+    })
+    ptr.button_step(301u32, true, 9u32)
+    assert ptr.is_grabbed()
+    ptr.button_step(301u32, false, 10u32)
+    assert !ptr.is_grabbed()
+    assert ptr.pending_cmds.len() == 2u64
+
+    let flushed = ptr.flush_pending(seat.FocusTarget.Wayland { surface_id: 20u64 }, 11u32)
+    assert flushed == 2u32
+    assert ptr.refresh_count == 2u32
+    assert ptr.focus.surface_id() == 20u64
+    assert ptr.flushing == false
+}
+
+test "pointer flush_pending drains queued SendEnter commands in order" {
+    let ptr = seat.PointerHandle.new()
+    ptr.set_focus(seat.FocusTarget.Wayland { surface_id: 10u64 }, 1u32)
+    ptr.queue_command(seat.SeatCommand.SendEnter {
+        target: seat.FocusTarget.Wayland { surface_id: 77u64 },
+        x: 12.0,
+        y: 34.0,
+        serial: 5u32,
+    })
+    ptr.queue_command(seat.SeatCommand.SendEnter {
+        target: seat.FocusTarget.Wayland { surface_id: 88u64 },
+        x: 56.0,
+        y: 78.0,
+        serial: 6u32,
+    })
+
+    // Fallback target is unused because no RefreshFocus was queued.
+    let processed = ptr.flush_pending(seat.FocusTarget.Wayland { surface_id: 999u64 }, 9u32)
+    assert processed == 2u32
+    assert ptr.pending_cmds.len() == 0u64
+    assert ptr.focus.surface_id() == 88u64
+    assert ptr.x == 56.0
+    assert ptr.y == 78.0
+    assert ptr.refresh_count == 0u32
+
+    // ENTER 10 from initial focus, then leave/enter 77, then leave/enter 88.
+    assert ptr.event_log.len() == 5u64
+    assert ptr.event_log[0].kind == seat.PTR_LOG_ENTER && ptr.event_log[0].surface_id == 10u64
+    assert ptr.event_log[1].kind == seat.PTR_LOG_LEAVE && ptr.event_log[1].surface_id == 10u64
+    assert ptr.event_log[2].kind == seat.PTR_LOG_ENTER && ptr.event_log[2].surface_id == 77u64
+    assert ptr.event_log[2].serial == 5u32
+    assert ptr.event_log[3].kind == seat.PTR_LOG_LEAVE && ptr.event_log[3].surface_id == 77u64
+    assert ptr.event_log[4].kind == seat.PTR_LOG_ENTER && ptr.event_log[4].surface_id == 88u64
+    assert ptr.event_log[4].serial == 6u32
+}
+
+test "seat alloc_serial wraps from u32 max to 1" {
+    let s = seat.Seat.new("seat0")
+    assert s.next_serial == 1u32
+    assert s.alloc_serial() == 1u32
+    assert s.next_serial == 2u32
+
+    s.next_serial = 0xFFFFFFFEu32
+    assert s.alloc_serial() == 0xFFFFFFFEu32
+    assert s.next_serial == 0xFFFFFFFFu32
+    assert s.alloc_serial() == 0xFFFFFFFFu32
+    assert s.next_serial == 1u32
+    assert s.alloc_serial() == 1u32
+    assert s.next_serial == 2u32
+}
+
+test "touch handle slot overwrite motion up cancel and frame count" {
+    let touch = seat.TouchHandle.new()
+    assert touch.frame_count == 0u32
+
+    touch.down(0i32, seat.FocusTarget.Wayland { surface_id: 1u64 }, 10.5, 20.25)
+    assert touch.active_points.len() == 1u64
+    assert touch.active_points[0].slot == 0i32
+    assert touch.active_points[0].x_milli == 10500i32
+    assert touch.active_points[0].y_milli == 20250i32
+
+    // Re-down on the same slot overwrites rather than duplicating.
+    touch.down(0i32, seat.FocusTarget.Wayland { surface_id: 2u64 }, 5.0, 6.0)
+    assert touch.active_points.len() == 1u64
+    assert touch.active_points[0].target.surface_id() == 2u64
+    assert touch.active_points[0].x_milli == 5000i32
+    assert touch.active_points[0].y_milli == 6000i32
+
+    touch.down(1i32, seat.FocusTarget.Wayland { surface_id: 3u64 }, 1.0, 2.0)
+    assert touch.active_points.len() == 2u64
+
+    touch.motion(0i32, 7.25, 8.5)
+    assert touch.active_points[0].x_milli == 7250i32
+    assert touch.active_points[0].y_milli == 8500i32
+    assert touch.active_points[1].x_milli == 1000i32
+    touch.motion(9i32, 100.0, 100.0)
+    assert touch.active_points.len() == 2u64
+
+    touch.frame()
+    touch.frame()
+    assert touch.frame_count == 2u32
+
+    touch.up(0i32)
+    assert touch.active_points.len() == 1u64
+    assert touch.active_points[0].slot == 1i32
+    touch.up(9i32)
+    assert touch.active_points.len() == 1u64
+
+    touch.down(2i32, seat.FocusTarget.None, 3.0, 4.0)
+    assert touch.active_points.len() == 2u64
+    touch.cancel()
+    assert touch.active_points.len() == 0u64
+    assert touch.frame_count == 2u32
+}
+
+test "cursor state hidden named and surface transitions" {
+    let c = seat.CursorState.new()
+    assert c.visible
+    assert c.scale == 1i32
+    assert match c.status { .Named { name } => name == "default", _ => false }
+
+    c.set_hidden()
+    assert !c.visible
+    assert match c.status { .Hidden => true, _ => false }
+
+    c.set_named("pointer")
+    assert c.visible
+    assert match c.status { .Named { name } => name == "pointer", _ => false }
+
+    c.set_surface(42u64, 5i32, 7i32)
+    assert c.visible
+    assert match c.status {
+        .Surface { surface_id, hotspot_x, hotspot_y } => surface_id == 42u64 && hotspot_x == 5i32 && hotspot_y == 7i32,
+        _ => false,
+    }
+
+    c.set_hidden()
+    assert !c.visible
+    assert match c.status { .Hidden => true, _ => false }
+
+    c.set_named("text")
+    assert c.visible
+    assert match c.status { .Named { name } => name == "text", _ => false }
+}
