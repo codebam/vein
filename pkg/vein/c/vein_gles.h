@@ -7,6 +7,15 @@
 
 #define VEIN_GLES_MAX_PLANES 4u
 
+// Packed YCbCr EGL_EXT_image_dma_buf_import hint bits in VeinGlesDmabuf.flags.
+#define VEIN_GLES_DMABUF_FLAG_HAS_YCBCR (1u << 0)
+#define VEIN_GLES_DMABUF_MATRIX_SHIFT   1u
+#define VEIN_GLES_DMABUF_MATRIX_MASK    (3u << 1)
+#define VEIN_GLES_DMABUF_RANGE_SHIFT    3u
+#define VEIN_GLES_DMABUF_RANGE_MASK     (3u << 3)
+#define VEIN_GLES_DMABUF_SITING_SHIFT   5u
+#define VEIN_GLES_DMABUF_SITING_MASK    (7u << 5)
+
 typedef struct {
     uint32_t width;
     uint32_t height;
@@ -28,10 +37,26 @@ int32_t  vein_gles_make_current(uint64_t ctx_id);
 int32_t  vein_gles_is_gles3(uint64_t ctx_id);
 int32_t  vein_gles_background_effects_available(uint64_t ctx_id);
 
-// Framebuffer objects
+// Framebuffer objects & scanout
 uint64_t vein_gles_create_fbo(uint64_t ctx_id, int32_t width, int32_t height, uint32_t fourcc);
+uint64_t vein_gles_create_scanout_fbo(
+    uint64_t ctx_id,
+    int32_t width,
+    int32_t height,
+    uint32_t fourcc,
+    int32_t *out_dmabuf_fd,
+    uint32_t *out_stride,
+    uint64_t *out_modifier
+);
 void     vein_gles_destroy_fbo(uint64_t ctx_id, uint64_t fbo_id);
 int32_t  vein_gles_bind_fbo(uint64_t ctx_id, uint64_t fbo_id, int32_t width, int32_t height);
+void     vein_gles_finish(uint64_t ctx_id);
+int32_t  vein_gles_query_dmabuf_formats(
+    uint64_t ctx_id,
+    uint32_t *out_fourccs,
+    uint64_t *out_modifiers,
+    uint32_t max_pairs
+);
 
 // Textures (SHM & DMA-BUF)
 uint64_t vein_gles_upload_shm(uint64_t ctx_id, const uint8_t *pixels, uint32_t width, uint32_t height, uint32_t stride, uint32_t fourcc);

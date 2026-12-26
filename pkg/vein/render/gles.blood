@@ -1,5 +1,20 @@
 namespace vein.render
 
+@derive(Copy, Eq, Show)
+pub struct GlesDmabufFormat {
+    pub fourcc: u32
+    pub modifier: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct GlesScanoutFbo {
+    pub fbo_id: u64
+    pub dmabuf_fd: i32
+    pub stride: u32
+    pub modifier: u64
+}
+
+@derive(Copy)
 pub struct GlesDmabufExport {
     pub fd: i32
     pub stride: u32
@@ -7,6 +22,7 @@ pub struct GlesDmabufExport {
     pub modifier: u64
 }
 
+@derive(Copy)
 pub struct GlesRenderer {
     pub handle: u64
 }
@@ -47,8 +63,42 @@ pub fn GlesRenderer.create_fbo(r: GlesRenderer, width: i32, height: i32, fourcc:
     fbo
 }
 
+pub fn GlesRenderer.create_scanout_fbo(r: GlesRenderer, width: i32, height: i32, fourcc: u32) -> GlesScanoutFbo needs { VeinRenderSys } fails { RenderError } {
+    let fd: i32 = -1i32
+    let stride: u32 = 0u32
+    let modifier: u64 = DRM_MOD_INVALID
+    let fbo = VeinRenderSys.gles_create_scanout_fbo(r.handle, width, height, fourcc, mut fd, mut stride, mut modifier)
+    if fbo == 0u64 {
+        fail RenderError.TargetFailed { msg: "vein_gles_create_scanout_fbo failed" }
+    }
+    GlesScanoutFbo { fbo_id: fbo, dmabuf_fd: fd, stride, modifier }
+}
+
 pub fn GlesRenderer.destroy_fbo(r: GlesRenderer, fbo_id: u64) needs { VeinRenderSys } {
     VeinRenderSys.gles_destroy_fbo(r.handle, fbo_id)
+}
+
+pub fn GlesRenderer.finish(r: GlesRenderer) needs { VeinRenderSys } {
+    VeinRenderSys.gles_finish(r.handle)
+}
+
+pub fn GlesRenderer.query_dmabuf_formats(r: GlesRenderer, max_pairs: u32) -> Vec<GlesDmabufFormat> needs { VeinRenderSys } {
+    if max_pairs == 0u32 { return [] }
+    let cap: u64 = max_pairs.to_u64()
+    let fourccs: Vec<u32> = std.Vec.filled(cap, 0u32)
+    let mods: Vec<u64> = std.Vec.filled(cap, DRM_MOD_INVALID)
+    let n = VeinRenderSys.gles_query_dmabuf_formats(
+        r.handle,
+        mut fourccs.slice_mut(0u64, cap),
+        mut mods.slice_mut(0u64, cap),
+        max_pairs,
+    )
+    let count = std.num.max(n.to_i64(), 0i64).to_u64()
+    let out: Vec<GlesDmabufFormat> = []
+    for i in 0..count {
+        out.push(GlesDmabufFormat { fourcc: fourccs[i], modifier: mods[i] })
+    }
+    out
 }
 
 pub fn GlesRenderer.upload_shm(r: GlesRenderer, pixels: [u8], width: u32, height: u32, stride: u32, fourcc: u32) -> TextureId needs { VeinRenderSys } fails { RenderError } {
@@ -60,16 +110,26 @@ pub fn GlesRenderer.upload_shm(r: GlesRenderer, pixels: [u8], width: u32, height
 }
 
 pub fn GlesRenderer.import_dmabuf(r: GlesRenderer, desc: DmabufDesc) -> TextureId needs { VeinRenderSys } fails { RenderError } {
+    let siting_code: u32 = match desc.ycbcr.siting {
+        .CositedEven => VK_YCBCR_SITING_COSITED_COSITED,
+        .Midpoint => VK_YCBCR_SITING_MIDPOINT_MIDPOINT,
+    }
+    r.import_dmabuf_with_hints(desc, siting_code)?
+}
+
+pub fn GlesRenderer.import_dmabuf_with_hints(r: GlesRenderer, desc: DmabufDesc, siting_code: u32) -> TextureId needs { VeinRenderSys } fails { RenderError } {
     let n = std.num.min(desc.fds.len(), 4u64)
     if n == 0u64 {
         fail RenderError.TextureFailed { msg: "empty dmabuf plane list" }
     }
+    let ycbcr = desc.ycbcr.resolve_for_height(desc.height)
+    let flags = pack_gles_ycbcr_flags(ycbcr.matrix.code(), ycbcr.range.code(), siting_code)
     let raw = RawGlesDmabuf {
         width: desc.width,
         height: desc.height,
         fourcc: desc.fourcc,
         num_planes: n.to_u32(),
-        flags: 0u32,
+        flags,
         _pad: 0u32,
         fds: [-1i32; 4],
         offsets: [0u32; 4],
@@ -95,6 +155,14 @@ pub fn GlesRenderer.destroy_texture(r: GlesRenderer, tex: TextureId) needs { Vei
     }
 }
 
+priv fn gles_apply_scissor(r: GlesRenderer, clip: Option<vein.desktop.Rect>, fb_h: i32) needs { VeinRenderSys } {
+    if clip is .Some(c) {
+        VeinRenderSys.gles_set_scissor(r.handle, c.x, c.y, c.width, c.height, fb_h)
+    } else {
+        VeinRenderSys.gles_disable_scissor(r.handle)
+    }
+}
+
 priv fn gles_draw_element(
     r: GlesRenderer,
     fbo_id: u64,
@@ -106,6 +174,7 @@ priv fn gles_draw_element(
     sx: f32,
     sy: f32,
     radii_override: Option<CornerRadii>,
+    active_clip: Option<vein.desktop.Rect>,
 ) needs { VeinRenderSys } fails { RenderError } {
     match elem {
         .Solid { rect, color, radii, alpha } => {
@@ -182,18 +251,31 @@ priv fn gles_draw_element(
             if rc != 0i32 { fail RenderError.DrawFailed { msg: "gles memory draw failed" } }
         }
         .Crop { clip, inner } => {
-            VeinRenderSys.gles_set_scissor(r.handle, clip.x + dx, clip.y + dy, clip.width, clip.height, fb_h)
-            gles_draw_element(r, fbo_id, fb_w, fb_h, inner, dx, dy, sx, sy, radii_override)?
-            VeinRenderSys.gles_disable_scissor(r.handle)
+            let cw = (clip.width.to_f32() * sx + 0.5f32).to_i32()
+            let ch = (clip.height.to_f32() * sy + 0.5f32).to_i32()
+            let inner_clip = vein.desktop.Rect.new(clip.x + dx, clip.y + dy, cw, ch)
+            let merged_opt: Option<vein.desktop.Rect> = if inner_clip.width <= 0i32 || inner_clip.height <= 0i32 {
+                .None
+            } else {
+                match active_clip {
+                    .Some(outer) => outer.intersection(inner_clip),
+                    .None => .Some(inner_clip),
+                }
+            }
+            if merged_opt is .Some(merged) {
+                gles_apply_scissor(r, .Some(merged), fb_h)
+                defer gles_apply_scissor(r, active_clip, fb_h)
+                gles_draw_element(r, fbo_id, fb_w, fb_h, inner, dx, dy, sx, sy, radii_override, .Some(merged))?
+            }
         }
         .Rounded { radii, inner } => {
-            gles_draw_element(r, fbo_id, fb_w, fb_h, inner, dx, dy, sx, sy, .Some(radii))?
+            gles_draw_element(r, fbo_id, fb_w, fb_h, inner, dx, dy, sx, sy, .Some(radii), active_clip)?
         }
         .Rescale { scale_x, scale_y, inner } => {
-            gles_draw_element(r, fbo_id, fb_w, fb_h, inner, dx, dy, sx * scale_x, sy * scale_y, radii_override)?
+            gles_draw_element(r, fbo_id, fb_w, fb_h, inner, dx, dy, sx * scale_x, sy * scale_y, radii_override, active_clip)?
         }
         .Relocate { dx: ox, dy: oy, inner } => {
-            gles_draw_element(r, fbo_id, fb_w, fb_h, inner, dx + ox, dy + oy, sx, sy, radii_override)?
+            gles_draw_element(r, fbo_id, fb_w, fb_h, inner, dx + ox, dy + oy, sx, sy, radii_override, active_clip)?
         }
     }
 }
@@ -208,7 +290,7 @@ pub fn GlesRenderer.render_frame(r: GlesRenderer, fbo_id: u64, frame: OutputFram
     let cc = frame.ctx.clear_color
     VeinRenderSys.gles_clear(r.handle, cc.r, cc.g, cc.b, cc.a)
     for elem in frame.elements {
-        gles_draw_element(r, fbo_id, w, h, elem, 0i32, 0i32, 1.0f32, 1.0f32, .None)?
+        gles_draw_element(r, fbo_id, w, h, elem, 0i32, 0i32, 1.0f32, 1.0f32, .None, .None)?
     }
 }
 

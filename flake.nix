@@ -35,14 +35,15 @@
           nativeBuildInputs = [ pkgs.pkg-config ];
           buildInputs = cLibs;
         } ''
+          set -euo pipefail
           mkdir -p $out
           cflags=""
           ldflags=""
           for pkg in wayland-server libdrm gbm egl glesv2 vulkan libseat libudev libinput xkbcommon xcb xcb-icccm xcb-ewmh xcb-xfixes xcb-composite xcb-render xcb-res; do
-            c="$(pkg-config --cflags "$pkg" 2>/dev/null || true)"
-            l="$(pkg-config --libs-only-L "$pkg" 2>/dev/null || true)"
-            [ -n "$c" ] && cflags="$cflags $c"
-            [ -n "$l" ] && ldflags="$ldflags $l"
+            c="$(pkg-config --cflags "$pkg")"
+            l="$(pkg-config --libs-only-L "$pkg")"
+            if [ -n "$c" ]; then cflags="$cflags $c"; fi
+            if [ -n "$l" ]; then ldflags="$ldflags $l"; fi
           done
           printf '%s' "$cflags" > $out/cflags
           printf '%s' "$ldflags" > $out/ldflags
@@ -120,6 +121,63 @@
             ln -s $out/share/blood/std-store $out/std-store
           '';
         };
+
+        bloodCheckEnv = ''
+          set -euo pipefail
+          export HOME="$TMPDIR/home"
+          mkdir -p "$HOME" "$TMPDIR/blood-cache" "$TMPDIR/blood-db" "$TMPDIR/blood-official"
+          tar -xzf ${bloodOfficialSrc} --strip-components=1 -C "$TMPDIR/blood-official"
+          (
+            cd "$TMPDIR/blood-official"
+            git init -q
+            git config user.name nix
+            git config user.email nix@localhost
+            git add -A
+            git commit -qm v0.0.21
+            git tag v0.0.21
+          )
+          export BLOOD_TOOLCHAIN=local
+          export BLOOD_STD_STORE="${bloodToolchain}/std-store"
+          export BLOOD_PKG_OFFICIAL_REPO="$TMPDIR/blood-official"
+          export BLOOD_PKG_CACHE="$TMPDIR/blood-cache"
+          export BLOOD_DB="$TMPDIR/blood-db"
+          export BLOOD_CC="${bloodCc}/bin/blood-cc"
+          export WAYLAND_XML="${pkgs.wayland-scanner}/share/wayland/wayland.xml"
+          export WAYLAND_PROTOCOLS_DIR="${pkgs.wayland-protocols}/share/wayland-protocols"
+        '';
+
+        bloodCheckInputs = [
+          bloodToolchain
+          pkgs.git
+          pkgs.pkg-config
+          pkgs.wayland-scanner
+          pkgs.llvmPackages.clang
+          pkgs.llvmPackages.compiler-rt
+          pkgs.llvmPackages.lld
+          bloodCc
+        ];
+
+        mkBloodCheck = name: script: pkgs.stdenv.mkDerivation {
+          inherit name;
+          src = ./.;
+          nativeBuildInputs = bloodCheckInputs;
+          buildInputs = cLibs;
+          dontConfigure = true;
+          buildPhase = ''
+            runHook preBuild
+            ${bloodCheckEnv}
+            rm -f package.lock
+            blood pkg lock
+            ${script}
+            runHook postBuild
+          '';
+          installPhase = ''
+            runHook preInstall
+            mkdir -p $out
+            touch $out/ok
+            runHook postInstall
+          '';
+        };
       in
       {
         packages.default = pkgs.stdenv.mkDerivation {
@@ -163,20 +221,22 @@
             rm -f package.lock
             blood pkg lock
             blood check --all-errors
-            blood build vein.scanner.main -o vein-scanner 2>/dev/null || true
+            blood build vein.scanner.main -o vein-scanner
             runHook postBuild
           '';
           installPhase = ''
             runHook preInstall
             mkdir -p $out/share/vein $out/bin
             cp -r pkg/vein LICENSE $out/share/vein/
-            [ -x vein-scanner ] && install -m755 vein-scanner $out/bin/vein-scanner || true
+            install -m755 vein-scanner $out/bin/vein-scanner
             runHook postInstall
           '';
         };
 
         devShells.default = pkgs.mkShell {
-          packages = with pkgs; [
+          packages = [
+            bloodToolchain
+          ] ++ (with pkgs; [
             pkg-config
             wayland-scanner
             glslang
@@ -184,14 +244,63 @@
             llvmPackages.compiler-rt
             llvmPackages.lld
             bloodCc
-          ] ++ cLibs;
+          ]) ++ cLibs;
 
           shellHook = ''
-            export PATH="$HOME/.blood/bin:$PATH"
+            export PATH="${bloodToolchain}/bin:$HOME/.blood/bin:$PATH"
+            export BLOOD_TOOLCHAIN=local
+            export BLOOD_STD_STORE="${bloodToolchain}/std-store"
             export BLOOD_CC="${bloodCc}/bin/blood-cc"
             export WAYLAND_XML="${pkgs.wayland-scanner}/share/wayland/wayland.xml"
             export WAYLAND_PROTOCOLS_DIR="${pkgs.wayland-protocols}/share/wayland-protocols"
           '';
+        };
+
+        checks = {
+          blood-check = mkBloodCheck "vein-blood-check" ''
+            blood check --all-errors
+          '';
+
+          blood-test = mkBloodCheck "vein-blood-test" ''
+            blood test pkg/vein tools/scanner
+          '';
+
+          gen-protocols = mkBloodCheck "vein-gen-protocols-check" ''
+            bash scripts/gen-protocols.sh --check
+          '';
+
+          c-compile = pkgs.stdenv.mkDerivation {
+            name = "vein-c-clang-check";
+            src = ./.;
+            nativeBuildInputs = [
+              pkgs.pkg-config
+              pkgs.llvmPackages.clang
+            ];
+            buildInputs = cLibs;
+            dontConfigure = true;
+            buildPhase = ''
+              set -euo pipefail
+              mkdir -p clang-check
+              cflags=""
+              for pkg in wayland-server libdrm gbm egl glesv2 vulkan libseat libudev libinput xkbcommon xcb xcb-icccm xcb-ewmh xcb-xfixes xcb-composite xcb-render xcb-res; do
+                cflags="$cflags $(pkg-config --cflags "$pkg")"
+              done
+              for f in pkg/vein/c/*.c; do
+                # The scanner-generated protocol tables pass const arrays to
+                # wl_message.types; keep that one diagnostic non-fatal while
+                # every other -Wall -Wextra warning remains an error.
+                ${pkgs.llvmPackages.clang}/bin/clang \
+                  -std=c11 -Wall -Wextra -Werror \
+                  -Wno-error=incompatible-pointer-types-discards-qualifiers \
+                  -I pkg/vein/c $cflags \
+                  -c "$f" -o "clang-check/$(basename "$f").o"
+              done
+            '';
+            installPhase = ''
+              mkdir -p $out
+              touch $out/ok
+            '';
+          };
         };
       }
     );

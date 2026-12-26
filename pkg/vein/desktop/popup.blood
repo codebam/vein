@@ -1,5 +1,6 @@
 namespace vein.desktop
 
+/// Pending xdg_positioner state used to place a popup before commit.
 @derive(Copy, Eq, Show)
 pub struct PositionerState {
     pub width: i32
@@ -16,6 +17,7 @@ pub struct PositionerState {
     pub parent_configure: u32
 }
 
+/// Creates a positioner with zero size and default anchor, gravity, and constraints.
 pub fn PositionerState.new() -> PositionerState {
     PositionerState {
         width: 0i32,
@@ -33,10 +35,12 @@ pub fn PositionerState.new() -> PositionerState {
     }
 }
 
+/// Returns true when width, height, and anchor rect have been set for a popup commit.
 pub fn PositionerState.is_complete(p: PositionerState) -> bool {
     p.width > 0i32 && p.height > 0i32 && p.anchor_rect.width >= 0i32 && p.anchor_rect.height >= 0i32
 }
 
+// Maps a positioner anchor to the horizontal anchor point of the anchor rect.
 priv fn anchor_has_left(a: u32) -> bool {
     a == vein.proto.ENUM_XDG_POSITIONER_ANCHOR_LEFT
         || a == vein.proto.ENUM_XDG_POSITIONER_ANCHOR_TOP_LEFT
@@ -129,6 +133,7 @@ priv fn fits_y(y: i32, h: i32, area: Rect) -> bool {
     y >= area.y && y + h <= area.y + area.height
 }
 
+/// Computes the popup rectangle, applying flip, slide, and resize constraints.
 pub fn PositionerState.unconstrain(p: PositionerState, work_area: Rect) -> Rect {
     let w = p.width
     let h = p.height
@@ -193,6 +198,7 @@ pub fn PositionerState.unconstrain(p: PositionerState, work_area: Rect) -> Rect 
     Rect.new(px, py, w, h)
 }
 
+/// Managed xdg popup surface with its parent surface and placement state.
 pub struct Popup {
     pub id: u64
     pub surface_id: u64
@@ -204,22 +210,27 @@ pub struct Popup {
     pub mapped: bool
 }
 
+/// Collection of popups tracked by the compositor in stacking order.
 pub struct PopupManager {
     pub popups: Vec<Popup>
 }
 
+/// Creates an empty popup manager.
 pub fn PopupManager.new() -> PopupManager {
     PopupManager { popups: [] }
 }
 
+/// Appends a popup on top of the popup stack.
 pub fn PopupManager.add(mut pm: PopupManager, move p: Popup) {
     pm.popups.push(move p)
 }
 
+/// Removes the popup with the given id, if present.
 pub fn PopupManager.remove(mut pm: PopupManager, id: u64) {
     pm.popups.retain { p => p.id != id }
 }
 
+/// Returns the topmost grabbed popup id, or None when no popup is grabbed.
 pub fn PopupManager.topmost_grabbed(pm: PopupManager) -> Option<u64> {
     let n = pm.popups.len()
     for rev in 0..n {
@@ -231,6 +242,7 @@ pub fn PopupManager.topmost_grabbed(pm: PopupManager) -> Option<u64> {
     .None
 }
 
+/// Returns the topmost mapped popup surface id containing the point, or None.
 pub fn PopupManager.popup_at(pm: PopupManager, px: i32, py: i32) -> Option<u64> {
     let n = pm.popups.len()
     for rev in 0..n {

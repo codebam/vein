@@ -1,0 +1,401 @@
+namespace vein
+
+priv fn ls_req0(iface_idx: u32, opcode: u32, obj_id: u64) -> wl.WlEvent {
+    let r = wl.RawEvent.zero()
+    r.kind = wl.EV_REQUEST
+    r.iface_idx = iface_idx
+    r.opcode = opcode
+    r.obj_id = obj_id
+    wl.WlEvent { raw: r, payload: [] }
+}
+
+priv fn ls_req_u32(iface_idx: u32, opcode: u32, obj_id: u64, a: u32) -> wl.WlEvent {
+    let r = wl.RawEvent.zero()
+    r.kind = wl.EV_REQUEST
+    r.iface_idx = iface_idx
+    r.opcode = opcode
+    r.obj_id = obj_id
+    r.arg_count = 1u32
+    r.args[0] = wl.RawArg.uint(a)
+    wl.WlEvent { raw: r, payload: [] }
+}
+
+priv fn ls_req_obj(iface_idx: u32, opcode: u32, obj_id: u64, target: u64) -> wl.WlEvent {
+    let r = wl.RawEvent.zero()
+    r.kind = wl.EV_REQUEST
+    r.iface_idx = iface_idx
+    r.opcode = opcode
+    r.obj_id = obj_id
+    r.arg_count = 1u32
+    r.args[0] = wl.RawArg.obj(target)
+    wl.WlEvent { raw: r, payload: [] }
+}
+
+priv fn ls_req_size(obj_id: u64, w: u32, h: u32) -> wl.WlEvent {
+    let r = wl.RawEvent.zero()
+    r.kind = wl.EV_REQUEST
+    r.iface_idx = proto.IFACE_ZWLR_LAYER_SURFACE_V1
+    r.opcode = proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_SIZE
+    r.obj_id = obj_id
+    r.arg_count = 2u32
+    r.args[0] = wl.RawArg.uint(w)
+    r.args[1] = wl.RawArg.uint(h)
+    wl.WlEvent { raw: r, payload: [] }
+}
+
+priv fn ls_req_margin(obj_id: u64, top: i32, right: i32, bottom: i32, left: i32) -> wl.WlEvent {
+    let r = wl.RawEvent.zero()
+    r.kind = wl.EV_REQUEST
+    r.iface_idx = proto.IFACE_ZWLR_LAYER_SURFACE_V1
+    r.opcode = proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_MARGIN
+    r.obj_id = obj_id
+    r.arg_count = 4u32
+    r.args[0] = wl.RawArg.int(top)
+    r.args[1] = wl.RawArg.int(right)
+    r.args[2] = wl.RawArg.int(bottom)
+    r.args[3] = wl.RawArg.int(left)
+    wl.WlEvent { raw: r, payload: [] }
+}
+
+test "layer shell exclusive edge validator requires a single anchored edge" {
+    assert handlers.is_valid_exclusive_edge(0u32, 0u32)
+    assert handlers.is_valid_exclusive_edge(0u32, desktop.ANCHOR_ALL)
+    assert handlers.is_valid_exclusive_edge(desktop.ANCHOR_TOP, desktop.ANCHOR_TOP)
+    assert handlers.is_valid_exclusive_edge(desktop.ANCHOR_LEFT, desktop.ANCHOR_TOP | desktop.ANCHOR_LEFT)
+    assert !handlers.is_valid_exclusive_edge(desktop.ANCHOR_BOTTOM, desktop.ANCHOR_TOP)
+    assert !handlers.is_valid_exclusive_edge(desktop.ANCHOR_TOP | desktop.ANCHOR_LEFT, desktop.ANCHOR_ALL)
+    assert !handlers.is_valid_exclusive_edge(16u32, desktop.ANCHOR_ALL)
+    assert !handlers.is_valid_exclusive_edge(3u32, desktop.ANCHOR_ALL)
+}
+
+test "layer shell rejects invalid anchor and keyboard interactivity enums" {
+    provide { VeinSys } {
+        let space = desktop.Space.new()
+        let out = desktop.Output.new(1u64, "DP-1", "Test", "Monitor", "001", 600i32, 340i32, 1920i32, 1080i32, 60000i32)
+        space.add_output(move out)
+
+        let ls = desktop.LayerSurface.new(42u64, 142u64, 1u64, .Top, "bar")
+        ls.anchor = desktop.Anchor.new(desktop.ANCHOR_TOP)
+        ls.mapped = true
+        space.layer_maps[0].upsert(move ls)
+
+        let s = handlers.LayerShellState.new()
+
+        let ev_anchor = ls_req_u32(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_ANCHOR, 42u64, 16u32)
+        assert s.handle_event(ev_anchor, mut space)
+        assert s.last_error_code == proto.ENUM_ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_ANCHOR
+        assert s.last_error_count == 1u32
+        assert space.layer_maps[0].layers[0].anchor.bits == desktop.ANCHOR_TOP
+
+        let ev_ki = ls_req_u32(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_KEYBOARD_INTERACTIVITY, 42u64, 3u32)
+        assert s.handle_event(ev_ki, mut space)
+        assert s.last_error_code == proto.ENUM_ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_KEYBOARD_INTERACTIVITY
+        assert s.last_error_count == 2u32
+        assert space.layer_maps[0].layers[0].keyboard_interactivity is .None
+
+        // on_demand requires version 4; fake object reports version 0
+        let ev_on_demand = ls_req_u32(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_KEYBOARD_INTERACTIVITY, 42u64, 2u32)
+        assert s.handle_event(ev_on_demand, mut space)
+        assert s.last_error_code == proto.ENUM_ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_KEYBOARD_INTERACTIVITY
+        assert s.last_error_count == 3u32
+        assert space.layer_maps[0].layers[0].keyboard_interactivity is .None
+    }
+}
+
+test "layer shell invalid set_layer posts INVALID_LAYER error" {
+    provide { VeinSys, vein.loop.VeinLoopSys } {
+        let disp = wl.Display.create()?
+        let srv_fd: i32 = -1i32
+        let cli_fd: i32 = -1i32
+        assert vein.loop.VeinLoopSys.test_socketpair(mut srv_fd, mut cli_fd) == 0i32
+        let cid = disp.create_client_fd(srv_fd, wl.CAP_DEFAULT)
+        assert cid != 0u64
+        let lsv = wl.create_server_resource(cid, proto.IFACE_ZWLR_LAYER_SURFACE_V1, 2u32)
+        assert lsv != 0u64
+        assert VeinSys.wl_obj_version(lsv) == 2u32
+
+        let space = desktop.Space.new()
+        let out = desktop.Output.new(1u64, "DP-1", "Test", "Monitor", "001", 600i32, 340i32, 1920i32, 1080i32, 60000i32)
+        space.add_output(move out)
+        let ls = desktop.LayerSurface.new(lsv, 100u64, 1u64, .Background, "bar")
+        ls.mapped = true
+        space.layer_maps[0].upsert(move ls)
+
+        let s = handlers.LayerShellState.new()
+        let ev = ls_req_u32(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_LAYER, lsv, 9u32)
+        assert s.handle_event(ev, mut space)
+        assert s.last_error_code == proto.ENUM_ZWLR_LAYER_SHELL_V1_ERROR_INVALID_LAYER
+        assert s.last_error_count == 1u32
+        assert space.layer_maps[0].layers[0].level is .Background
+
+        vein.loop.VeinLoopSys.close_fd(cli_fd)
+        disp.destroy()
+    }
+}
+
+test "layer shell set_exclusive_edge validates surface anchors at v5" {
+    provide { VeinSys, vein.loop.VeinLoopSys } {
+        let disp = wl.Display.create()?
+        let srv_fd: i32 = -1i32
+        let cli_fd: i32 = -1i32
+        assert vein.loop.VeinLoopSys.test_socketpair(mut srv_fd, mut cli_fd) == 0i32
+        let cid = disp.create_client_fd(srv_fd, wl.CAP_DEFAULT)
+        assert cid != 0u64
+        let lsv = wl.create_server_resource(cid, proto.IFACE_ZWLR_LAYER_SURFACE_V1, 5u32)
+        assert lsv != 0u64
+
+        let space = desktop.Space.new()
+        let out = desktop.Output.new(1u64, "DP-1", "Test", "Monitor", "001", 600i32, 340i32, 1920i32, 1080i32, 60000i32)
+        space.add_output(move out)
+        let ls = desktop.LayerSurface.new(lsv, 100u64, 1u64, .Top, "bar")
+        ls.anchor = desktop.Anchor.new(desktop.ANCHOR_TOP)
+        ls.mapped = true
+        space.layer_maps[0].upsert(move ls)
+
+        let s = handlers.LayerShellState.new()
+        // The anchored top edge is accepted at v5.
+        let ev_edge = ls_req_u32(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_EXCLUSIVE_EDGE, lsv, desktop.ANCHOR_TOP)
+        assert s.handle_event(ev_edge, mut space)
+        assert space.layer_maps[0].layers[0].exclusive_edge == desktop.ANCHOR_TOP
+        assert s.last_error_count == 0u32
+
+        // The left edge is valid anchor bits but not anchored on this surface.
+        let ev_bad = ls_req_u32(
+            proto.IFACE_ZWLR_LAYER_SURFACE_V1,
+            proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_EXCLUSIVE_EDGE,
+            lsv,
+            desktop.ANCHOR_LEFT,
+        )
+        assert s.handle_event(ev_bad, mut space)
+        assert s.last_error_code == proto.ENUM_ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_EXCLUSIVE_EDGE
+        assert s.last_error_count == 1u32
+        assert space.layer_maps[0].layers[0].exclusive_edge == desktop.ANCHOR_TOP
+
+        vein.loop.VeinLoopSys.close_fd(cli_fd)
+        disp.destroy()
+    }
+}
+
+test "layer shell enforces v1-v5 version gates" {
+    provide { VeinSys, vein.loop.VeinLoopSys } {
+        let disp = wl.Display.create()?
+        let srv_fd: i32 = -1i32
+        let cli_fd: i32 = -1i32
+        assert vein.loop.VeinLoopSys.test_socketpair(mut srv_fd, mut cli_fd) == 0i32
+        let cid = disp.create_client_fd(srv_fd, wl.CAP_DEFAULT)
+        assert cid != 0u64
+
+        // Manager destroy since=3
+        let shell_v2 = wl.create_server_resource(cid, proto.IFACE_ZWLR_LAYER_SHELL_V1, 2u32)
+        let shell_v3 = wl.create_server_resource(cid, proto.IFACE_ZWLR_LAYER_SHELL_V1, 3u32)
+        assert shell_v2 != 0u64
+        assert shell_v3 != 0u64
+        assert VeinSys.wl_obj_version(shell_v2) == 2u32
+        assert VeinSys.wl_obj_version(shell_v3) == 3u32
+
+        let space = desktop.Space.new()
+        let out = desktop.Output.new(1u64, "DP-1", "Test", "Monitor", "001", 600i32, 340i32, 1920i32, 1080i32, 60000i32)
+        space.add_output(move out)
+
+        let s = handlers.LayerShellState.new()
+        let ev_destroy_v2 = ls_req0(proto.IFACE_ZWLR_LAYER_SHELL_V1, proto.REQ_ZWLR_LAYER_SHELL_V1_DESTROY, shell_v2)
+        assert s.handle_event(ev_destroy_v2, mut space)
+        assert VeinSys.wl_obj_version(shell_v2) == 2u32
+        let ev_destroy_v3 = ls_req0(proto.IFACE_ZWLR_LAYER_SHELL_V1, proto.REQ_ZWLR_LAYER_SHELL_V1_DESTROY, shell_v3)
+        assert s.handle_event(ev_destroy_v3, mut space)
+        assert VeinSys.wl_obj_version(shell_v3) == 0u32
+
+        // set_layer since=2
+        let lsv1 = wl.create_server_resource(cid, proto.IFACE_ZWLR_LAYER_SURFACE_V1, 1u32)
+        let lsv2 = wl.create_server_resource(cid, proto.IFACE_ZWLR_LAYER_SURFACE_V1, 2u32)
+        assert lsv1 != 0u64
+        assert lsv2 != 0u64
+        let ls1 = desktop.LayerSurface.new(lsv1, 101u64, 1u64, .Background, "v1")
+        ls1.mapped = true
+        space.layer_maps[0].upsert(move ls1)
+        let ls2 = desktop.LayerSurface.new(lsv2, 102u64, 1u64, .Background, "v2")
+        ls2.mapped = true
+        space.layer_maps[0].upsert(move ls2)
+
+        let ev_layer_v1 = ls_req_u32(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_LAYER, lsv1, 3u32)
+        assert s.handle_event(ev_layer_v1, mut space)
+        assert space.layer_maps[0].layers[0].level is .Background
+        let ev_layer_v2 = ls_req_u32(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_LAYER, lsv2, 3u32)
+        assert s.handle_event(ev_layer_v2, mut space)
+        assert space.layer_maps[0].layers[1].level is .Overlay
+
+        // set_exclusive_edge since=5
+        let lsv4 = wl.create_server_resource(cid, proto.IFACE_ZWLR_LAYER_SURFACE_V1, 4u32)
+        let lsv5 = wl.create_server_resource(cid, proto.IFACE_ZWLR_LAYER_SURFACE_V1, 5u32)
+        assert lsv4 != 0u64
+        assert lsv5 != 0u64
+        let ls4 = desktop.LayerSurface.new(lsv4, 103u64, 1u64, .Top, "v4")
+        ls4.anchor = desktop.Anchor.new(desktop.ANCHOR_TOP)
+        ls4.mapped = true
+        space.layer_maps[0].upsert(move ls4)
+        let ls5 = desktop.LayerSurface.new(lsv5, 104u64, 1u64, .Top, "v5")
+        ls5.anchor = desktop.Anchor.new(desktop.ANCHOR_TOP)
+        ls5.mapped = true
+        space.layer_maps[0].upsert(move ls5)
+
+        let ev_edge_v4 = ls_req_u32(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_EXCLUSIVE_EDGE, lsv4, desktop.ANCHOR_TOP)
+        assert s.handle_event(ev_edge_v4, mut space)
+        assert space.layer_maps[0].layers[2].exclusive_edge == 0u32
+        let ev_edge_v5 = ls_req_u32(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_EXCLUSIVE_EDGE, lsv5, desktop.ANCHOR_TOP)
+        assert s.handle_event(ev_edge_v5, mut space)
+        assert space.layer_maps[0].layers[3].exclusive_edge == desktop.ANCHOR_TOP
+
+        // keyboard_interactivity on_demand since=4
+        let ksv3 = wl.create_server_resource(cid, proto.IFACE_ZWLR_LAYER_SURFACE_V1, 3u32)
+        let ksv4 = wl.create_server_resource(cid, proto.IFACE_ZWLR_LAYER_SURFACE_V1, 4u32)
+        assert ksv3 != 0u64
+        assert ksv4 != 0u64
+        let ks3 = desktop.LayerSurface.new(ksv3, 105u64, 1u64, .Top, "k3")
+        ks3.mapped = true
+        space.layer_maps[0].upsert(move ks3)
+        let ks4 = desktop.LayerSurface.new(ksv4, 106u64, 1u64, .Top, "k4")
+        ks4.mapped = true
+        space.layer_maps[0].upsert(move ks4)
+
+        let ev_od_v4 = ls_req_u32(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_KEYBOARD_INTERACTIVITY, ksv4, 2u32)
+        assert s.handle_event(ev_od_v4, mut space)
+        assert space.layer_maps[0].layers[5].keyboard_interactivity is .OnDemand
+        assert s.last_error_count == 0u32
+
+        let ev_od_v3 = ls_req_u32(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_KEYBOARD_INTERACTIVITY, ksv3, 2u32)
+        assert s.handle_event(ev_od_v3, mut space)
+        assert s.last_error_code == proto.ENUM_ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_KEYBOARD_INTERACTIVITY
+        assert s.last_error_count == 1u32
+        assert space.layer_maps[0].layers[4].keyboard_interactivity is .None
+
+        vein.loop.VeinLoopSys.close_fd(cli_fd)
+        disp.destroy()
+    }
+}
+
+test "layer shell get_popup tracks parent layer surface relationship" {
+    provide { VeinSys } {
+        let s = handlers.LayerShellState.new()
+        let space = desktop.Space.new()
+        s.surfaces.push(handlers.LayerSurfaceRecord {
+            obj_id: 500u64,
+            surface_id: 600u64,
+            output_id: 1u64,
+            last_serial: 0u32,
+            acked_serial: 0u32,
+        })
+        space.popups.popups.push(desktop.Popup {
+            id: 700u64,
+            surface_id: 710u64,
+            parent_surface_id: 0u64,
+            positioner: desktop.PositionerState.new(),
+            geometry: desktop.Rect.new(0i32, 0i32, 10i32, 10i32),
+            grabbed: false,
+            grab_serial: 0u32,
+            mapped: true,
+        })
+
+        let ev = ls_req_obj(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_GET_POPUP, 500u64, 700u64)
+        assert s.handle_event(ev, mut space)
+        assert s.popups.len() == 1u64
+        assert s.popups[0].popup_obj_id == 700u64
+        assert s.popups[0].parent_obj_id == 500u64
+        assert s.popups[0].parent_surface_id == 600u64
+        assert s.popups[0].output_id == 1u64
+        assert space.popups.popups[0].parent_surface_id == 600u64
+
+        // Repeating get_popup for the same popup updates rather than duplicates.
+        assert s.handle_event(ev, mut space)
+        assert s.popups.len() == 1u64
+    }
+}
+
+test "layer shell configure serials, ack, size, margin, and destroy rearrangement" {
+    provide { VeinSys } {
+        let space = desktop.Space.new()
+        let out = desktop.Output.new(1u64, "DP-1", "Test", "Monitor", "001", 600i32, 340i32, 1920i32, 1080i32, 60000i32)
+        space.add_output(move out)
+
+        let top = desktop.LayerSurface.new(10u64, 110u64, 1u64, .Top, "bar")
+        top.anchor = desktop.Anchor.new(desktop.ANCHOR_TOP | desktop.ANCHOR_LEFT | desktop.ANCHOR_RIGHT)
+        top.desired_h = 32u32
+        top.exclusive_zone = 32i32
+        top.mapped = true
+        space.layer_maps[0].upsert(move top)
+
+        let bg = desktop.LayerSurface.new(11u64, 111u64, 1u64, .Background, "wallpaper")
+        bg.anchor = desktop.Anchor.new(desktop.ANCHOR_ALL)
+        bg.exclusive_zone = -1i32
+        bg.mapped = true
+        space.layer_maps[0].upsert(move bg)
+
+        let s = handlers.LayerShellState.new()
+        s.surfaces.push(handlers.LayerSurfaceRecord {
+            obj_id: 10u64,
+            surface_id: 110u64,
+            output_id: 1u64,
+            last_serial: 0u32,
+            acked_serial: 0u32,
+        })
+        s.surfaces.push(handlers.LayerSurfaceRecord {
+            obj_id: 11u64,
+            surface_id: 111u64,
+            output_id: 1u64,
+            last_serial: 0u32,
+            acked_serial: 0u32,
+        })
+        s.popups.push(handlers.LayerPopupRecord {
+            popup_obj_id: 900u64,
+            parent_obj_id: 10u64,
+            parent_surface_id: 110u64,
+            output_id: 1u64,
+        })
+
+        s.configure_output(mut space, 1u64)
+        let first_a = s.surfaces[0].last_serial
+        let first_b = s.surfaces[1].last_serial
+        assert first_a == 1u32
+        assert first_b == 2u32
+        assert first_b > first_a
+        assert s.next_serial == 3u32
+
+        s.configure_output(mut space, 1u64)
+        let second_a = s.surfaces[0].last_serial
+        let second_b = s.surfaces[1].last_serial
+        assert second_a == 3u32
+        assert second_b == 4u32
+        assert second_b > second_a
+        assert second_a > first_b
+        assert s.next_serial == 5u32
+
+        let ev_ack = ls_req_u32(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_ACK_CONFIGURE, 10u64, 4u32)
+        assert s.handle_event(ev_ack, mut space)
+        assert s.surfaces[0].acked_serial == 4u32
+
+        let ev_size = ls_req_size(10u64, 400u32, 40u32)
+        assert s.handle_event(ev_size, mut space)
+        assert space.layer_maps[0].layers[0].desired_w == 400u32
+        assert space.layer_maps[0].layers[0].desired_h == 40u32
+        assert space.layer_maps[0].layers[0].configured_rect.width == 400i32
+        assert space.layer_maps[0].layers[0].configured_rect.height == 40i32
+
+        let ev_margin = ls_req_margin(10u64, 10i32, 5i32, 7i32, 12i32)
+        assert s.handle_event(ev_margin, mut space)
+        assert space.layer_maps[0].layers[0].margin_top == 10i32
+        assert space.layer_maps[0].layers[0].margin_right == 5i32
+        assert space.layer_maps[0].layers[0].margin_bottom == 7i32
+        assert space.layer_maps[0].layers[0].margin_left == 12i32
+        assert space.outputs[0].usable_rect.y == 32i32
+        assert space.outputs[0].usable_rect.height == 1048i32
+
+        let ev_destroy = ls_req0(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_DESTROY, 10u64)
+        assert s.handle_event(ev_destroy, mut space)
+        assert s.surfaces.len() == 1u64
+        assert s.surfaces[0].obj_id == 11u64
+        assert s.popups.len() == 0u64
+        assert space.layer_maps[0].layers.len() == 1u64
+        assert space.layer_maps[0].layers[0].id == 11u64
+        assert space.outputs[0].usable_rect.y == 0i32
+        assert space.outputs[0].usable_rect.height == 1080i32
+    }
+}

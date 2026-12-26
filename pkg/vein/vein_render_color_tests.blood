@@ -1,0 +1,283 @@
+namespace vein
+
+test "damage tracker max_age zero falls back to four committed frames" {
+    let dt = render.DamageTracker.new(640i32, 480i32, 0u64)
+    assert dt.max_age == 4u64
+    assert dt.full_reset
+
+    // Initial commit records the full output rect and clears full_reset.
+    let first = dt.commit_frame()
+    assert first.len() == 1u64
+    assert first[0].width == 640i32 && first[0].height == 480i32
+    assert !dt.full_reset
+
+    // Fill the fallback ring with four more distinct commits.
+    let rounds: u64 = 4u64
+    for i in 1..(rounds + 1u64) {
+        let p = i.to_i32()
+        dt.add_damage(desktop.Rect.new(p, p, 10i32, 10i32))
+        let committed = dt.commit_frame()
+        assert committed.len() == 1u64
+        assert dt.history.len() <= 4u64
+    }
+    assert dt.history.len() == 4u64
+
+    // age == max_age still uses pending + recent history; age > max_age is full.
+    dt.add_damage(desktop.Rect.new(100i32, 100i32, 5i32, 5i32))
+    let age4 = dt.damage_for_age(4u64)
+    assert age4.len() == 4u64
+    let age5 = dt.damage_for_age(5u64)
+    assert age5.len() == 1u64
+    assert age5[0].width == 640i32 && age5[0].height == 480i32
+}
+
+test "damage tracker ring evicts oldest entry after max_age plus one commits" {
+    let dt = render.DamageTracker.new(100i32, 100i32, 2u64)
+    assert dt.max_age == 2u64
+
+    let init = dt.commit_frame()
+    assert init.len() == 1u64
+    assert dt.history.len() == 1u64
+    assert dt.history[0][0].width == 100i32
+
+    dt.add_damage(desktop.Rect.new(1i32, 1i32, 10i32, 10i32))
+    let _ = dt.commit_frame()
+    assert dt.history.len() == 2u64
+
+    dt.add_damage(desktop.Rect.new(2i32, 2i32, 20i32, 20i32))
+    let _ = dt.commit_frame()
+    // Third commit evicts the initial full-output frame.
+    assert dt.history.len() == 2u64
+    assert dt.history[0][0].x == 1i32
+    assert dt.history[1][0].x == 2i32
+
+    dt.add_damage(desktop.Rect.new(3i32, 3i32, 30i32, 30i32))
+    let _ = dt.commit_frame()
+    assert dt.history.len() == 2u64
+    assert dt.history[0][0].x == 2i32
+    assert dt.history[1][0].x == 3i32
+
+    // age == 2 returns the most recent committed frame; age > max_age is full.
+    let d2 = dt.damage_for_age(2u64)
+    assert d2.len() == 1u64
+    assert d2[0].x == 3i32
+    let d3 = dt.damage_for_age(3u64)
+    assert d3.len() == 1u64
+    assert d3[0].width == 100i32
+}
+
+test "damage tracker resize resets only when dimensions change" {
+    let dt = render.DamageTracker.new(100i32, 100i32, 3u64)
+    let _ = dt.commit_frame()
+    dt.add_damage(desktop.Rect.new(5i32, 5i32, 10i32, 10i32))
+    let _ = dt.commit_frame()
+    assert dt.history.len() == 2u64
+    assert !dt.full_reset
+
+    // Same dimensions: no reset, pending damage survives.
+    dt.add_damage(desktop.Rect.new(20i32, 20i32, 15i32, 15i32))
+    dt.resize(100i32, 100i32)
+    assert !dt.full_reset
+    assert dt.history.len() == 2u64
+    assert dt.pending.len() == 1u64
+    assert dt.pending[0].x == 20i32
+
+    // Changed dimensions: pending/history cleared and full_reset restored.
+    dt.resize(200i32, 150i32)
+    assert dt.output_width == 200i32
+    assert dt.output_height == 150i32
+    assert dt.full_reset
+    assert dt.pending.len() == 0u64
+    assert dt.history.len() == 0u64
+    let full = dt.damage_for_age(1u64)
+    assert full.len() == 1u64
+    assert full[0].width == 200i32
+    assert full[0].height == 150i32
+
+    // Next commit records the full new output rect.
+    let committed = dt.commit_frame()
+    assert committed.len() == 1u64
+    assert committed[0].width == 200i32
+    assert committed[0].height == 150i32
+    assert !dt.full_reset
+}
+
+test "damage tracker clips to output bounds and keeps disjoint rects separate" {
+    let dt = render.DamageTracker.new(100i32, 100i32, 3u64)
+    let _ = dt.commit_frame()
+
+    // Clips negative origin to output bounds.
+    dt.add_damage(desktop.Rect.new(-50i32, -50i32, 80i32, 80i32))
+    assert dt.pending.len() == 1u64
+    assert dt.pending[0].x == 0i32
+    assert dt.pending[0].y == 0i32
+    assert dt.pending[0].width == 30i32
+    assert dt.pending[0].height == 30i32
+
+    // Clips far corner overflow.
+    dt.add_damage(desktop.Rect.new(80i32, 80i32, 50i32, 50i32))
+    assert dt.pending.len() == 2u64
+    assert dt.pending[1].x == 80i32
+    assert dt.pending[1].y == 80i32
+    assert dt.pending[1].width == 20i32
+    assert dt.pending[1].height == 20i32
+
+    // Fully outside and zero/negative-area rects are ignored.
+    dt.add_damage(desktop.Rect.new(150i32, 150i32, 10i32, 10i32))
+    dt.add_damage(desktop.Rect.new(10i32, 10i32, 0i32, 10i32))
+    dt.add_damage(desktop.Rect.new(10i32, 10i32, 10i32, -5i32))
+    assert dt.pending.len() == 2u64
+
+    // Overlap with first rect merges into that rect only; second stays disjoint.
+    dt.add_damage(desktop.Rect.new(20i32, 20i32, 10i32, 10i32))
+    assert dt.pending.len() == 2u64
+    assert dt.pending[0].x == 0i32
+    assert dt.pending[0].y == 0i32
+    assert dt.pending[0].width == 30i32
+    assert dt.pending[0].height == 30i32
+
+    // A bridging rect overlapping both merges only the first match per add.
+    dt.add_damage(desktop.Rect.new(25i32, 25i32, 60i32, 60i32))
+    assert dt.pending.len() == 2u64
+    assert dt.pending[0].x == 0i32
+    assert dt.pending[0].y == 0i32
+    assert dt.pending[0].width == 85i32
+    assert dt.pending[0].height == 85i32
+    assert dt.pending[1].x == 80i32
+    assert dt.pending[1].width == 20i32
+}
+
+test "primaries matrix identities BT2020 and DisplayP3 transforms" {
+    let (a0, a1, a2) = render.primaries_matrix(.Srgb, .Srgb)
+    assert a0[0] == 1.0f32 && a0[1] == 0.0f32 && a0[2] == 0.0f32
+    assert a1[0] == 0.0f32 && a1[1] == 1.0f32 && a1[2] == 0.0f32
+    assert a2[0] == 0.0f32 && a2[1] == 0.0f32 && a2[2] == 1.0f32
+
+    let (b0, b1, b2) = render.primaries_matrix(.Bt2020, .Bt2020)
+    assert b0[0] == 1.0f32 && b1[1] == 1.0f32 && b2[2] == 1.0f32
+    let (p0, p1, p2) = render.primaries_matrix(.DisplayP3, .DisplayP3)
+    assert p0[0] == 1.0f32 && p1[1] == 1.0f32 && p2[2] == 1.0f32
+
+    let (h0, h1, h2) = render.primaries_matrix(.Bt2020, .Srgb)
+    assert h0[0] == 1.660491f32 && h0[1] == -0.587641f32 && h0[2] == -0.072850f32
+    assert h1[0] == -0.124550f32 && h1[1] == 1.132900f32 && h1[2] == -0.008349f32
+    assert h2[0] == -0.018151f32 && h2[1] == -0.100579f32 && h2[2] == 1.118730f32
+
+    let (s0, s1, s2) = render.primaries_matrix(.Srgb, .Bt2020)
+    assert s0[0] == 0.627404f32 && s0[1] == 0.329283f32 && s0[2] == 0.043313f32
+    assert s1[0] == 0.069097f32 && s1[1] == 0.919540f32 && s1[2] == 0.011362f32
+    assert s2[0] == 0.016391f32 && s2[1] == 0.088013f32 && s2[2] == 0.895595f32
+
+    let (d0, d1, d2) = render.primaries_matrix(.DisplayP3, .Srgb)
+    assert d0[0] == 1.224940f32 && d0[1] == -0.224940f32 && d0[2] == 0.0f32
+    assert d1[0] == -0.042057f32 && d1[1] == 1.042057f32 && d1[2] == 0.0f32
+    assert d2[0] == -0.019638f32 && d2[1] == -0.078636f32 && d2[2] == 1.098274f32
+
+    let (q0, q1, q2) = render.primaries_matrix(.Srgb, .DisplayP3)
+    assert q0[0] == 0.822462f32 && q0[1] == 0.177538f32 && q0[2] == 0.0f32
+    assert q1[0] == 0.033194f32 && q1[1] == 0.966806f32 && q1[2] == 0.0f32
+    assert q2[0] == 0.017083f32 && q2[1] == 0.072397f32 && q2[2] == 0.910520f32
+
+    let (c0, c1, c2) = render.primaries_matrix(.Bt2020, .DisplayP3)
+    assert c0[0] == 1.343578f32 && c0[1] == -0.282180f32 && c0[2] == -0.061399f32
+    assert c1[0] == -0.065297f32 && c1[1] == 1.075788f32 && c1[2] == -0.010490f32
+    assert c2[0] == 0.002822f32 && c2[1] == -0.019598f32 && c2[2] == 1.016777f32
+
+    // Unimplemented pair falls back to identity.
+    let (f0, f1, f2) = render.primaries_matrix(.AdobeRgb, .Srgb)
+    assert f0[0] == 1.0f32 && f0[1] == 0.0f32 && f0[2] == 0.0f32
+    assert f1[0] == 0.0f32 && f1[1] == 1.0f32 && f1[2] == 0.0f32
+    assert f2[0] == 0.0f32 && f2[1] == 0.0f32 && f2[2] == 1.0f32
+}
+
+test "fourcc_is_opaque only accepts opaque XRGB and XBGR formats" {
+    assert render.fourcc_is_opaque(render.FOURCC_XRGB8888)
+    assert render.fourcc_is_opaque(render.FOURCC_XBGR8888)
+    assert !render.fourcc_is_opaque(render.FOURCC_ARGB8888)
+    assert !render.fourcc_is_opaque(render.FOURCC_ABGR8888)
+    // 10-bit and YUV formats are never treated as opaque 8888.
+    assert !render.fourcc_is_opaque(render.FOURCC_P010)
+    assert !render.fourcc_is_opaque(render.FOURCC_P016)
+    assert !render.fourcc_is_opaque(render.FOURCC_NV12)
+    assert !render.fourcc_is_opaque(render.FOURCC_NV21)
+    assert !render.fourcc_is_opaque(render.FOURCC_NV16)
+    assert !render.fourcc_is_opaque(render.FOURCC_YUV420)
+    assert !render.fourcc_is_opaque(render.FOURCC_YVU420)
+    assert !render.fourcc_is_opaque(render.FOURCC_YUV422)
+    assert !render.fourcc_is_opaque(render.FOURCC_YUV444)
+    assert !render.fourcc_is_opaque(0u32)
+}
+
+test "build_vk_push NDC mapping lum_scale tonemap and color packing" {
+    let p = render.build_vk_push(
+        desktop.Rect.new(200i32, 150i32, 400i32, 300i32),
+        800i32, 600i32,
+        0.25f32, 0.5f32, 0.75f32, 0.5f32,
+        render.Color4.rgba(0.5f32, 0.25f32, 0.5f32, 0.5f32),
+        0.75f32,
+        true,
+        render.ColorDescription.Bt2020Pq { max_luminance: 800.0f32, ref_white: 300.0f32 },
+        render.ColorDescription.WindowsScrgb { ref_white: 200.0f32 },
+        .On,
+    )
+    // NDC rect: x=-0.5, y=-0.5, w=1.0, h=1.0 for fb 800x600.
+    assert p.pos_a[0] == 1.0f32 && p.pos_a[1] == 0.0f32
+    assert p.pos_a[2] == 0.0f32 && p.pos_a[3] == 1.0f32
+    assert p.pos_b[0] == -0.5f32 && p.pos_b[1] == -0.5f32
+    assert p.pos_b[2] == 0.25f32 && p.pos_b[3] == 0.5f32
+    assert p.tex_a[0] == 0.75f32 && p.tex_a[1] == 0.0f32
+    assert p.tex_a[2] == 0.0f32 && p.tex_a[3] == 0.5f32
+
+    // Premultiplied color and alpha channel.
+    assert p.color[0] == 0.25f32 && p.color[1] == 0.125f32
+    assert p.color[2] == 0.25f32 && p.color[3] == 0.5f32
+
+    // misc = [alpha, src_tf(Pq=4), dst_tf(Linear=0), lum_scale].
+    // PQ is absolute (peak 10,000 nits) while scRGB is relative to its
+    // reference white, so lum_scale = 10000 / 200 = 50.
+    assert p.misc[0] == 0.75f32
+    assert p.misc[1] == 4.0f32 && p.misc[2] == 0.0f32
+    assert p.misc[3] == 50.0f32
+
+    // Bt2020 -> Srgb matrix, opaque flag, tonemap On=1, tm_ratio 200/10000=0.02.
+    assert p.csc0[0] == 1.660491f32 && p.csc0[3] == 1.0f32
+    assert p.csc1[3] == 1.0f32
+    assert p.csc2[2] == 1.118730f32
+    assert p.csc2[3] == 0.02f32
+
+    // Zero ref_white/max luminance fall back to the 203-nit default reference
+    // white; Limited tonemap = 3.
+    let p2 = render.build_vk_push(
+        desktop.Rect.new(0i32, 0i32, 100i32, 100i32),
+        100i32, 100i32,
+        0.0f32, 0.0f32, 1.0f32, 1.0f32,
+        render.Color4.rgb(1.0f32, 1.0f32, 1.0f32),
+        1.0f32,
+        false,
+        render.ColorDescription.Bt2020Pq { max_luminance: 0.0f32, ref_white: 203.0f32 },
+        render.ColorDescription.WindowsScrgb { ref_white: 0.0f32 },
+        .Limited,
+    )
+    assert p2.pos_b[0] == -1.0f32 && p2.pos_b[1] == -1.0f32
+    assert p2.pos_a[0] == 2.0f32 && p2.pos_a[3] == 2.0f32
+    // src is PQ (peak 10,000 nits); dst falls back to the 203-nit reference white.
+    assert p2.misc[3] > 49.0f32 && p2.misc[3] < 49.6f32
+    assert p2.csc0[3] == 0.0f32
+    assert p2.csc1[3] == 3.0f32
+    assert p2.csc2[3] > 0.020f32 && p2.csc2[3] < 0.021f32
+
+    // Degenerate framebuffer dimensions clamp to 1 to avoid division by zero.
+    let p3 = render.build_vk_push(
+        desktop.Rect.new(0i32, 0i32, 10i32, 10i32),
+        0i32, 0i32,
+        0.0f32, 0.0f32, 1.0f32, 1.0f32,
+        render.Color4.rgb(0.0f32, 0.0f32, 0.0f32),
+        1.0f32,
+        false,
+        .Srgb,
+        .Srgb,
+        .Off,
+    )
+    assert p3.pos_b[0] == -1.0f32 && p3.pos_b[1] == -1.0f32
+    assert p3.pos_a[0] == 20.0f32 && p3.pos_a[3] == 20.0f32
+}

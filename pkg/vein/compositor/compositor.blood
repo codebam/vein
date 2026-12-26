@@ -15,15 +15,22 @@ pub struct CompositorState {
     pub dmabuf: vein.dmabuf.DmabufManager
     pub syncobj: vein.dmabuf.SyncobjManager
 
-    // Auxiliary protocol object -> surface_id mappings
+    // Auxiliary protocol object <-> surface_id mappings
     pub viewport_to_surface: Map<u64, u64>
     pub surface_has_viewport: Map<u64, u64>
     pub frac_scale_to_surface: Map<u64, u64>
+    pub surface_has_frac_scale: Map<u64, u64>
+    pub surface_preferred_scale_120: Map<u64, u32>
     pub alpha_to_surface: Map<u64, u64>
+    pub surface_has_alpha: Map<u64, u64>
     pub content_type_to_surface: Map<u64, u64>
+    pub surface_has_content_type: Map<u64, u64>
     pub tearing_to_surface: Map<u64, u64>
+    pub surface_has_tearing: Map<u64, u64>
     pub fifo_to_surface: Map<u64, u64>
+    pub surface_has_fifo: Map<u64, u64>
     pub commit_timer_to_surface: Map<u64, u64>
+    pub surface_has_commit_timer: Map<u64, u64>
 }
 
 pub fn CompositorState.new(main_device: u64) -> CompositorState {
@@ -40,11 +47,18 @@ pub fn CompositorState.new(main_device: u64) -> CompositorState {
         viewport_to_surface: Map.new(),
         surface_has_viewport: Map.new(),
         frac_scale_to_surface: Map.new(),
+        surface_has_frac_scale: Map.new(),
+        surface_preferred_scale_120: Map.new(),
         alpha_to_surface: Map.new(),
+        surface_has_alpha: Map.new(),
         content_type_to_surface: Map.new(),
+        surface_has_content_type: Map.new(),
         tearing_to_surface: Map.new(),
+        surface_has_tearing: Map.new(),
         fifo_to_surface: Map.new(),
+        surface_has_fifo: Map.new(),
         commit_timer_to_surface: Map.new(),
+        surface_has_commit_timer: Map.new(),
     }
 }
 
@@ -52,16 +66,88 @@ pub fn CompositorState.get_surface_view(c: CompositorState, surface_id: u64) -> 
     c.surfaces.get_view(surface_id)
 }
 
+pub fn CompositorState.send_preferred_fractional_scale(c: CompositorState, frac_obj_id: u64, scale_120: u32) needs { vein.VeinSys } {
+    let args: [vein.wl.RawArg; 1] = [vein.wl.RawArg.uint(scale_120)]
+    vein.wl.post_event(frac_obj_id, vein.proto.EV_WP_FRACTIONAL_SCALE_V1_PREFERRED_SCALE, args, [])
+}
+
+/// Update preferred fractional scale (in 120ths) for a surface; only re-emits when changed.
+pub fn CompositorState.update_surface_fractional_scale(mut c: CompositorState, surf_id: u64, scale_120: u32) needs { vein.VeinSys } {
+    let eff = if scale_120 == 0u32 { 120u32 } else { scale_120 }
+    if c.surface_preferred_scale_120.get_cloned(surf_id) is .Some(prev) {
+        if prev == eff { return }
+    }
+    c.surface_preferred_scale_120.insert(surf_id, eff)
+    if c.surface_has_frac_scale.get_cloned(surf_id) is .Some(frac_obj_id) {
+        c.send_preferred_fractional_scale(frac_obj_id, eff)
+    }
+}
+
+/// Validate pending wp_viewport state against committed buffer dimensions, scale, and transform.
+/// Returns `Some((wp_viewport_error_code, message))` on error, or `None` if valid.
+pub fn CompositorState.validate_viewport_commit(
+    c: CompositorState,
+    surf_id: u64,
+    buf_w: i32,
+    buf_h: i32,
+    scale: i32,
+    transform: vein.util.Transform,
+) -> Option<(u32, str)> {
+    let .Some(surf) = c.surfaces.get_view(surf_id) else {
+        return .None
+    }
+    let .Some(src) = surf.pending.viewport_src else {
+        return .None
+    }
+    if src.x < 0.0 || src.y < 0.0 || src.w <= 0.0 || src.h <= 0.0 {
+        return .Some((
+            vein.proto.ENUM_WP_VIEWPORT_ERROR_BAD_VALUE,
+            "invalid viewport source rectangle",
+        ))
+    }
+    if surf.pending.viewport_dst is .None {
+        let w_int = src.w.to_i64().to_f64() == src.w
+        let h_int = src.h.to_i64().to_f64() == src.h
+        if !w_int || !h_int {
+            return .Some((
+                vein.proto.ENUM_WP_VIEWPORT_ERROR_BAD_SIZE,
+                "viewport source width and height must be integers when destination is unset",
+            ))
+        }
+    }
+    if buf_w > 0i32 && buf_h > 0i32 {
+        let t_sz = transform.transform_size(vein.util.SizeI32.new(buf_w, buf_h))
+        let s = std.num.max(scale.to_i64(), 1i64).to_f64()
+        let eff_w = t_sz.w.to_f64() / s
+        let eff_h = t_sz.h.to_f64() / s
+        if src.x + src.w > eff_w + 0.0001 || src.y + src.h > eff_h + 0.0001 {
+            return .Some((
+                vein.proto.ENUM_WP_VIEWPORT_ERROR_OUT_OF_BUFFER,
+                "viewport source rectangle extends outside buffer",
+            ))
+        }
+    }
+    .None
+}
+
 pub fn CompositorState.promote_cleared_commits(mut c: CompositorState, cleared_surface_ids: [u64]) {
+    let seen: Vec<u64> = []
     for surf_id in cleared_surface_ids {
-        if c.surfaces.remove(surf_id) is .Some(surf) {
-            let _promoted = surf.apply_cached()
-            let sync_kids = c.subcompositor.apply_parent_commit(surf_id)
-            c.surfaces.insert(surf_id, move surf)
-            for kid_id in sync_kids {
-                if c.surfaces.remove(kid_id) is .Some(kid) {
-                    let _k = kid.apply_cached()
-                    c.surfaces.insert(kid_id, move kid)
+        if !seen.contains(surf_id) {
+            seen.push(surf_id)
+            // A surface with a later commit still blocked must not be promoted
+            // when an earlier commit's blockers clear.
+            if !c.blockers.is_surface_blocked(surf_id) {
+                if c.surfaces.remove(surf_id) is .Some(surf) {
+                    let _promoted = surf.apply_cached()
+                    let sync_kids = c.subcompositor.apply_parent_commit(surf_id)
+                    c.surfaces.insert(surf_id, move surf)
+                    for kid_id in sync_kids {
+                        if c.surfaces.remove(kid_id) is .Some(kid) {
+                            let _k = kid.apply_cached()
+                            c.surfaces.insert(kid_id, move kid)
+                        }
+                    }
                 }
             }
         }
@@ -130,9 +216,130 @@ pub fn CompositorState.tick_barriers(mut c: CompositorState, now_ns: u64, is_fra
     cleared
 }
 
-pub fn CompositorState.send_preferred_fractional_scale(c: CompositorState, frac_obj_id: u64, scale_120: u32) needs { vein.VeinSys } {
-    let args: [vein.wl.RawArg; 1] = [vein.wl.RawArg.uint(scale_120)]
-    vein.wl.post_event(frac_obj_id, vein.proto.EV_WP_FRACTIONAL_SCALE_V1_PREFERRED_SCALE, args, [])
+/// Remove every entry in a `(aux_obj_id -> surface_id)` map pointing at `surface_id`.
+priv fn purge_map_surface(mut m: Map<u64, u64>, surface_id: u64) {
+    let dead: Vec<u64> = []
+    for k in m.keys_view() {
+        if m.get_cloned(k) is .Some(v) {
+            if v == surface_id {
+                dead.push(k)
+            }
+        }
+    }
+    for k in dead {
+        let _ = m.remove(k)
+    }
+}
+
+/// True when any auxiliary object in `m` is already attached to `surface_id`.
+priv fn aux_exists_for_surface(m: Map<u64, u64>, surface_id: u64) -> bool {
+    for k in m.keys_view() {
+        if m.get_cloned(k) is .Some(v) {
+            if v == surface_id {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn cleanup_surface(mut c: CompositorState, surf_id: u64) needs { vein.VeinSys } {
+    let _ = c.surfaces.remove(surf_id)
+    if c.surface_has_viewport.remove(surf_id) is .Some(vp_obj) {
+        let _ = c.viewport_to_surface.remove(vp_obj)
+    }
+    if c.surface_has_frac_scale.remove(surf_id) is .Some(fs_obj) {
+        let _ = c.frac_scale_to_surface.remove(fs_obj)
+    }
+    let _ = c.surface_preferred_scale_120.remove(surf_id)
+    if c.surface_has_alpha.remove(surf_id) is .Some(al_obj) {
+        let _ = c.alpha_to_surface.remove(al_obj)
+    }
+    if c.surface_has_content_type.remove(surf_id) is .Some(ct_obj) {
+        let _ = c.content_type_to_surface.remove(ct_obj)
+    }
+    if c.surface_has_tearing.remove(surf_id) is .Some(tc_obj) {
+        let _ = c.tearing_to_surface.remove(tc_obj)
+    }
+    if c.surface_has_fifo.remove(surf_id) is .Some(ff_obj) {
+        let _ = c.fifo_to_surface.remove(ff_obj)
+    }
+    if c.surface_has_commit_timer.remove(surf_id) is .Some(tm_obj) {
+        let _ = c.commit_timer_to_surface.remove(tm_obj)
+    }
+    // Belt-and-braces: purge any reverse mapping that bypassed surface_has_*.
+    purge_map_surface(mut c.viewport_to_surface, surf_id)
+    purge_map_surface(mut c.frac_scale_to_surface, surf_id)
+    purge_map_surface(mut c.alpha_to_surface, surf_id)
+    purge_map_surface(mut c.content_type_to_surface, surf_id)
+    purge_map_surface(mut c.tearing_to_surface, surf_id)
+    purge_map_surface(mut c.fifo_to_surface, surf_id)
+    purge_map_surface(mut c.commit_timer_to_surface, surf_id)
+    c.subcompositor.remove_surface(surf_id)
+    c.presentation.discard_surface(surf_id)
+    c.blockers.remove_surface(surf_id)
+}
+
+priv fn detach_viewport_obj(mut c: CompositorState, vp_obj: u64) {
+    if c.viewport_to_surface.remove(vp_obj) is .Some(surf_id) {
+        let _ = c.surface_has_viewport.remove(surf_id)
+        if c.surfaces.remove(surf_id) is .Some(surf) {
+            surf.pending.viewport_src = .None
+            surf.pending.viewport_dst = .None
+            c.surfaces.insert(surf_id, move surf)
+        }
+    }
+}
+
+priv fn detach_alpha_obj(mut c: CompositorState, alpha_obj: u64) {
+    if c.alpha_to_surface.remove(alpha_obj) is .Some(surf_id) {
+        let _ = c.surface_has_alpha.remove(surf_id)
+        if c.surfaces.remove(surf_id) is .Some(surf) {
+            // Double-buffered reset: effective on next wl_surface.commit
+            surf.pending.alpha_modifier = std.u32.MAX
+            c.surfaces.insert(surf_id, move surf)
+        }
+    }
+}
+
+priv fn detach_content_type_obj(mut c: CompositorState, ct_obj: u64) {
+    if c.content_type_to_surface.remove(ct_obj) is .Some(surf_id) {
+        let _ = c.surface_has_content_type.remove(surf_id)
+        if c.surfaces.remove(surf_id) is .Some(surf) {
+            // Double-buffered reset: effective on next wl_surface.commit
+            surf.pending.content_type = .None
+            c.surfaces.insert(surf_id, move surf)
+        }
+    }
+}
+
+priv fn detach_tearing_obj(mut c: CompositorState, tc_obj: u64) {
+    if c.tearing_to_surface.remove(tc_obj) is .Some(surf_id) {
+        let _ = c.surface_has_tearing.remove(surf_id)
+        if c.surfaces.remove(surf_id) is .Some(surf) {
+            // Double-buffered reset: effective on next wl_surface.commit
+            surf.pending.tearing_control = .Vsync
+            c.surfaces.insert(surf_id, move surf)
+        }
+    }
+}
+
+priv fn detach_frac_scale_obj(mut c: CompositorState, fs_obj: u64) {
+    if c.frac_scale_to_surface.remove(fs_obj) is .Some(surf_id) {
+        let _ = c.surface_has_frac_scale.remove(surf_id)
+    }
+}
+
+priv fn detach_fifo_obj(mut c: CompositorState, ff_obj: u64) {
+    if c.fifo_to_surface.remove(ff_obj) is .Some(surf_id) {
+        let _ = c.surface_has_fifo.remove(surf_id)
+    }
+}
+
+priv fn detach_commit_timer_obj(mut c: CompositorState, tm_obj: u64) {
+    if c.commit_timer_to_surface.remove(tm_obj) is .Some(surf_id) {
+        let _ = c.surface_has_commit_timer.remove(surf_id)
+    }
 }
 
 pub fn CompositorState.handle_request(
@@ -143,10 +350,82 @@ pub fn CompositorState.handle_request(
 ) -> bool needs { vein.VeinSys } {
     let r = ev.raw
 
+    if r.kind == vein.wl.EV_CLIENT_DISCONNECT {
+        c.presentation.on_client_disconnect(r.client_id)
+        return false
+    }
+
+    if r.kind == vein.wl.EV_OBJ_DESTROY {
+        if r.iface_idx == vein.proto.IFACE_WL_SURFACE {
+            cleanup_surface(mut c, r.obj_id)
+            return true
+        }
+        if r.iface_idx == vein.proto.IFACE_WL_REGION {
+            let _ = c.regions.remove(r.obj_id)
+            return true
+        }
+        if r.iface_idx == vein.proto.IFACE_WL_SUBSURFACE {
+            c.subcompositor.remove_subsurface_obj(r.obj_id)
+            return true
+        }
+        if r.iface_idx == vein.proto.IFACE_WP_VIEWPORT {
+            detach_viewport_obj(mut c, r.obj_id)
+            return true
+        }
+        if r.iface_idx == vein.proto.IFACE_WP_FRACTIONAL_SCALE_V1 {
+            detach_frac_scale_obj(mut c, r.obj_id)
+            return true
+        }
+        if r.iface_idx == vein.proto.IFACE_WP_ALPHA_MODIFIER_SURFACE_V1 {
+            detach_alpha_obj(mut c, r.obj_id)
+            return true
+        }
+        if r.iface_idx == vein.proto.IFACE_WP_CONTENT_TYPE_V1 {
+            detach_content_type_obj(mut c, r.obj_id)
+            return true
+        }
+        if r.iface_idx == vein.proto.IFACE_WP_TEARING_CONTROL_V1 {
+            detach_tearing_obj(mut c, r.obj_id)
+            return true
+        }
+        if r.iface_idx == vein.proto.IFACE_WP_FIFO_V1 {
+            detach_fifo_obj(mut c, r.obj_id)
+            return true
+        }
+        if r.iface_idx == vein.proto.IFACE_WP_COMMIT_TIMER_V1 {
+            detach_commit_timer_obj(mut c, r.obj_id)
+            return true
+        }
+        if r.iface_idx == vein.proto.IFACE_WP_PRESENTATION_FEEDBACK {
+            c.presentation.on_obj_destroy(r.obj_id)
+            return true
+        }
+        if r.iface_idx == vein.proto.IFACE_WL_BUFFER {
+            c.single_pixel.remove_buffer(r.obj_id)
+            c.dmabuf.remove_object(r.obj_id)
+            return true
+        }
+        if r.iface_idx == vein.proto.IFACE_ZWP_LINUX_BUFFER_PARAMS_V1 {
+            c.dmabuf.remove_object(r.obj_id)
+            return true
+        }
+        return false
+    }
+
     // Delegate buffer manager / presentation / dmabuf / syncobj
     if c.single_pixel.handle_request(ev) { return true }
     if c.dmabuf.handle_request(ev, dmabuf_table_fd) { return true }
     if c.syncobj.handle_request(ev) { return true }
+
+    if r.iface_idx == vein.proto.IFACE_WL_BUFFER {
+        if r.opcode == vein.proto.REQ_WL_BUFFER_DESTROY {
+            c.single_pixel.remove_buffer(r.obj_id)
+            c.dmabuf.remove_object(r.obj_id)
+            vein.wl.destroy_resource(r.obj_id)
+            return true
+        }
+        return false
+    }
 
     if r.iface_idx == vein.proto.IFACE_WL_COMPOSITOR {
         if r.opcode == vein.proto.REQ_WL_COMPOSITOR_CREATE_SURFACE {
@@ -170,12 +449,14 @@ pub fn CompositorState.handle_request(
             let _ = c.regions.remove(r.obj_id)
             return true
         } else if r.opcode == vein.proto.REQ_WL_REGION_ADD {
+            if r.arg_count < 4u32 { return true }
             if c.regions.remove(r.obj_id) is .Some(reg) {
                 reg.add(r.args[0].i, r.args[1].i, r.args[2].i, r.args[3].i)
                 c.regions.insert(r.obj_id, move reg)
             }
             return true
         } else if r.opcode == vein.proto.REQ_WL_REGION_SUBTRACT {
+            if r.arg_count < 4u32 { return true }
             if c.regions.remove(r.obj_id) is .Some(reg) {
                 reg.subtract(r.args[0].i, r.args[1].i, r.args[2].i, r.args[3].i)
                 c.regions.insert(r.obj_id, move reg)
@@ -191,14 +472,55 @@ pub fn CompositorState.handle_request(
 
     if r.iface_idx == vein.proto.IFACE_WL_SUBCOMPOSITOR {
         if r.opcode == vein.proto.REQ_WL_SUBCOMPOSITOR_GET_SUBSURFACE {
+            if r.arg_count < 3u32 { return true }
             let sub_obj = r.new_obj_id
             let surf_id = r.args[1].obj_id
             let parent_id = r.args[2].obj_id
-            if !c.subcompositor.add_subsurface(sub_obj, surf_id, parent_id) {
+            if surf_id == 0u64 || !c.surfaces.contains(surf_id) {
                 vein.wl.post_error(
                     r.obj_id,
                     vein.proto.ENUM_WL_SUBCOMPOSITOR_ERROR_BAD_SURFACE,
-                    "invalid subsurface relationship",
+                    "subsurface target surface does not exist",
+                )
+                return true
+            }
+            if parent_id == 0u64 || !c.surfaces.contains(parent_id) {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WL_SUBCOMPOSITOR_ERROR_BAD_PARENT,
+                    "subsurface parent surface does not exist",
+                )
+                return true
+            }
+            if surf_id == parent_id {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WL_SUBCOMPOSITOR_ERROR_BAD_PARENT,
+                    "surface cannot be its own parent",
+                )
+                return true
+            }
+            if c.subcompositor.would_create_cycle(surf_id, parent_id) {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WL_SUBCOMPOSITOR_ERROR_BAD_PARENT,
+                    "subsurface parent is a descendant of surface",
+                )
+                return true
+            }
+            let already_has_role = c.subcompositor.is_subsurface(surf_id)
+            if !already_has_role {
+                if c.surfaces.get_view(surf_id) is .Some(surf_v) {
+                    if surf_v.role != 0u32 {
+                        already_has_role = true
+                    }
+                }
+            }
+            if already_has_role || !c.subcompositor.add_subsurface(sub_obj, surf_id, parent_id) {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WL_SUBCOMPOSITOR_ERROR_BAD_SURFACE,
+                    "surface already has a role or invalid subsurface",
                 )
             }
             return true
@@ -213,13 +535,28 @@ pub fn CompositorState.handle_request(
             c.subcompositor.remove_subsurface_obj(r.obj_id)
             return true
         } else if r.opcode == vein.proto.REQ_WL_SUBSURFACE_SET_POSITION {
+            if r.arg_count < 2u32 { return true }
             c.subcompositor.set_position(r.obj_id, r.args[0].i, r.args[1].i)
             return true
         } else if r.opcode == vein.proto.REQ_WL_SUBSURFACE_PLACE_ABOVE {
-            let _ = c.subcompositor.place_above(r.obj_id, r.args[0].obj_id)
+            if r.arg_count < 1u32 { return true }
+            if !c.subcompositor.place_above(r.obj_id, r.args[0].obj_id) {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WL_SUBSURFACE_ERROR_BAD_SURFACE,
+                    "sibling is not a sibling or parent surface",
+                )
+            }
             return true
         } else if r.opcode == vein.proto.REQ_WL_SUBSURFACE_PLACE_BELOW {
-            let _ = c.subcompositor.place_below(r.obj_id, r.args[0].obj_id)
+            if r.arg_count < 1u32 { return true }
+            if !c.subcompositor.place_below(r.obj_id, r.args[0].obj_id) {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WL_SUBSURFACE_ERROR_BAD_SURFACE,
+                    "sibling is not a sibling or parent surface",
+                )
+            }
             return true
         } else if r.opcode == vein.proto.REQ_WL_SUBSURFACE_SET_SYNC {
             c.subcompositor.set_mode(r.obj_id, .Sync)
@@ -233,8 +570,9 @@ pub fn CompositorState.handle_request(
 
     if r.iface_idx == vein.proto.IFACE_WP_VIEWPORTER {
         if r.opcode == vein.proto.REQ_WP_VIEWPORTER_GET_VIEWPORT {
+            if r.arg_count < 2u32 { return true }
             let surf_id = r.args[1].obj_id
-            if c.surface_has_viewport.contains(surf_id) {
+            if c.surface_has_viewport.contains(surf_id) || aux_exists_for_surface(c.viewport_to_surface, surf_id) {
                 vein.wl.post_error(
                     r.obj_id,
                     vein.proto.ENUM_WP_VIEWPORTER_ERROR_VIEWPORT_EXISTS,
@@ -253,39 +591,84 @@ pub fn CompositorState.handle_request(
 
     if r.iface_idx == vein.proto.IFACE_WP_VIEWPORT {
         if r.opcode == vein.proto.REQ_WP_VIEWPORT_DESTROY {
-            if c.viewport_to_surface.remove(r.obj_id) is .Some(surf_id) {
-                let _ = c.surface_has_viewport.remove(surf_id)
-            }
+            detach_viewport_obj(mut c, r.obj_id)
             return true
         } else if r.opcode == vein.proto.REQ_WP_VIEWPORT_SET_SOURCE {
-            if c.viewport_to_surface.get_cloned(r.obj_id) is .Some(surf_id) {
-                if c.surfaces.remove(surf_id) is .Some(surf) {
-                    let x = fixed_to_f64(r.args[0].fixed_raw)
-                    let y = fixed_to_f64(r.args[1].fixed_raw)
-                    let w = fixed_to_f64(r.args[2].fixed_raw)
-                    let h = fixed_to_f64(r.args[3].fixed_raw)
-                    if x < 0.0 && y < 0.0 && w < 0.0 && h < 0.0 {
-                        surf.pending.viewport_src = .None
-                    } else {
-                        surf.pending.viewport_src = .Some(vein.util.RectF64.new(x, y, w, h))
-                    }
-                    c.surfaces.insert(surf_id, move surf)
-                }
+            if r.arg_count < 4u32 { return true }
+            let .Some(surf_id) = c.viewport_to_surface.get_cloned(r.obj_id) else {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_VIEWPORT_ERROR_NO_SURFACE,
+                    "wl_surface for wp_viewport no longer exists",
+                )
+                return true
             }
+            let .Some(surf) = c.surfaces.remove(surf_id) else {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_VIEWPORT_ERROR_NO_SURFACE,
+                    "wl_surface for wp_viewport no longer exists",
+                )
+                return true
+            }
+            let rx = r.args[0].fixed_raw
+            let ry = r.args[1].fixed_raw
+            let rw = r.args[2].fixed_raw
+            let rh = r.args[3].fixed_raw
+            if rx == -256i32 && ry == -256i32 && rw == -256i32 && rh == -256i32 {
+                surf.pending.viewport_src = .None
+            } else {
+                let x = fixed_to_f64(rx)
+                let y = fixed_to_f64(ry)
+                let w = fixed_to_f64(rw)
+                let h = fixed_to_f64(rh)
+                if x < 0.0 || y < 0.0 || w <= 0.0 || h <= 0.0 {
+                    c.surfaces.insert(surf_id, move surf)
+                    vein.wl.post_error(
+                        r.obj_id,
+                        vein.proto.ENUM_WP_VIEWPORT_ERROR_BAD_VALUE,
+                        "invalid viewport source rectangle",
+                    )
+                    return true
+                }
+                surf.pending.viewport_src = .Some(vein.util.RectF64.new(x, y, w, h))
+            }
+            c.surfaces.insert(surf_id, move surf)
             return true
         } else if r.opcode == vein.proto.REQ_WP_VIEWPORT_SET_DESTINATION {
-            if c.viewport_to_surface.get_cloned(r.obj_id) is .Some(surf_id) {
-                if c.surfaces.remove(surf_id) is .Some(surf) {
-                    let w = r.args[0].i
-                    let h = r.args[1].i
-                    if w == -1i32 && h == -1i32 {
-                        surf.pending.viewport_dst = .None
-                    } else {
-                        surf.pending.viewport_dst = .Some(vein.util.SizeI32.new(w, h))
-                    }
-                    c.surfaces.insert(surf_id, move surf)
-                }
+            if r.arg_count < 2u32 { return true }
+            let .Some(surf_id) = c.viewport_to_surface.get_cloned(r.obj_id) else {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_VIEWPORT_ERROR_NO_SURFACE,
+                    "wl_surface for wp_viewport no longer exists",
+                )
+                return true
             }
+            let .Some(surf) = c.surfaces.remove(surf_id) else {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_VIEWPORT_ERROR_NO_SURFACE,
+                    "wl_surface for wp_viewport no longer exists",
+                )
+                return true
+            }
+            let w = r.args[0].i
+            let h = r.args[1].i
+            if w == -1i32 && h == -1i32 {
+                surf.pending.viewport_dst = .None
+            } else if w <= 0i32 || h <= 0i32 {
+                c.surfaces.insert(surf_id, move surf)
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_VIEWPORT_ERROR_BAD_VALUE,
+                    "invalid viewport destination size",
+                )
+                return true
+            } else {
+                surf.pending.viewport_dst = .Some(vein.util.SizeI32.new(w, h))
+            }
+            c.surfaces.insert(surf_id, move surf)
             return true
         }
         return false
@@ -293,7 +676,20 @@ pub fn CompositorState.handle_request(
 
     if r.iface_idx == vein.proto.IFACE_WP_FRACTIONAL_SCALE_MANAGER_V1 {
         if r.opcode == vein.proto.REQ_WP_FRACTIONAL_SCALE_MANAGER_V1_GET_FRACTIONAL_SCALE {
-            c.frac_scale_to_surface.insert(r.new_obj_id, r.args[1].obj_id)
+            if r.arg_count < 2u32 { return true }
+            let surf_id = r.args[1].obj_id
+            if c.surface_has_frac_scale.contains(surf_id) || aux_exists_for_surface(c.frac_scale_to_surface, surf_id) {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_FRACTIONAL_SCALE_MANAGER_V1_ERROR_FRACTIONAL_SCALE_EXISTS,
+                    "fractional scale object already exists for surface",
+                )
+            } else {
+                c.frac_scale_to_surface.insert(r.new_obj_id, surf_id)
+                c.surface_has_frac_scale.insert(surf_id, r.new_obj_id)
+                let scale_120 = c.surface_preferred_scale_120.get_cloned(surf_id) ?? 120u32
+                c.send_preferred_fractional_scale(r.new_obj_id, scale_120)
+            }
             return true
         }
         return r.opcode == vein.proto.REQ_WP_FRACTIONAL_SCALE_MANAGER_V1_DESTROY
@@ -301,7 +697,7 @@ pub fn CompositorState.handle_request(
 
     if r.iface_idx == vein.proto.IFACE_WP_FRACTIONAL_SCALE_V1 {
         if r.opcode == vein.proto.REQ_WP_FRACTIONAL_SCALE_V1_DESTROY {
-            let _ = c.frac_scale_to_surface.remove(r.obj_id)
+            detach_frac_scale_obj(mut c, r.obj_id)
             return true
         }
         return false
@@ -309,7 +705,18 @@ pub fn CompositorState.handle_request(
 
     if r.iface_idx == vein.proto.IFACE_WP_ALPHA_MODIFIER_V1 {
         if r.opcode == vein.proto.REQ_WP_ALPHA_MODIFIER_V1_GET_SURFACE {
-            c.alpha_to_surface.insert(r.new_obj_id, r.args[1].obj_id)
+            if r.arg_count < 2u32 { return true }
+            let surf_id = r.args[1].obj_id
+            if c.surface_has_alpha.contains(surf_id) || aux_exists_for_surface(c.alpha_to_surface, surf_id) {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_ALPHA_MODIFIER_V1_ERROR_ALREADY_CONSTRUCTED,
+                    "alpha modifier surface already exists",
+                )
+            } else {
+                c.alpha_to_surface.insert(r.new_obj_id, surf_id)
+                c.surface_has_alpha.insert(surf_id, r.new_obj_id)
+            }
             return true
         }
         return r.opcode == vein.proto.REQ_WP_ALPHA_MODIFIER_V1_DESTROY
@@ -317,15 +724,28 @@ pub fn CompositorState.handle_request(
 
     if r.iface_idx == vein.proto.IFACE_WP_ALPHA_MODIFIER_SURFACE_V1 {
         if r.opcode == vein.proto.REQ_WP_ALPHA_MODIFIER_SURFACE_V1_DESTROY {
-            let _ = c.alpha_to_surface.remove(r.obj_id)
+            detach_alpha_obj(mut c, r.obj_id)
             return true
         } else if r.opcode == vein.proto.REQ_WP_ALPHA_MODIFIER_SURFACE_V1_SET_MULTIPLIER {
-            if c.alpha_to_surface.get_cloned(r.obj_id) is .Some(surf_id) {
-                if c.surfaces.remove(surf_id) is .Some(surf) {
-                    surf.pending.alpha_modifier = r.args[0].u
-                    c.surfaces.insert(surf_id, move surf)
-                }
+            if r.arg_count < 1u32 { return true }
+            let .Some(surf_id) = c.alpha_to_surface.get_cloned(r.obj_id) else {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_ALPHA_MODIFIER_SURFACE_V1_ERROR_NO_SURFACE,
+                    "wl_surface for alpha modifier no longer exists",
+                )
+                return true
             }
+            let .Some(surf) = c.surfaces.remove(surf_id) else {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_ALPHA_MODIFIER_SURFACE_V1_ERROR_NO_SURFACE,
+                    "wl_surface for alpha modifier no longer exists",
+                )
+                return true
+            }
+            surf.pending.alpha_modifier = r.args[0].u
+            c.surfaces.insert(surf_id, move surf)
             return true
         }
         return false
@@ -333,7 +753,18 @@ pub fn CompositorState.handle_request(
 
     if r.iface_idx == vein.proto.IFACE_WP_CONTENT_TYPE_MANAGER_V1 {
         if r.opcode == vein.proto.REQ_WP_CONTENT_TYPE_MANAGER_V1_GET_SURFACE_CONTENT_TYPE {
-            c.content_type_to_surface.insert(r.new_obj_id, r.args[1].obj_id)
+            if r.arg_count < 2u32 { return true }
+            let surf_id = r.args[1].obj_id
+            if c.surface_has_content_type.contains(surf_id) || aux_exists_for_surface(c.content_type_to_surface, surf_id) {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_CONTENT_TYPE_MANAGER_V1_ERROR_ALREADY_CONSTRUCTED,
+                    "content type object already exists for surface",
+                )
+            } else {
+                c.content_type_to_surface.insert(r.new_obj_id, surf_id)
+                c.surface_has_content_type.insert(surf_id, r.new_obj_id)
+            }
             return true
         }
         return r.opcode == vein.proto.REQ_WP_CONTENT_TYPE_MANAGER_V1_DESTROY
@@ -341,9 +772,10 @@ pub fn CompositorState.handle_request(
 
     if r.iface_idx == vein.proto.IFACE_WP_CONTENT_TYPE_V1 {
         if r.opcode == vein.proto.REQ_WP_CONTENT_TYPE_V1_DESTROY {
-            let _ = c.content_type_to_surface.remove(r.obj_id)
+            detach_content_type_obj(mut c, r.obj_id)
             return true
         } else if r.opcode == vein.proto.REQ_WP_CONTENT_TYPE_V1_SET_CONTENT_TYPE {
+            if r.arg_count < 1u32 { return true }
             if c.content_type_to_surface.get_cloned(r.obj_id) is .Some(surf_id) {
                 if c.surfaces.remove(surf_id) is .Some(surf) {
                     surf.pending.content_type = ContentType.from_wl(r.args[0].u)
@@ -357,7 +789,18 @@ pub fn CompositorState.handle_request(
 
     if r.iface_idx == vein.proto.IFACE_WP_TEARING_CONTROL_MANAGER_V1 {
         if r.opcode == vein.proto.REQ_WP_TEARING_CONTROL_MANAGER_V1_GET_TEARING_CONTROL {
-            c.tearing_to_surface.insert(r.new_obj_id, r.args[1].obj_id)
+            if r.arg_count < 2u32 { return true }
+            let surf_id = r.args[1].obj_id
+            if c.surface_has_tearing.contains(surf_id) || aux_exists_for_surface(c.tearing_to_surface, surf_id) {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_TEARING_CONTROL_MANAGER_V1_ERROR_TEARING_CONTROL_EXISTS,
+                    "tearing control already exists for surface",
+                )
+            } else {
+                c.tearing_to_surface.insert(r.new_obj_id, surf_id)
+                c.surface_has_tearing.insert(surf_id, r.new_obj_id)
+            }
             return true
         }
         return r.opcode == vein.proto.REQ_WP_TEARING_CONTROL_MANAGER_V1_DESTROY
@@ -365,9 +808,10 @@ pub fn CompositorState.handle_request(
 
     if r.iface_idx == vein.proto.IFACE_WP_TEARING_CONTROL_V1 {
         if r.opcode == vein.proto.REQ_WP_TEARING_CONTROL_V1_DESTROY {
-            let _ = c.tearing_to_surface.remove(r.obj_id)
+            detach_tearing_obj(mut c, r.obj_id)
             return true
         } else if r.opcode == vein.proto.REQ_WP_TEARING_CONTROL_V1_SET_PRESENTATION_HINT {
+            if r.arg_count < 1u32 { return true }
             if c.tearing_to_surface.get_cloned(r.obj_id) is .Some(surf_id) {
                 if c.surfaces.remove(surf_id) is .Some(surf) {
                     surf.pending.tearing_control = TearingHint.from_wl(r.args[0].u)
@@ -381,7 +825,18 @@ pub fn CompositorState.handle_request(
 
     if r.iface_idx == vein.proto.IFACE_WP_FIFO_MANAGER_V1 {
         if r.opcode == vein.proto.REQ_WP_FIFO_MANAGER_V1_GET_FIFO {
-            c.fifo_to_surface.insert(r.new_obj_id, r.args[1].obj_id)
+            if r.arg_count < 2u32 { return true }
+            let surf_id = r.args[1].obj_id
+            if c.surface_has_fifo.contains(surf_id) || aux_exists_for_surface(c.fifo_to_surface, surf_id) {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_FIFO_MANAGER_V1_ERROR_ALREADY_EXISTS,
+                    "fifo object already exists for surface",
+                )
+            } else {
+                c.fifo_to_surface.insert(r.new_obj_id, surf_id)
+                c.surface_has_fifo.insert(surf_id, r.new_obj_id)
+            }
             return true
         }
         return r.opcode == vein.proto.REQ_WP_FIFO_MANAGER_V1_DESTROY
@@ -389,23 +844,47 @@ pub fn CompositorState.handle_request(
 
     if r.iface_idx == vein.proto.IFACE_WP_FIFO_V1 {
         if r.opcode == vein.proto.REQ_WP_FIFO_V1_DESTROY {
-            let _ = c.fifo_to_surface.remove(r.obj_id)
+            detach_fifo_obj(mut c, r.obj_id)
             return true
         } else if r.opcode == vein.proto.REQ_WP_FIFO_V1_SET_BARRIER {
-            if c.fifo_to_surface.get_cloned(r.obj_id) is .Some(surf_id) {
-                if c.surfaces.remove(surf_id) is .Some(surf) {
-                    surf.pending.fifo_set_barrier = true
-                    c.surfaces.insert(surf_id, move surf)
-                }
+            let .Some(surf_id) = c.fifo_to_surface.get_cloned(r.obj_id) else {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_FIFO_V1_ERROR_SURFACE_DESTROYED,
+                    "wl_surface for wp_fifo_v1 was destroyed",
+                )
+                return true
             }
+            let .Some(surf) = c.surfaces.remove(surf_id) else {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_FIFO_V1_ERROR_SURFACE_DESTROYED,
+                    "wl_surface for wp_fifo_v1 was destroyed",
+                )
+                return true
+            }
+            surf.pending.fifo_set_barrier = true
+            c.surfaces.insert(surf_id, move surf)
             return true
         } else if r.opcode == vein.proto.REQ_WP_FIFO_V1_WAIT_BARRIER {
-            if c.fifo_to_surface.get_cloned(r.obj_id) is .Some(surf_id) {
-                if c.surfaces.remove(surf_id) is .Some(surf) {
-                    surf.pending.fifo_wait_barrier = true
-                    c.surfaces.insert(surf_id, move surf)
-                }
+            let .Some(surf_id) = c.fifo_to_surface.get_cloned(r.obj_id) else {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_FIFO_V1_ERROR_SURFACE_DESTROYED,
+                    "wl_surface for wp_fifo_v1 was destroyed",
+                )
+                return true
             }
+            let .Some(surf) = c.surfaces.remove(surf_id) else {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_FIFO_V1_ERROR_SURFACE_DESTROYED,
+                    "wl_surface for wp_fifo_v1 was destroyed",
+                )
+                return true
+            }
+            surf.pending.fifo_wait_barrier = true
+            c.surfaces.insert(surf_id, move surf)
             return true
         }
         return false
@@ -413,7 +892,18 @@ pub fn CompositorState.handle_request(
 
     if r.iface_idx == vein.proto.IFACE_WP_COMMIT_TIMING_MANAGER_V1 {
         if r.opcode == vein.proto.REQ_WP_COMMIT_TIMING_MANAGER_V1_GET_TIMER {
-            c.commit_timer_to_surface.insert(r.new_obj_id, r.args[1].obj_id)
+            if r.arg_count < 2u32 { return true }
+            let surf_id = r.args[1].obj_id
+            if c.surface_has_commit_timer.contains(surf_id) || aux_exists_for_surface(c.commit_timer_to_surface, surf_id) {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_COMMIT_TIMING_MANAGER_V1_ERROR_COMMIT_TIMER_EXISTS,
+                    "commit timer already exists for surface",
+                )
+            } else {
+                c.commit_timer_to_surface.insert(r.new_obj_id, surf_id)
+                c.surface_has_commit_timer.insert(surf_id, r.new_obj_id)
+            }
             return true
         }
         return r.opcode == vein.proto.REQ_WP_COMMIT_TIMING_MANAGER_V1_DESTROY
@@ -421,16 +911,48 @@ pub fn CompositorState.handle_request(
 
     if r.iface_idx == vein.proto.IFACE_WP_COMMIT_TIMER_V1 {
         if r.opcode == vein.proto.REQ_WP_COMMIT_TIMER_V1_DESTROY {
-            let _ = c.commit_timer_to_surface.remove(r.obj_id)
+            detach_commit_timer_obj(mut c, r.obj_id)
             return true
         } else if r.opcode == vein.proto.REQ_WP_COMMIT_TIMER_V1_SET_TIMESTAMP {
-            if c.commit_timer_to_surface.get_cloned(r.obj_id) is .Some(surf_id) {
-                if c.surfaces.remove(surf_id) is .Some(surf) {
-                    let target = vein.util.MonotonicTime.from_sec_nsec(r.args[0].u, r.args[1].u, r.args[2].u)
-                    surf.pending.commit_target_ns = .Some(target.as_ns())
-                    c.surfaces.insert(surf_id, move surf)
-                }
+            if r.arg_count < 3u32 { return true }
+            let .Some(surf_id) = c.commit_timer_to_surface.get_cloned(r.obj_id) else {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_COMMIT_TIMER_V1_ERROR_SURFACE_DESTROYED,
+                    "wl_surface for commit timer was destroyed",
+                )
+                return true
             }
+            let .Some(surf) = c.surfaces.remove(surf_id) else {
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_COMMIT_TIMER_V1_ERROR_SURFACE_DESTROYED,
+                    "wl_surface for commit timer was destroyed",
+                )
+                return true
+            }
+            let tv_nsec = r.args[2].u
+            if tv_nsec >= 1_000_000_000u32 {
+                c.surfaces.insert(surf_id, move surf)
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_COMMIT_TIMER_V1_ERROR_INVALID_TIMESTAMP,
+                    "commit timer tv_nsec must be < 1000000000",
+                )
+                return true
+            }
+            if surf.pending.commit_target_ns is .Some(_unused) {
+                c.surfaces.insert(surf_id, move surf)
+                vein.wl.post_error(
+                    r.obj_id,
+                    vein.proto.ENUM_WP_COMMIT_TIMER_V1_ERROR_TIMESTAMP_EXISTS,
+                    "commit timer timestamp already set for pending commit",
+                )
+                return true
+            }
+            let target = vein.util.MonotonicTime.from_sec_nsec(r.args[0].u, r.args[1].u, tv_nsec)
+            surf.pending.commit_target_ns = .Some(target.as_ns())
+            c.surfaces.insert(surf_id, move surf)
             return true
         }
         return false
@@ -438,6 +960,7 @@ pub fn CompositorState.handle_request(
 
     if r.iface_idx == vein.proto.IFACE_WP_PRESENTATION {
         if r.opcode == vein.proto.REQ_WP_PRESENTATION_FEEDBACK {
+            if r.arg_count < 1u32 { return true }
             let surf_id = r.args[0].obj_id
             let fb_id = r.new_obj_id
             let seq: u64 = 0u64
@@ -453,11 +976,44 @@ pub fn CompositorState.handle_request(
     false
 }
 
-priv fn handle_surface_request(mut c: CompositorState, r: vein.wl.RawEvent, now_ns: u64) -> bool {
+priv fn handle_surface_request(mut c: CompositorState, r: vein.wl.RawEvent, now_ns: u64) -> bool needs { vein.VeinSys } {
+    // Guard argument counts before removing/inserting surface state.
+    if r.opcode == vein.proto.REQ_WL_SURFACE_ATTACH && r.arg_count < 3u32 { return true }
+    if r.opcode == vein.proto.REQ_WL_SURFACE_DAMAGE && r.arg_count < 4u32 { return true }
+    if r.opcode == vein.proto.REQ_WL_SURFACE_DAMAGE_BUFFER && r.arg_count < 4u32 { return true }
+    if r.opcode == vein.proto.REQ_WL_SURFACE_SET_OPAQUE_REGION && r.arg_count < 1u32 { return true }
+    if r.opcode == vein.proto.REQ_WL_SURFACE_SET_INPUT_REGION && r.arg_count < 1u32 { return true }
+    if r.opcode == vein.proto.REQ_WL_SURFACE_SET_BUFFER_TRANSFORM && r.arg_count < 1u32 { return true }
+    if r.opcode == vein.proto.REQ_WL_SURFACE_SET_BUFFER_SCALE && r.arg_count < 1u32 { return true }
+    if r.opcode == vein.proto.REQ_WL_SURFACE_OFFSET && r.arg_count < 2u32 { return true }
+
     if r.opcode == vein.proto.REQ_WL_SURFACE_DESTROY {
-        let _ = c.surfaces.remove(r.obj_id)
+        cleanup_surface(mut c, r.obj_id)
         return true
     } else if r.opcode == vein.proto.REQ_WL_SURFACE_COMMIT {
+        // Validate pending wp_viewport state against the effective buffer.
+        let vp_w: i32 = 0i32
+        let vp_h: i32 = 0i32
+        let vp_scale: i32 = 1i32
+        let vp_transform: vein.util.Transform = .Normal
+        if c.surfaces.get_view(r.obj_id) is .Some(sv) {
+            if sv.pending.has_buffer_update {
+                vp_w = sv.pending.buffer_size.w
+                vp_h = sv.pending.buffer_size.h
+            } else {
+                vp_w = sv.current.buffer_size.w
+                vp_h = sv.current.buffer_size.h
+            }
+            vp_scale = sv.pending.buffer_scale
+            vp_transform = sv.pending.buffer_transform
+        }
+        if c.validate_viewport_commit(r.obj_id, vp_w, vp_h, vp_scale, vp_transform) is .Some(vp_err) {
+            let (code, msg) = vp_err
+            let vp_obj = c.surface_has_viewport.get_cloned(r.obj_id) ?? r.obj_id
+            vein.wl.post_error(vp_obj, code, msg)
+            return true
+        }
+
         // Pull any pending syncobj acquire/release points into surface pending attrs
         let (acq, rel) = c.syncobj.take_surface_points(r.obj_id)
         if c.surfaces.remove(r.obj_id) is .Some(surf) {
@@ -482,10 +1038,21 @@ priv fn handle_surface_request(mut c: CompositorState, r: vein.wl.RawEvent, now_
     }
 
     if r.opcode == vein.proto.REQ_WL_SURFACE_ATTACH {
+        let dx = r.args[1].i
+        let dy = r.args[2].i
+        if vein.VeinSys.wl_obj_version(r.obj_id) >= 5u32 && (dx != 0i32 || dy != 0i32) {
+            c.surfaces.insert(r.obj_id, move surf)
+            vein.wl.post_error(
+                r.obj_id,
+                vein.proto.ENUM_WL_SURFACE_ERROR_INVALID_OFFSET,
+                "non-zero wl_surface.attach offset is invalid on v5+",
+            )
+            return true
+        }
         let buf_id = r.args[0].obj_id
         surf.pending.has_buffer_update = true
-        surf.pending.attach_dx = r.args[1].i
-        surf.pending.attach_dy = r.args[2].i
+        surf.pending.attach_dx = dx
+        surf.pending.attach_dy = dy
         if buf_id == 0u64 {
             surf.pending.buffer = .None
             surf.pending.buffer_size = vein.util.SizeI32.zero()
@@ -508,24 +1075,50 @@ priv fn handle_surface_request(mut c: CompositorState, r: vein.wl.RawEvent, now_
         }
     } else if r.opcode == vein.proto.REQ_WL_SURFACE_SET_OPAQUE_REGION {
         let reg_id = r.args[0].obj_id
+        surf.pending.has_opaque_update = true
         if reg_id == 0u64 {
             surf.pending.opaque_region = .None
         } else if c.regions.get_view(reg_id) is .Some(reg) {
             surf.pending.opaque_region = .Some(reg.clone_region())
+        } else {
+            surf.pending.opaque_region = .None
         }
     } else if r.opcode == vein.proto.REQ_WL_SURFACE_SET_INPUT_REGION {
         let reg_id = r.args[0].obj_id
+        surf.pending.has_input_update = true
         if reg_id == 0u64 {
             surf.pending.input_region = .None
         } else if c.regions.get_view(reg_id) is .Some(reg) {
             surf.pending.input_region = .Some(reg.clone_region())
+        } else {
+            surf.pending.input_region = .None
         }
     } else if r.opcode == vein.proto.REQ_WL_SURFACE_SET_BUFFER_TRANSFORM {
-        if vein.util.Transform.from_wl(r.args[0].u) is .Some(t) {
+        let raw_t = r.args[0].i
+        if raw_t < 0i32 || raw_t > 7i32 {
+            c.surfaces.insert(r.obj_id, move surf)
+            vein.wl.post_error(
+                r.obj_id,
+                vein.proto.ENUM_WL_SURFACE_ERROR_INVALID_TRANSFORM,
+                "invalid wl_surface buffer transform",
+            )
+            return true
+        }
+        if vein.util.Transform.from_wl(raw_t.to_u32()) is .Some(t) {
             surf.pending.buffer_transform = t
         }
     } else if r.opcode == vein.proto.REQ_WL_SURFACE_SET_BUFFER_SCALE {
-        surf.pending.buffer_scale = std.num.max(r.args[0].i, 1i32)
+        let scale = r.args[0].i
+        if scale <= 0i32 {
+            c.surfaces.insert(r.obj_id, move surf)
+            vein.wl.post_error(
+                r.obj_id,
+                vein.proto.ENUM_WL_SURFACE_ERROR_INVALID_SCALE,
+                "wl_surface buffer scale must be > 0",
+            )
+            return true
+        }
+        surf.pending.buffer_scale = scale
     } else if r.opcode == vein.proto.REQ_WL_SURFACE_OFFSET {
         surf.pending.attach_dx = r.args[0].i
         surf.pending.attach_dy = r.args[1].i

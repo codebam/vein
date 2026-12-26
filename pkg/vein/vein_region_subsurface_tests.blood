@@ -1,0 +1,274 @@
+namespace vein
+
+test "region zero and negative adds are ignored" {
+    let reg = compositor.WlRegion.new()
+    assert reg.is_empty()
+    assert reg.rect_count() == 0u64
+
+    reg.add(0i32, 0i32, 0i32, 10i32)
+    assert reg.is_empty()
+    assert reg.op_count == 0u64
+    reg.add(0i32, 0i32, 10i32, 0i32)
+    assert reg.is_empty()
+    reg.add(0i32, 0i32, -5i32, -5i32)
+    assert reg.is_empty()
+    reg.add(0i32, 0i32, -1i32, 10i32)
+    assert reg.is_empty()
+    assert reg.rect_count() == 0u64
+    assert reg.op_count == 0u64
+    assert reg.bounds().is_empty()
+
+    // Negative origin with positive dimensions is a valid rect.
+    reg.add(-10i32, -10i32, 5i32, 5i32)
+    assert reg.rect_count() == 1u64
+    assert reg.op_count == 1u64
+    assert reg.contains_point(-8i32, -8i32)
+    assert !reg.contains_point(0i32, 0i32)
+    let b = reg.bounds()
+    assert b.x == -10i32
+    assert b.y == -10i32
+    assert b.w == 5i32
+    assert b.h == 5i32
+
+    // Invalid adds after a valid one leave the region untouched.
+    reg.add(0i32, 0i32, 0i32, 0i32)
+    reg.add(0i32, 0i32, -2i32, 4i32)
+    assert reg.rect_count() == 1u64
+    assert reg.op_count == 1u64
+    assert reg.contains_point(-8i32, -8i32)
+
+    let from_empty = compositor.WlRegion.from_rect(util.RectI32.empty())
+    assert from_empty.is_empty()
+}
+
+test "region disjoint subtract leaves rects unchanged" {
+    let reg = compositor.WlRegion.new()
+    reg.add(0i32, 0i32, 100i32, 100i32)
+    assert reg.rect_count() == 1u64
+    assert reg.contains_point(50i32, 50i32)
+
+    reg.subtract(200i32, 200i32, 50i32, 50i32)
+    assert reg.rect_count() == 1u64
+    assert reg.contains_point(50i32, 50i32)
+    let bb = reg.bounds()
+    assert bb.x == 0i32
+    assert bb.y == 0i32
+    assert bb.w == 100i32
+    assert bb.h == 100i32
+
+    // Adjacent and corner-touching cuts have no positive-area intersection.
+    reg.subtract(100i32, 0i32, 10i32, 100i32)
+    assert reg.rect_count() == 1u64
+    assert reg.contains_point(50i32, 50i32)
+
+    reg.subtract(-50i32, -50i32, 50i32, 50i32)
+    assert reg.rect_count() == 1u64
+    assert reg.contains_point(0i32, 0i32)
+
+    let empty = compositor.WlRegion.new()
+    empty.subtract(0i32, 0i32, 10i32, 10i32)
+    assert empty.is_empty()
+    // Ops are counted even when the region has no rects to cut.
+    assert empty.op_count == 1u64
+}
+
+test "region MAX_REGION_OPS drops region after 256 operations" {
+    assert compositor.MAX_REGION_OPS == 256u64
+    let reg = compositor.WlRegion.new()
+    let n: u64 = 256u64
+    for _ in 0..n {
+        reg.add(0i32, 0i32, 10i32, 10i32)
+    }
+    assert reg.op_count == 256u64
+    assert reg.rect_count() == 1u64
+    assert reg.contains_point(5i32, 5i32)
+
+    let extra = util.RectI32.new(20i32, 20i32, 10i32, 10i32)
+    reg.add(20i32, 20i32, 10i32, 10i32)
+    assert reg.op_count == 257u64
+    assert reg.overflowed
+    assert reg.rect_count() == 0u64
+    assert reg.is_empty()
+    assert reg.bounds().is_empty()
+    assert extra.w == 10i32
+}
+
+test "region MAX_REGION_RECTS preserves 1024 and drops 1025" {
+    assert compositor.MAX_REGION_RECTS == 1024u64
+    let rects: Vec<util.RectI32> = []
+    let n: u64 = 1023u64
+    for i in 0..n {
+        rects.push(util.RectI32.new((i * 2u64).to_i32(), 0i32, 1i32, 1i32))
+    }
+    let reg = compositor.WlRegion { rects: move rects, op_count: 0u64 }
+    assert reg.rect_count() == 1023u64
+
+    reg.add(5000i32, 0i32, 5i32, 5i32)
+    assert reg.rect_count() == 1024u64
+    assert reg.contains_point(5002i32, 2i32)
+
+    reg.add(5010i32, 0i32, 5i32, 5i32)
+    assert reg.overflowed
+    assert reg.rect_count() == 0u64
+    assert reg.is_empty()
+    assert reg.bounds().is_empty()
+}
+
+test "subcompositor rejects cycles and duplicate subsurface surfaces" {
+    let sc = compositor.SubcompositorState.new()
+    // Self-parent cycle
+    assert !sc.add_subsurface(101u64, 10u64, 10u64)
+    assert !sc.is_subsurface(10u64)
+
+    assert sc.add_subsurface(102u64, 11u64, 10u64)
+    assert sc.is_subsurface(11u64)
+    assert sc.obj_to_surface.contains(102u64)
+
+    // 10 -> 11 already; making 11 the parent of 10 would create a cycle.
+    assert !sc.add_subsurface(103u64, 10u64, 11u64)
+    assert !sc.is_subsurface(10u64)
+    assert !sc.obj_to_surface.contains(103u64)
+
+    // Duplicate surface_id is rejected.
+    assert !sc.add_subsurface(104u64, 11u64, 10u64)
+    assert !sc.obj_to_surface.contains(104u64)
+
+    // Existing surface cannot be re-parented to itself.
+    assert !sc.add_subsurface(105u64, 11u64, 11u64)
+
+    // A longer chain can still be built and rejects a back-edge.
+    assert sc.add_subsurface(106u64, 12u64, 11u64)
+    assert sc.add_subsurface(107u64, 13u64, 12u64)
+    assert !sc.add_subsurface(108u64, 10u64, 13u64)
+    assert !sc.is_subsurface(10u64)
+    assert sc.is_effectively_sync(13u64)
+}
+
+test "subcompositor propagates sync mode through deep ancestor chain" {
+    let sc = compositor.SubcompositorState.new()
+    let depth: u64 = 24u64
+    for i in 0..depth {
+        let surf = 101u64 + i
+        let parent = 100u64 + i
+        let obj = 1001u64 + i
+        assert sc.add_subsurface(obj, surf, parent)
+    }
+    let deepest = 100u64 + depth
+    assert sc.is_effectively_sync(deepest)
+    assert sc.is_effectively_sync(101u64)
+    // Root surface is not a subsurface node.
+    assert !sc.is_effectively_sync(100u64)
+
+    // All Desync: no ancestor is Sync so nothing is effectively sync.
+    for i in 0..depth {
+        sc.set_mode(1001u64 + i, .Desync)
+    }
+    assert !sc.is_effectively_sync(deepest)
+    assert !sc.is_effectively_sync(101u64)
+
+    // Making only the first child Sync propagates to every descendant.
+    sc.set_mode(1001u64, .Sync)
+    assert sc.is_effectively_sync(101u64)
+    assert sc.is_effectively_sync(deepest)
+
+    // A middle node Sync also propagates downward only.
+    sc.set_mode(1001u64, .Desync)
+    let mid: u64 = 1001u64 + 10u64
+    sc.set_mode(mid, .Sync)
+    let mid_surf = 101u64 + 10u64
+    assert sc.is_effectively_sync(mid_surf)
+    assert sc.is_effectively_sync(deepest)
+    assert !sc.is_effectively_sync(101u64)
+}
+
+test "subcompositor place_above and place_below z-order and missing siblings" {
+    let sc = compositor.SubcompositorState.new()
+    assert sc.add_subsurface(101u64, 11u64, 10u64)
+    assert sc.add_subsurface(102u64, 12u64, 10u64)
+    assert sc.add_subsurface(103u64, 13u64, 10u64)
+
+    let order0 = sc.children_z_order(10u64)
+    assert order0.len() == 3u64
+    assert order0[0] == 11u64 && order0[1] == 12u64 && order0[2] == 13u64
+
+    // place_above child 11 above sibling 12 -> [12, 11, 13]
+    assert sc.place_above(101u64, 12u64)
+    let order1 = sc.children_z_order(10u64)
+    assert order1.len() == 3u64
+    assert order1[0] == 12u64 && order1[1] == 11u64 && order1[2] == 13u64
+
+    // place_below child 12 below sibling 13 -> [11, 12, 13]
+    assert sc.place_below(102u64, 13u64)
+    let order2 = sc.children_z_order(10u64)
+    assert order2[0] == 11u64 && order2[1] == 12u64 && order2[2] == 13u64
+
+    // sibling == parent moves to top/bottom while preserving other siblings.
+    assert sc.place_below(103u64, 10u64)
+    let order3 = sc.children_z_order(10u64)
+    assert order3.len() == 3u64
+    assert order3[0] == 13u64 && order3[1] == 11u64 && order3[2] == 12u64
+
+    assert sc.place_above(103u64, 10u64)
+    let order4 = sc.children_z_order(10u64)
+    assert order4[0] == 11u64 && order4[1] == 12u64 && order4[2] == 13u64
+
+    // Unknown target obj_id returns false and preserves order.
+    assert !sc.place_above(999u64, 12u64)
+    assert !sc.place_below(999u64, 12u64)
+    let order5 = sc.children_z_order(10u64)
+    assert order5.len() == 3u64
+    assert order5[0] == 11u64 && order5[1] == 12u64 && order5[2] == 13u64
+
+    // Missing sibling id: false, and the full sibling list is preserved unchanged.
+    let miss_above = compositor.SubcompositorState.new()
+    assert miss_above.add_subsurface(201u64, 21u64, 20u64)
+    assert miss_above.add_subsurface(202u64, 22u64, 20u64)
+    assert miss_above.add_subsurface(203u64, 23u64, 20u64)
+    assert !miss_above.place_above(202u64, 999u64)
+    let ma = miss_above.children_z_order(20u64)
+    assert ma.len() == 3u64
+    assert ma[0] == 21u64 && ma[1] == 22u64 && ma[2] == 23u64
+
+    let miss_below = compositor.SubcompositorState.new()
+    assert miss_below.add_subsurface(301u64, 31u64, 30u64)
+    assert miss_below.add_subsurface(302u64, 32u64, 30u64)
+    assert miss_below.add_subsurface(303u64, 33u64, 30u64)
+    assert !miss_below.place_below(303u64, 999u64)
+    let mb = miss_below.children_z_order(30u64)
+    assert mb.len() == 3u64
+    assert mb[0] == 31u64 && mb[1] == 32u64 && mb[2] == 33u64
+}
+
+test "subcompositor remove_subsurface_obj cleans up nodes and child lists" {
+    let sc = compositor.SubcompositorState.new()
+    assert sc.add_subsurface(101u64, 11u64, 10u64)
+    assert sc.add_subsurface(102u64, 12u64, 10u64)
+    assert sc.add_subsurface(103u64, 13u64, 10u64)
+
+    sc.remove_subsurface_obj(102u64)
+    assert !sc.is_subsurface(12u64)
+    assert sc.is_subsurface(11u64)
+    assert sc.is_subsurface(13u64)
+    assert !sc.obj_to_surface.contains(102u64)
+    assert !sc.nodes.contains(12u64)
+    let order = sc.children_z_order(10u64)
+    assert order.len() == 2u64
+    assert order[0] == 11u64 && order[1] == 13u64
+
+    // Removing an unknown obj is a no-op.
+    sc.remove_subsurface_obj(999u64)
+    let order_again = sc.children_z_order(10u64)
+    assert order_again.len() == 2u64
+
+    sc.remove_subsurface_obj(101u64)
+    let order2 = sc.children_z_order(10u64)
+    assert order2.len() == 1u64
+    assert order2[0] == 13u64
+
+    sc.remove_subsurface_obj(103u64)
+    assert !sc.is_subsurface(13u64)
+    assert sc.children_z_order(10u64).is_empty()
+    // Removing the same obj twice is safe.
+    sc.remove_subsurface_obj(103u64)
+    assert sc.children_z_order(10u64).is_empty()
+}

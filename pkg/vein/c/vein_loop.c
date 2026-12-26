@@ -18,7 +18,7 @@
 #include <unistd.h>
 
 #define MAX_POLL_BATCH  64
-#define MAX_TRACKED_FDS 1024
+#define MAX_TRACKED_FDS 4096
 
 typedef struct {
     int32_t  epfd;

@@ -1,0 +1,248 @@
+namespace vein
+
+test "ei little-endian push and read roundtrips for u32 u64 f32 and str" {
+    let b32: Vec<u8> = []
+    backend.ei_push_u32(mut b32, 0x11223344u32)
+    assert b32.len() == 4u64
+    assert b32[0] == 0x44u8
+    assert b32[1] == 0x33u8
+    assert b32[2] == 0x22u8
+    assert b32[3] == 0x11u8
+    assert backend.ei_read_u32(b32.view_of(), 0u64) is .Some(0x11223344u32)
+    assert backend.ei_read_u32(b32.view_of(), 1u64).is_none()
+    assert backend.ei_read_u32(b32.view_of(), 4u64).is_none()
+
+    let zero32: Vec<u8> = []
+    backend.ei_push_u32(mut zero32, 0u32)
+    assert backend.ei_read_u32(zero32.view_of(), 0u64) is .Some(0u32)
+    let max32: Vec<u8> = []
+    backend.ei_push_u32(mut max32, 0xFFFFFFFFu32)
+    assert backend.ei_read_u32(max32.view_of(), 0u64) is .Some(0xFFFFFFFFu32)
+
+    let b64: Vec<u8> = []
+    backend.ei_push_u64(mut b64, 0x1122334455667788u64)
+    assert b64.len() == 8u64
+    assert b64[0] == 0x88u8
+    assert b64[7] == 0x11u8
+    assert backend.ei_read_u64(b64.view_of(), 0u64) is .Some(0x1122334455667788u64)
+    assert backend.ei_read_u64(b64.view_of(), 1u64).is_none()
+
+    let bf: Vec<u8> = []
+    backend.ei_push_f32(mut bf, 12.5f32)
+    assert bf.len() == 4u64
+    if backend.ei_read_f32(bf.view_of(), 0u64) is .Some(v) {
+        assert v == 12.5f32
+    } else {
+        assert false
+    }
+    let bf2: Vec<u8> = []
+    backend.ei_push_f32(mut bf2, -0.25f32)
+    if backend.ei_read_f32(bf2.view_of(), 0u64) is .Some(v) {
+        assert v == -0.25f32
+    } else {
+        assert false
+    }
+    assert backend.ei_read_f32(bf.view_of(), 1u64).is_none()
+
+    let bs: Vec<u8> = []
+    backend.ei_push_str(mut bs, "abc")
+    assert bs.len() == 8u64
+    if backend.ei_read_str(bs.view_of(), 0u64) is .Some((text, next)) {
+        assert text == "abc"
+        assert next == 8u64
+    } else {
+        assert false
+    }
+
+    let bs2: Vec<u8> = []
+    backend.ei_push_str(mut bs2, "abcdefg")
+    assert bs2.len() == 12u64
+    if backend.ei_read_str(bs2.view_of(), 0u64) is .Some((text, next)) {
+        assert text == "abcdefg"
+        assert next == 12u64
+    } else {
+        assert false
+    }
+}
+
+test "ei_push_str pads 4-byte NUL terminator for lengths 0 through 8" {
+    let samples: [str; 9] = ["", "a", "ab", "abc", "abcd", "abcde", "abcdef", "abcdefg", "abcdefgh"]
+    let expected: [u64; 9] = [8u64, 8u64, 8u64, 8u64, 12u64, 12u64, 12u64, 12u64, 16u64]
+    let count = samples.len()
+    for i in 0..count {
+        let buf: Vec<u8> = []
+        backend.ei_push_str(mut buf, samples[i])
+        assert buf.len() == expected[i]
+
+        // Length field includes trailing NUL.
+        if backend.ei_read_u32(buf.view_of(), 0u64) is .Some(field_len) {
+            assert field_len == (i + 1u64).to_u32()
+        } else {
+            assert false
+        }
+
+        // NUL terminator sits at offset 4 + string byte length; pad bytes are NUL.
+        assert buf[4u64 + i] == 0u8
+        let tail_start = 4u64 + i + 1u64
+        for j in tail_start..buf.len() {
+            assert buf[j] == 0u8
+        }
+
+        if backend.ei_read_str(buf.view_of(), 0u64) is .Some((text, next)) {
+            assert text == samples[i]
+            assert next == expected[i]
+        } else {
+            assert false
+        }
+    }
+}
+
+test "ei_read_str rejects zero length truncated and short buffers" {
+    // Zero-length string field is rejected.
+    let zero: Vec<u8> = []
+    backend.ei_push_u32(mut zero, 0u32)
+    assert backend.ei_read_str(zero.view_of(), 0u64).is_none()
+
+    // Truncated length field (< 4 bytes).
+    let short: Vec<u8> = []
+    short.push(0xAAu8)
+    short.push(0xBBu8)
+    assert backend.ei_read_str(short.view_of(), 0u64).is_none()
+
+    // Declared length extends past the buffer.
+    let trunc: Vec<u8> = []
+    backend.ei_push_u32(mut trunc, 5u32)
+    trunc.push(0x68u8)
+    trunc.push(0x65u8)
+    assert backend.ei_read_str(trunc.view_of(), 0u64).is_none()
+
+    // Declared length 1 with no body byte following.
+    let no_body: Vec<u8> = []
+    backend.ei_push_u32(mut no_body, 1u32)
+    assert backend.ei_read_str(no_body.view_of(), 0u64).is_none()
+
+    // Huge length rejected.
+    let huge: Vec<u8> = []
+    backend.ei_push_u32(mut huge, 0xFFFFFFFFu32)
+    huge.push(0u8)
+    assert backend.ei_read_str(huge.view_of(), 0u64).is_none()
+
+    // Offset beyond end rejected.
+    let ok: Vec<u8> = []
+    backend.ei_push_str(mut ok, "ok")
+    assert backend.ei_read_str(ok.view_of(), 100u64).is_none()
+}
+
+test "ei_parse_header rejects short and incomplete messages" {
+    let empty: Vec<u8> = []
+    assert backend.ei_parse_header(empty.view_of(), 0u64).is_none()
+
+    let short: Vec<u8> = std.Vec.filled(15u64, 0u8)
+    assert backend.ei_parse_header(short.view_of(), 0u64).is_none()
+
+    let payload: Vec<u8> = []
+    backend.ei_push_u32(mut payload, 0xAABBCCDDu32)
+    let msg = backend.ei_build_msg(0x1122334455667788u64, 7u32, payload.view_of())
+    assert msg.len() == 20u64
+    if backend.ei_parse_header(msg.view_of(), 0u64) is .Some(hdr) {
+        assert hdr.object_id == 0x1122334455667788u64
+        assert hdr.length == 20u32
+        assert hdr.opcode == 7u32
+    } else {
+        assert false
+    }
+
+    // Header only (payload not yet arrived) is rejected.
+    assert backend.ei_parse_header(msg.view_of()[0..16u64], 0u64).is_none()
+
+    // Declared length < 16 is rejected.
+    let badlen: Vec<u8> = []
+    backend.ei_push_u64(mut badlen, 5u64)
+    backend.ei_push_u32(mut badlen, 8u32)
+    backend.ei_push_u32(mut badlen, 0u32)
+    assert backend.ei_parse_header(badlen.view_of(), 0u64).is_none()
+
+    // Zero declared length rejected.
+    let zerolen: Vec<u8> = []
+    backend.ei_push_u64(mut zerolen, 5u64)
+    backend.ei_push_u32(mut zerolen, 0u32)
+    backend.ei_push_u32(mut zerolen, 0u32)
+    assert backend.ei_parse_header(zerolen.view_of(), 0u64).is_none()
+
+    // Offset with insufficient trailing bytes rejected.
+    assert backend.ei_parse_header(msg.view_of(), 5u64).is_none()
+}
+
+test "ei server feed_bytes reassembles split frames byte-at-a-time and bounds recv_buf" {
+    let srv = backend.EiServer.new_in_memory(backend.EI_CAP_KEYBOARD | backend.EI_CAP_POINTER)
+
+    let p_ver: Vec<u8> = []
+    backend.ei_push_u32(mut p_ver, 3u32)
+    let m_ver = backend.ei_build_msg(backend.EI_OBJ_HANDSHAKE, backend.EI_HS_REQ_HANDSHAKE_VERSION, p_ver.view_of())
+
+    let p_name: Vec<u8> = []
+    backend.ei_push_str(mut p_name, "split-eis-client")
+    let m_name = backend.ei_build_msg(backend.EI_OBJ_HANDSHAKE, backend.EI_HS_REQ_NAME, p_name.view_of())
+
+    let m_fin = backend.ei_build_msg(backend.EI_OBJ_HANDSHAKE, backend.EI_HS_REQ_FINISH, [])
+
+    let stream: Vec<u8> = []
+    for i in 0..m_ver.len() {
+        stream.push(m_ver[i])
+    }
+    for i in 0..m_name.len() {
+        stream.push(m_name[i])
+    }
+    for i in 0..m_fin.len() {
+        stream.push(m_fin[i])
+    }
+    assert stream.len() == m_ver.len() + m_name.len() + m_fin.len()
+
+    // Feeding a single byte accumulates an incomplete header in recv_buf.
+    srv.feed_bytes(stream.view_of()[0..1u64])
+    assert srv.recv_buf.len() == 1u64
+    assert !srv.handshake_done
+    assert srv.client_version == 1u32
+
+    // Feeding the remaining stream byte-at-a-time reassembles all three frames.
+    let n = stream.len()
+    for i in 1..n {
+        srv.feed_bytes(stream.view_of()[i..(i + 1u64)])
+    }
+    assert srv.handshake_done
+    assert srv.client_version == 3u32
+    assert srv.client_name == "split-eis-client"
+    assert srv.recv_buf.len() == 0u64
+    assert srv.out_buf.len() > 0u64
+
+    // Two complete frames plus a partial third in one chunk: recv_buf keeps
+    // only the five unconsumed bytes of the trailing frame.
+    let srv2 = backend.EiServer.new_in_memory(backend.EI_CAP_POINTER)
+    let p_sync: Vec<u8> = []
+    backend.ei_push_u64(mut p_sync, 77u64)
+    let m_sync = backend.ei_build_msg(srv2.connection_id, backend.EI_CONN_REQ_SYNC, p_sync.view_of())
+    let chunk: Vec<u8> = []
+    for i in 0..m_sync.len() {
+        chunk.push(m_sync[i])
+    }
+    for i in 0..m_sync.len() {
+        chunk.push(m_sync[i])
+    }
+    for i in 0..5u64 {
+        chunk.push(m_sync[i])
+    }
+    srv2.feed_bytes(chunk.view_of())
+    assert srv2.recv_buf.len() == 5u64
+    let out = srv2.take_outbound()
+    assert out.len() > 0u64
+    srv2.feed_bytes(m_sync.view_of()[5u64..m_sync.len()])
+    assert srv2.recv_buf.len() == 0u64
+
+    // Feeding many complete frames one at a time never grows recv_buf.
+    let srv3 = backend.EiServer.new_in_memory(backend.EI_CAP_POINTER)
+    let rounds: u64 = 32u64
+    for _ in 0..rounds {
+        srv3.feed_bytes(m_sync.view_of())
+    }
+    assert srv3.recv_buf.len() == 0u64
+}

@@ -85,7 +85,7 @@ test "color management v3 feature advertisement and refusal rules" {
     assert handlers.is_advertised_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_WINDOWS_SCRGB)
     assert handlers.is_advertised_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_WINDOWS_BT2100)
     assert handlers.is_advertised_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_SET_LUMINANCES)
-    assert handlers.is_advertised_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_EXTENDED_TARGET_VOLUME)
+    assert !handlers.is_advertised_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_EXTENDED_TARGET_VOLUME)
 
     // Forbidden features omitted & refused
     assert !handlers.is_advertised_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_ICC_V2_V4)
@@ -94,6 +94,7 @@ test "color management v3 feature advertisement and refusal rules" {
     assert handlers.is_forbidden_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_ICC_V2_V4)
     assert handlers.is_forbidden_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_SET_PRIMARIES)
     assert handlers.is_forbidden_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_SET_TF_POWER)
+    assert handlers.is_forbidden_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_EXTENDED_TARGET_VOLUME)
 
     // Creator requests set_primaries / set_tf_power refused
     assert handlers.creator_request_refused(proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_PRIMARIES)
@@ -113,7 +114,7 @@ test "color management v3 feature advertisement and refusal rules" {
 }
 
 test "color representation matrix support and RGB+YCbCr protocol error rule" {
-    assert handlers.is_supported_matrix(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_IDENTITY)
+    assert !handlers.is_supported_matrix(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_IDENTITY)
     assert handlers.is_supported_matrix(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_BT601)
     assert handlers.is_supported_matrix(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_BT709)
     assert handlers.is_supported_matrix(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_BT2020)

@@ -1,46 +1,82 @@
 namespace vein.render
 
-// DRM fourcc constants used by SHM and DMA-BUF paths.
+/// DRM fourcc constants used by SHM and DMA-BUF paths.
+/// DRM_FORMAT_ARGB8888 (A8R8G8B8, little-endian).
 pub const FOURCC_ARGB8888: u32 = 0x34325241u32
+/// DRM_FORMAT_XRGB8888 (X8R8G8B8, little-endian, opaque).
 pub const FOURCC_XRGB8888: u32 = 0x34325258u32
+/// DRM_FORMAT_ABGR8888 (A8B8G8R8, little-endian).
 pub const FOURCC_ABGR8888: u32 = 0x34324241u32
+/// DRM_FORMAT_XBGR8888 (X8B8G8R8, little-endian, opaque).
 pub const FOURCC_XBGR8888: u32 = 0x34324258u32
+/// DRM_FORMAT_XRGB2101010 (X2R10G10B10, opaque).
+pub const FOURCC_XRGB2101010: u32 = 0x30335258u32
+/// DRM_FORMAT_ARGB2101010 (A2R10G10B10).
+pub const FOURCC_ARGB2101010: u32 = 0x30335241u32
+/// DRM_FORMAT_XBGR2101010 (X2B10G10R10, opaque).
+pub const FOURCC_XBGR2101010: u32 = 0x30334258u32
+/// DRM_FORMAT_ABGR2101010 (A2B10G10R10).
+pub const FOURCC_ABGR2101010: u32 = 0x30334241u32
+/// DRM_FORMAT_NV12 (planar 4:2:0, Y then interleaved UV).
 pub const FOURCC_NV12: u32 = 0x3231564Eu32
+/// DRM_FORMAT_NV21 (planar 4:2:0, Y then interleaved VU).
 pub const FOURCC_NV21: u32 = 0x3132564Eu32
+/// DRM_FORMAT_NV16 (semi-planar 4:2:2, Y then interleaved UV).
 pub const FOURCC_NV16: u32 = 0x3631564Eu32
+/// DRM_FORMAT_P010 (10-bit semi-planar 4:2:0).
 pub const FOURCC_P010: u32 = 0x30313050u32
+/// DRM_FORMAT_P016 (16-bit semi-planar 4:2:0).
 pub const FOURCC_P016: u32 = 0x36313050u32
+/// DRM_FORMAT_YUV420 (planar 4:2:0 Y/U/V).
 pub const FOURCC_YUV420: u32 = 0x32315559u32
+/// DRM_FORMAT_YVU420 (planar 4:2:0 Y/V/U).
 pub const FOURCC_YVU420: u32 = 0x32315659u32
+/// DRM_FORMAT_YUV422 (planar 4:2:2 Y/U/V).
 pub const FOURCC_YUV422: u32 = 0x36315559u32
+/// DRM_FORMAT_YUV444 (planar 4:4:4 Y/U/V).
 pub const FOURCC_YUV444: u32 = 0x34325559u32
 
+/// DRM_FORMAT_MOD_LINEAR (no tiling/compression).
+pub const DRM_MOD_LINEAR: u64 = 0u64
+/// Sentinel DRM format modifier indicating an unknown/invalid modifier.
 pub const DRM_MOD_INVALID: u64 = 0x00FFFFFFFFFFFFFFu64
 
+/// Errors returned by renderer operations.
 @derive(Eq, Show)
 pub enum RenderError {
+    /// Renderer context or GPU device creation failed.
     InitFailed { msg: str }
+    /// Framebuffer or render target creation/binding failed.
     TargetFailed { msg: str }
+    /// Texture upload or DMA-BUF import failed.
     TextureFailed { msg: str }
+    /// Drawing or frame submission failed.
     DrawFailed { msg: str }
+    /// Pixel readback failed.
     ReadbackFailed { msg: str }
+    /// Requested feature or operation is not supported by this backend.
     Unsupported { msg: str }
+    /// 3D LUT upload failed.
     LutFailed { msg: str }
 }
 
+/// Opaque handle to a GPU texture owned by a renderer context.
 @derive(Copy, Eq, Show)
 pub struct TextureId {
     pub raw: u64
 }
 
+/// Wraps a raw backend texture handle.
 pub fn TextureId.new(raw: u64) -> TextureId {
     TextureId { raw }
 }
 
+/// Returns true when the texture handle is non-zero.
 pub fn TextureId.is_valid(t: TextureId) -> bool {
     t.raw != 0u64
 }
 
+/// Straight-alpha RGBA color with components in [0, 1].
 @derive(Copy, Show)
 pub struct Color4 {
     pub r: f32
@@ -49,18 +85,22 @@ pub struct Color4 {
     pub a: f32
 }
 
+/// Constructs an RGBA color from explicit components.
 pub fn Color4.rgba(r: f32, g: f32, b: f32, a: f32) -> Color4 {
     Color4 { r, g, b, a }
 }
 
+/// Constructs an opaque RGB color (alpha = 1).
 pub fn Color4.rgb(r: f32, g: f32, b: f32) -> Color4 {
     Color4 { r, g, b, a: 1.0f32 }
 }
 
+/// Fully transparent black.
 pub fn Color4.transparent() -> Color4 {
     Color4 { r: 0.0f32, g: 0.0f32, b: 0.0f32, a: 0.0f32 }
 }
 
+/// Per-corner radii for rounded rectangles (top-left, top-right, bottom-right, bottom-left).
 @derive(Copy, Show)
 pub struct CornerRadii {
     pub tl: f32
@@ -69,28 +109,39 @@ pub struct CornerRadii {
     pub bl: f32
 }
 
+/// Zero radii (sharp corners).
 pub fn CornerRadii.zero() -> CornerRadii {
     CornerRadii { tl: 0.0f32, tr: 0.0f32, br: 0.0f32, bl: 0.0f32 }
 }
 
+/// Uniform radius on all four corners.
 pub fn CornerRadii.uniform(r: f32) -> CornerRadii {
     CornerRadii { tl: r, tr: r, br: r, bl: r }
 }
 
+/// Constructs corner radii from explicit values.
 pub fn CornerRadii.new(tl: f32, tr: f32, br: f32, bl: f32) -> CornerRadii {
     CornerRadii { tl, tr, br, bl }
 }
 
+/// Electro-optical transfer function identifiers.
 @derive(Copy, Eq, Show)
 pub enum TransferFunction {
+    /// Linear transfer.
     Linear
+    /// sRGB transfer.
     Srgb
+    /// Gamma 2.2 transfer.
     Gamma22
+    /// Gamma 2.8 transfer.
     Gamma28
+    /// SMPTE ST 2084 (PQ) transfer.
     Pq
+    /// Hybrid log-gamma transfer.
     Hlg
 }
 
+/// Wire code for the transfer function (wp-color-representation-v1).
 pub fn TransferFunction.code(tf: TransferFunction) -> u32 {
     match tf {
         .Linear => 0u32,
@@ -102,22 +153,33 @@ pub fn TransferFunction.code(tf: TransferFunction) -> u32 {
     }
 }
 
+/// Chromaticity primaries sets used for color space conversion.
 @derive(Copy, Eq, Show)
 pub enum PrimariesKind {
+    /// ITU-R BT.709 / sRGB primaries.
     Srgb
+    /// ITU-R BT.2020 primaries.
     Bt2020
+    /// Display P3 primaries.
     DisplayP3
+    /// Adobe RGB primaries.
     AdobeRgb
 }
 
+/// Tone mapping modes applied during output color conversion.
 @derive(Copy, Eq, Show)
 pub enum TonemapMode {
+    /// No tone mapping.
     Off
+    /// Enable tone mapping.
     On
+    /// Clamp luminance to target peak.
     Clamp
+    /// Limited-range tone mapping.
     Limited
 }
 
+/// Wire code for the tone mapping mode.
 pub fn TonemapMode.code(m: TonemapMode) -> u32 {
     match m {
         .Off => 0u32,
@@ -127,13 +189,20 @@ pub fn TonemapMode.code(m: TonemapMode) -> u32 {
     }
 }
 
+/// Color space description for source textures and output targets.
 @derive(Copy, Show)
 pub enum ColorDescription {
+    /// Standard sRGB.
     Srgb
+    /// Linear sRGB.
     Linear
+    /// BT.2020 with PQ transfer and luminance metadata.
     Bt2020Pq { max_luminance: f32, ref_white: f32 }
+    /// Windows scRGB reference white.
     WindowsScrgb { ref_white: f32 }
+    /// Windows BT.2100 HDR metadata.
     WindowsBt2100 { max_luminance: f32, ref_white: f32 }
+    /// Explicit parametric color description.
     Parametric {
         transfer: TransferFunction
         primaries: PrimariesKind
@@ -142,6 +211,7 @@ pub enum ColorDescription {
     }
 }
 
+/// Transfer function implied by this color description.
 pub fn ColorDescription.transfer(cd: ColorDescription) -> TransferFunction {
     match cd {
         .Srgb => .Srgb,
@@ -153,6 +223,7 @@ pub fn ColorDescription.transfer(cd: ColorDescription) -> TransferFunction {
     }
 }
 
+/// Primary chromaticities implied by this color description.
 pub fn ColorDescription.primaries(cd: ColorDescription) -> PrimariesKind {
     match cd {
         .Srgb => .Srgb,
@@ -164,6 +235,7 @@ pub fn ColorDescription.primaries(cd: ColorDescription) -> PrimariesKind {
     }
 }
 
+/// Reference white luminance in nits for this color description.
 pub fn ColorDescription.ref_white(cd: ColorDescription) -> f32 {
     match cd {
         .Srgb => 203.0f32,
@@ -175,6 +247,7 @@ pub fn ColorDescription.ref_white(cd: ColorDescription) -> f32 {
     }
 }
 
+/// Maximum luminance in nits for this color description.
 pub fn ColorDescription.max_luminance(cd: ColorDescription) -> f32 {
     match cd {
         .Srgb => 203.0f32,
@@ -186,14 +259,20 @@ pub fn ColorDescription.max_luminance(cd: ColorDescription) -> f32 {
     }
 }
 
+/// YCbCr matrix coefficients selector.
 @derive(Copy, Eq, Show)
 pub enum YcbcrMatrix {
+    /// Choose BT.601 or BT.709 from the frame height.
     Auto
+    /// ITU-R BT.709 coefficients.
     Bt709
+    /// ITU-R BT.601 coefficients.
     Bt601
+    /// ITU-R BT.2020 coefficients.
     Bt2020
 }
 
+/// Wire code for the YCbCr matrix selector.
 pub fn YcbcrMatrix.code(m: YcbcrMatrix) -> u32 {
     match m {
         .Auto => 0u32,
@@ -203,13 +282,18 @@ pub fn YcbcrMatrix.code(m: YcbcrMatrix) -> u32 {
     }
 }
 
+/// YCbCr luminance range selector.
 @derive(Copy, Eq, Show)
 pub enum YcbcrRange {
+    /// Choose narrow range.
     Auto
+    /// Limited/narrow range (16-235).
     Narrow
+    /// Full range (0-255).
     Full
 }
 
+/// Wire code for the YCbCr range selector.
 pub fn YcbcrRange.code(r: YcbcrRange) -> u32 {
     match r {
         .Auto => 0u32,
@@ -218,12 +302,16 @@ pub fn YcbcrRange.code(r: YcbcrRange) -> u32 {
     }
 }
 
+/// Chroma siting position for subsampled YCbCr formats.
 @derive(Copy, Eq, Show)
 pub enum ChromaSiting {
+    /// Chroma samples are horizontally and vertically cosited (even).
     CositedEven
+    /// Chroma samples are placed at sample midpoints.
     Midpoint
 }
 
+/// Wire code for the chroma siting selector.
 pub fn ChromaSiting.code(s: ChromaSiting) -> u32 {
     match s {
         .CositedEven => 0u32,
@@ -231,6 +319,7 @@ pub fn ChromaSiting.code(s: ChromaSiting) -> u32 {
     }
 }
 
+/// Combined YCbCr matrix, range and chroma siting metadata.
 @derive(Copy, Eq, Show)
 pub struct YcbcrInfo {
     pub matrix: YcbcrMatrix
@@ -238,6 +327,7 @@ pub struct YcbcrInfo {
     pub siting: ChromaSiting
 }
 
+/// Unspecified YCbCr metadata (auto matrix/range, cosited siting).
 pub fn YcbcrInfo.auto() -> YcbcrInfo {
     YcbcrInfo {
         matrix: .Auto,
@@ -246,7 +336,7 @@ pub fn YcbcrInfo.auto() -> YcbcrInfo {
     }
 }
 
-// wp-color-representation-v1 fallback: <=576 BT.601 / >576 BT.709, narrow range.
+/// Resolves Auto matrix/range from frame height (wp-color-representation-v1 fallback).
 pub fn YcbcrInfo.resolve_for_height(info: YcbcrInfo, height: u32) -> YcbcrInfo {
     let m = match info.matrix {
         .Auto => if height <= 576u32 { YcbcrMatrix.Bt601 } else { YcbcrMatrix.Bt709 },
@@ -259,6 +349,7 @@ pub fn YcbcrInfo.resolve_for_height(info: YcbcrInfo, height: u32) -> YcbcrInfo {
     YcbcrInfo { matrix: m, range: r, siting: info.siting }
 }
 
+/// Description of an imported DMA-BUF buffer and its planes.
 pub struct DmabufDesc {
     pub width: u32
     pub height: u32
@@ -270,6 +361,7 @@ pub struct DmabufDesc {
     pub ycbcr: YcbcrInfo
 }
 
+/// Convenience constructor for a single-plane DMA-BUF description.
 pub fn DmabufDesc.single_plane(width: u32, height: u32, fourcc: u32, fd: i32, offset: u32, stride: u32, modifier: u64) -> DmabufDesc {
     DmabufDesc {
         width,
@@ -283,13 +375,16 @@ pub fn DmabufDesc.single_plane(width: u32, height: u32, fourcc: u32, fd: i32, of
     }
 }
 
+/// Drawing primitive used to compose a frame.
 pub enum RenderElement {
+    /// Filled rectangle with optional rounded corners.
     Solid {
         rect: vein.desktop.Rect
         color: Color4
         radii: CornerRadii
         alpha: f32
     }
+    /// Textured rectangle sampling a sub-rectangle of a texture.
     Texture {
         tex: TextureId
         dst: vein.desktop.Rect
@@ -303,30 +398,36 @@ pub enum RenderElement {
         opaque: bool
         color_desc: ColorDescription
     }
+    /// Clips the inner element to a rectangle.
     Crop {
         clip: vein.desktop.Rect
         inner: RenderElement
     }
+    /// Overrides corner radii for the inner element.
     Rounded {
         radii: CornerRadii
         inner: RenderElement
     }
+    /// Scales the inner element's destination size.
     Rescale {
         scale_x: f32
         scale_y: f32
         inner: RenderElement
     }
+    /// Translates the inner element by a pixel offset.
     Relocate {
         dx: i32
         dy: i32
         inner: RenderElement
     }
+    /// Blurs the background behind a rectangle.
     Blur {
         rect: vein.desktop.Rect
         radii: CornerRadii
         alpha: f32
         radius: f32
     }
+    /// Draws an in-memory RGBA buffer uploaded as a temporary texture.
     Memory {
         pixels: Vec<u8>
         width: u32
@@ -338,6 +439,8 @@ pub enum RenderElement {
     }
 }
 
+/// Per-frame render target size, transform and color pipeline state.
+@derive(Copy)
 pub struct FrameContext {
     pub width: i32
     pub height: i32
@@ -348,6 +451,7 @@ pub struct FrameContext {
     pub tonemap: TonemapMode
 }
 
+/// Constructs default frame state for a target of the given size.
 pub fn FrameContext.new(width: i32, height: i32) -> FrameContext {
     FrameContext {
         width,
@@ -360,6 +464,7 @@ pub fn FrameContext.new(width: i32, height: i32) -> FrameContext {
     }
 }
 
+/// Frame description for one output: context, draw elements and damage.
 pub struct OutputFrame {
     pub output_id: u64
     pub ctx: FrameContext
@@ -367,24 +472,30 @@ pub struct OutputFrame {
     pub damage: Vec<vein.desktop.Rect>
 }
 
+/// Constructs an empty frame for the given output and context.
 pub fn OutputFrame.new(output_id: u64, ctx: FrameContext) -> OutputFrame {
     OutputFrame {
         output_id,
-        ctx: ctx.clone(),
+        ctx,
         elements: [],
         damage: [],
     }
 }
 
+/// Appends a draw element to the frame.
 pub fn OutputFrame.push(mut f: OutputFrame, move elem: RenderElement) {
     f.elements.push(move elem)
 }
 
+/// Returns true for fourcc formats whose alpha channel is unused (XRGB/XBGR, 8-bit and 10-bit).
 pub fn fourcc_is_opaque(fourcc: u32) -> bool {
-    fourcc == FOURCC_XRGB8888 || fourcc == FOURCC_XBGR8888
+    fourcc == FOURCC_XRGB8888
+        || fourcc == FOURCC_XBGR8888
+        || fourcc == FOURCC_XRGB2101010
+        || fourcc == FOURCC_XBGR2101010
 }
 
-// 3x3 linear primaries conversion matrix (row-major [r0, r1, r2]) for common D65 spaces.
+/// 3x3 linear primaries conversion matrix (row-major [r0, r1, r2]) for common D65 spaces.
 pub fn primaries_matrix(src: PrimariesKind, dst: PrimariesKind) -> ([f32; 3], [f32; 3], [f32; 3]) {
     if src == dst {
         return (

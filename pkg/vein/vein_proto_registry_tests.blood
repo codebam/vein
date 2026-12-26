@@ -1,0 +1,588 @@
+namespace vein
+
+// Verify generated protocol registry constants in proto/protocols.gen.blood
+// against the 14 vendored XML protocols in protocols/*.xml.
+
+test "proto registry iface count and lookup fallbacks" {
+    assert proto.IFACE_COUNT == 175u32
+
+    // Every index below IFACE_COUNT must resolve to a known interface name.
+    for i in 0..proto.IFACE_COUNT.to_u64() {
+        if proto.iface_name(i.to_u32()) == "unknown" {
+            assert false
+        }
+    }
+
+    // Out-of-range interface indices and opcodes resolve to "unknown".
+    assert proto.iface_name(proto.IFACE_COUNT) == "unknown"
+    assert proto.iface_name(9999u32) == "unknown"
+    assert proto.request_name(proto.IFACE_WL_DISPLAY, 999u32) == "unknown"
+    assert proto.request_name(proto.IFACE_ZWLR_LAYER_SHELL_V1, 999u32) == "unknown"
+    assert proto.request_name(proto.IFACE_COUNT, 0u32) == "unknown"
+}
+
+test "proto registry matches gtk-primary-selection.xml" {
+    // gtk_primary_selection_device_manager (index 142, version 1)
+    assert proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE_MANAGER == 142u32
+    assert proto.iface_name(proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE_MANAGER) == "gtk_primary_selection_device_manager"
+    assert proto.VERSION_GTK_PRIMARY_SELECTION_DEVICE_MANAGER == 1u32
+    assert proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_MANAGER_CREATE_SOURCE == 0u32
+    assert proto.request_name(proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE_MANAGER, proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_MANAGER_CREATE_SOURCE) == "create_source"
+    assert proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_MANAGER_GET_DEVICE == 1u32
+    assert proto.request_name(proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE_MANAGER, proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_MANAGER_GET_DEVICE) == "get_device"
+    assert proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_MANAGER_DESTROY == 2u32
+    assert proto.request_name(proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE_MANAGER, proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_MANAGER_DESTROY) == "destroy"
+
+    // gtk_primary_selection_device (index 143, version 1)
+    assert proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE == 143u32
+    assert proto.iface_name(proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE) == "gtk_primary_selection_device"
+    assert proto.VERSION_GTK_PRIMARY_SELECTION_DEVICE == 1u32
+    assert proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_SET_SELECTION == 0u32
+    assert proto.request_name(proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE, proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_SET_SELECTION) == "set_selection"
+    assert proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_DESTROY == 1u32
+    assert proto.request_name(proto.IFACE_GTK_PRIMARY_SELECTION_DEVICE, proto.REQ_GTK_PRIMARY_SELECTION_DEVICE_DESTROY) == "destroy"
+    assert proto.EV_GTK_PRIMARY_SELECTION_DEVICE_DATA_OFFER == 0u32
+    assert proto.EV_GTK_PRIMARY_SELECTION_DEVICE_SELECTION == 1u32
+
+    // gtk_primary_selection_offer (index 144, version 1)
+    assert proto.IFACE_GTK_PRIMARY_SELECTION_OFFER == 144u32
+    assert proto.iface_name(proto.IFACE_GTK_PRIMARY_SELECTION_OFFER) == "gtk_primary_selection_offer"
+    assert proto.VERSION_GTK_PRIMARY_SELECTION_OFFER == 1u32
+    assert proto.REQ_GTK_PRIMARY_SELECTION_OFFER_RECEIVE == 0u32
+    assert proto.request_name(proto.IFACE_GTK_PRIMARY_SELECTION_OFFER, proto.REQ_GTK_PRIMARY_SELECTION_OFFER_RECEIVE) == "receive"
+    assert proto.REQ_GTK_PRIMARY_SELECTION_OFFER_DESTROY == 1u32
+    assert proto.request_name(proto.IFACE_GTK_PRIMARY_SELECTION_OFFER, proto.REQ_GTK_PRIMARY_SELECTION_OFFER_DESTROY) == "destroy"
+    assert proto.EV_GTK_PRIMARY_SELECTION_OFFER_OFFER == 0u32
+
+    // gtk_primary_selection_source (index 145, version 1)
+    assert proto.IFACE_GTK_PRIMARY_SELECTION_SOURCE == 145u32
+    assert proto.iface_name(proto.IFACE_GTK_PRIMARY_SELECTION_SOURCE) == "gtk_primary_selection_source"
+    assert proto.VERSION_GTK_PRIMARY_SELECTION_SOURCE == 1u32
+    assert proto.REQ_GTK_PRIMARY_SELECTION_SOURCE_OFFER == 0u32
+    assert proto.request_name(proto.IFACE_GTK_PRIMARY_SELECTION_SOURCE, proto.REQ_GTK_PRIMARY_SELECTION_SOURCE_OFFER) == "offer"
+    assert proto.REQ_GTK_PRIMARY_SELECTION_SOURCE_DESTROY == 1u32
+    assert proto.request_name(proto.IFACE_GTK_PRIMARY_SELECTION_SOURCE, proto.REQ_GTK_PRIMARY_SELECTION_SOURCE_DESTROY) == "destroy"
+    assert proto.EV_GTK_PRIMARY_SELECTION_SOURCE_SEND == 0u32
+    assert proto.EV_GTK_PRIMARY_SELECTION_SOURCE_CANCELLED == 1u32
+}
+
+test "proto registry matches input-method-unstable-v2.xml" {
+    // zwp_input_method_v2 (index 146, version 1)
+    assert proto.IFACE_ZWP_INPUT_METHOD_V2 == 146u32
+    assert proto.iface_name(proto.IFACE_ZWP_INPUT_METHOD_V2) == "zwp_input_method_v2"
+    assert proto.VERSION_ZWP_INPUT_METHOD_V2 == 1u32
+    assert proto.REQ_ZWP_INPUT_METHOD_V2_COMMIT_STRING == 0u32
+    assert proto.request_name(proto.IFACE_ZWP_INPUT_METHOD_V2, proto.REQ_ZWP_INPUT_METHOD_V2_COMMIT_STRING) == "commit_string"
+    assert proto.REQ_ZWP_INPUT_METHOD_V2_SET_PREEDIT_STRING == 1u32
+    assert proto.request_name(proto.IFACE_ZWP_INPUT_METHOD_V2, proto.REQ_ZWP_INPUT_METHOD_V2_SET_PREEDIT_STRING) == "set_preedit_string"
+    assert proto.REQ_ZWP_INPUT_METHOD_V2_DELETE_SURROUNDING_TEXT == 2u32
+    assert proto.request_name(proto.IFACE_ZWP_INPUT_METHOD_V2, proto.REQ_ZWP_INPUT_METHOD_V2_DELETE_SURROUNDING_TEXT) == "delete_surrounding_text"
+    assert proto.REQ_ZWP_INPUT_METHOD_V2_COMMIT == 3u32
+    assert proto.request_name(proto.IFACE_ZWP_INPUT_METHOD_V2, proto.REQ_ZWP_INPUT_METHOD_V2_COMMIT) == "commit"
+    assert proto.REQ_ZWP_INPUT_METHOD_V2_GET_INPUT_POPUP_SURFACE == 4u32
+    assert proto.request_name(proto.IFACE_ZWP_INPUT_METHOD_V2, proto.REQ_ZWP_INPUT_METHOD_V2_GET_INPUT_POPUP_SURFACE) == "get_input_popup_surface"
+    assert proto.REQ_ZWP_INPUT_METHOD_V2_GRAB_KEYBOARD == 5u32
+    assert proto.request_name(proto.IFACE_ZWP_INPUT_METHOD_V2, proto.REQ_ZWP_INPUT_METHOD_V2_GRAB_KEYBOARD) == "grab_keyboard"
+    assert proto.REQ_ZWP_INPUT_METHOD_V2_DESTROY == 6u32
+    assert proto.request_name(proto.IFACE_ZWP_INPUT_METHOD_V2, proto.REQ_ZWP_INPUT_METHOD_V2_DESTROY) == "destroy"
+    assert proto.EV_ZWP_INPUT_METHOD_V2_ACTIVATE == 0u32
+    assert proto.EV_ZWP_INPUT_METHOD_V2_DEACTIVATE == 1u32
+    assert proto.EV_ZWP_INPUT_METHOD_V2_SURROUNDING_TEXT == 2u32
+    assert proto.EV_ZWP_INPUT_METHOD_V2_TEXT_CHANGE_CAUSE == 3u32
+    assert proto.EV_ZWP_INPUT_METHOD_V2_CONTENT_TYPE == 4u32
+    assert proto.EV_ZWP_INPUT_METHOD_V2_DONE == 5u32
+    assert proto.EV_ZWP_INPUT_METHOD_V2_UNAVAILABLE == 6u32
+
+    // zwp_input_popup_surface_v2 (index 147, version 1)
+    assert proto.IFACE_ZWP_INPUT_POPUP_SURFACE_V2 == 147u32
+    assert proto.iface_name(proto.IFACE_ZWP_INPUT_POPUP_SURFACE_V2) == "zwp_input_popup_surface_v2"
+    assert proto.VERSION_ZWP_INPUT_POPUP_SURFACE_V2 == 1u32
+    assert proto.REQ_ZWP_INPUT_POPUP_SURFACE_V2_DESTROY == 0u32
+    assert proto.request_name(proto.IFACE_ZWP_INPUT_POPUP_SURFACE_V2, proto.REQ_ZWP_INPUT_POPUP_SURFACE_V2_DESTROY) == "destroy"
+    assert proto.EV_ZWP_INPUT_POPUP_SURFACE_V2_TEXT_INPUT_RECTANGLE == 0u32
+
+    // zwp_input_method_keyboard_grab_v2 (index 148, version 1)
+    assert proto.IFACE_ZWP_INPUT_METHOD_KEYBOARD_GRAB_V2 == 148u32
+    assert proto.iface_name(proto.IFACE_ZWP_INPUT_METHOD_KEYBOARD_GRAB_V2) == "zwp_input_method_keyboard_grab_v2"
+    assert proto.VERSION_ZWP_INPUT_METHOD_KEYBOARD_GRAB_V2 == 1u32
+    assert proto.REQ_ZWP_INPUT_METHOD_KEYBOARD_GRAB_V2_RELEASE == 0u32
+    assert proto.request_name(proto.IFACE_ZWP_INPUT_METHOD_KEYBOARD_GRAB_V2, proto.REQ_ZWP_INPUT_METHOD_KEYBOARD_GRAB_V2_RELEASE) == "release"
+    assert proto.EV_ZWP_INPUT_METHOD_KEYBOARD_GRAB_V2_KEYMAP == 0u32
+    assert proto.EV_ZWP_INPUT_METHOD_KEYBOARD_GRAB_V2_KEY == 1u32
+    assert proto.EV_ZWP_INPUT_METHOD_KEYBOARD_GRAB_V2_MODIFIERS == 2u32
+    assert proto.EV_ZWP_INPUT_METHOD_KEYBOARD_GRAB_V2_REPEAT_INFO == 3u32
+
+    // zwp_input_method_manager_v2 (index 149, version 1)
+    assert proto.IFACE_ZWP_INPUT_METHOD_MANAGER_V2 == 149u32
+    assert proto.iface_name(proto.IFACE_ZWP_INPUT_METHOD_MANAGER_V2) == "zwp_input_method_manager_v2"
+    assert proto.VERSION_ZWP_INPUT_METHOD_MANAGER_V2 == 1u32
+    assert proto.REQ_ZWP_INPUT_METHOD_MANAGER_V2_GET_INPUT_METHOD == 0u32
+    assert proto.request_name(proto.IFACE_ZWP_INPUT_METHOD_MANAGER_V2, proto.REQ_ZWP_INPUT_METHOD_MANAGER_V2_GET_INPUT_METHOD) == "get_input_method"
+    assert proto.REQ_ZWP_INPUT_METHOD_MANAGER_V2_DESTROY == 1u32
+    assert proto.request_name(proto.IFACE_ZWP_INPUT_METHOD_MANAGER_V2, proto.REQ_ZWP_INPUT_METHOD_MANAGER_V2_DESTROY) == "destroy"
+}
+
+test "proto registry matches server-decoration.xml" {
+    // org_kde_kwin_server_decoration_manager (index 150, version 1)
+    assert proto.IFACE_ORG_KDE_KWIN_SERVER_DECORATION_MANAGER == 150u32
+    assert proto.iface_name(proto.IFACE_ORG_KDE_KWIN_SERVER_DECORATION_MANAGER) == "org_kde_kwin_server_decoration_manager"
+    assert proto.VERSION_ORG_KDE_KWIN_SERVER_DECORATION_MANAGER == 1u32
+    assert proto.REQ_ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_CREATE == 0u32
+    assert proto.request_name(proto.IFACE_ORG_KDE_KWIN_SERVER_DECORATION_MANAGER, proto.REQ_ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_CREATE) == "create"
+    assert proto.EV_ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_DEFAULT_MODE == 0u32
+    assert proto.ENUM_ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_MODE_NONE == 0u32
+    assert proto.ENUM_ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_MODE_CLIENT == 1u32
+    assert proto.ENUM_ORG_KDE_KWIN_SERVER_DECORATION_MANAGER_MODE_SERVER == 2u32
+
+    // org_kde_kwin_server_decoration (index 151, version 1)
+    assert proto.IFACE_ORG_KDE_KWIN_SERVER_DECORATION == 151u32
+    assert proto.iface_name(proto.IFACE_ORG_KDE_KWIN_SERVER_DECORATION) == "org_kde_kwin_server_decoration"
+    assert proto.VERSION_ORG_KDE_KWIN_SERVER_DECORATION == 1u32
+    assert proto.REQ_ORG_KDE_KWIN_SERVER_DECORATION_RELEASE == 0u32
+    assert proto.request_name(proto.IFACE_ORG_KDE_KWIN_SERVER_DECORATION, proto.REQ_ORG_KDE_KWIN_SERVER_DECORATION_RELEASE) == "release"
+    assert proto.REQ_ORG_KDE_KWIN_SERVER_DECORATION_REQUEST_MODE == 1u32
+    assert proto.request_name(proto.IFACE_ORG_KDE_KWIN_SERVER_DECORATION, proto.REQ_ORG_KDE_KWIN_SERVER_DECORATION_REQUEST_MODE) == "request_mode"
+    assert proto.EV_ORG_KDE_KWIN_SERVER_DECORATION_MODE == 0u32
+    assert proto.ENUM_ORG_KDE_KWIN_SERVER_DECORATION_MODE_NONE == 0u32
+    assert proto.ENUM_ORG_KDE_KWIN_SERVER_DECORATION_MODE_CLIENT == 1u32
+    assert proto.ENUM_ORG_KDE_KWIN_SERVER_DECORATION_MODE_SERVER == 2u32
+}
+
+test "proto registry matches virtual-keyboard-unstable-v1.xml" {
+    // zwp_virtual_keyboard_v1 (index 152, version 1)
+    assert proto.IFACE_ZWP_VIRTUAL_KEYBOARD_V1 == 152u32
+    assert proto.iface_name(proto.IFACE_ZWP_VIRTUAL_KEYBOARD_V1) == "zwp_virtual_keyboard_v1"
+    assert proto.VERSION_ZWP_VIRTUAL_KEYBOARD_V1 == 1u32
+    assert proto.REQ_ZWP_VIRTUAL_KEYBOARD_V1_KEYMAP == 0u32
+    assert proto.request_name(proto.IFACE_ZWP_VIRTUAL_KEYBOARD_V1, proto.REQ_ZWP_VIRTUAL_KEYBOARD_V1_KEYMAP) == "keymap"
+    assert proto.REQ_ZWP_VIRTUAL_KEYBOARD_V1_KEY == 1u32
+    assert proto.request_name(proto.IFACE_ZWP_VIRTUAL_KEYBOARD_V1, proto.REQ_ZWP_VIRTUAL_KEYBOARD_V1_KEY) == "key"
+    assert proto.REQ_ZWP_VIRTUAL_KEYBOARD_V1_MODIFIERS == 2u32
+    assert proto.request_name(proto.IFACE_ZWP_VIRTUAL_KEYBOARD_V1, proto.REQ_ZWP_VIRTUAL_KEYBOARD_V1_MODIFIERS) == "modifiers"
+    assert proto.REQ_ZWP_VIRTUAL_KEYBOARD_V1_DESTROY == 3u32
+    assert proto.request_name(proto.IFACE_ZWP_VIRTUAL_KEYBOARD_V1, proto.REQ_ZWP_VIRTUAL_KEYBOARD_V1_DESTROY) == "destroy"
+    assert proto.ENUM_ZWP_VIRTUAL_KEYBOARD_V1_ERROR_NO_KEYMAP == 0u32
+
+    // zwp_virtual_keyboard_manager_v1 (index 153, version 1)
+    assert proto.IFACE_ZWP_VIRTUAL_KEYBOARD_MANAGER_V1 == 153u32
+    assert proto.iface_name(proto.IFACE_ZWP_VIRTUAL_KEYBOARD_MANAGER_V1) == "zwp_virtual_keyboard_manager_v1"
+    assert proto.VERSION_ZWP_VIRTUAL_KEYBOARD_MANAGER_V1 == 1u32
+    assert proto.REQ_ZWP_VIRTUAL_KEYBOARD_MANAGER_V1_CREATE_VIRTUAL_KEYBOARD == 0u32
+    assert proto.request_name(proto.IFACE_ZWP_VIRTUAL_KEYBOARD_MANAGER_V1, proto.REQ_ZWP_VIRTUAL_KEYBOARD_MANAGER_V1_CREATE_VIRTUAL_KEYBOARD) == "create_virtual_keyboard"
+    assert proto.ENUM_ZWP_VIRTUAL_KEYBOARD_MANAGER_V1_ERROR_UNAUTHORIZED == 0u32
+}
+
+test "proto registry matches wlr-data-control-unstable-v1.xml" {
+    // zwlr_data_control_manager_v1 (index 154, version 2)
+    assert proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1 == 154u32
+    assert proto.iface_name(proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1) == "zwlr_data_control_manager_v1"
+    assert proto.VERSION_ZWLR_DATA_CONTROL_MANAGER_V1 == 2u32
+    assert proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_CREATE_DATA_SOURCE == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_CREATE_DATA_SOURCE) == "create_data_source"
+    assert proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_GET_DATA_DEVICE) == "get_data_device"
+    assert proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_DESTROY == 2u32
+    assert proto.request_name(proto.IFACE_ZWLR_DATA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_DATA_CONTROL_MANAGER_V1_DESTROY) == "destroy"
+
+    // zwlr_data_control_device_v1 (index 155, version 2)
+    assert proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1 == 155u32
+    assert proto.iface_name(proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1) == "zwlr_data_control_device_v1"
+    assert proto.VERSION_ZWLR_DATA_CONTROL_DEVICE_V1 == 2u32
+    assert proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_SELECTION == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_SELECTION) == "set_selection"
+    assert proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_DESTROY == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_DESTROY) == "destroy"
+    assert proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_PRIMARY_SELECTION == 2u32
+    assert proto.request_name(proto.IFACE_ZWLR_DATA_CONTROL_DEVICE_V1, proto.REQ_ZWLR_DATA_CONTROL_DEVICE_V1_SET_PRIMARY_SELECTION) == "set_primary_selection"
+    assert proto.EV_ZWLR_DATA_CONTROL_DEVICE_V1_DATA_OFFER == 0u32
+    assert proto.EV_ZWLR_DATA_CONTROL_DEVICE_V1_SELECTION == 1u32
+    assert proto.EV_ZWLR_DATA_CONTROL_DEVICE_V1_FINISHED == 2u32
+    assert proto.EV_ZWLR_DATA_CONTROL_DEVICE_V1_PRIMARY_SELECTION == 3u32
+    assert proto.ENUM_ZWLR_DATA_CONTROL_DEVICE_V1_ERROR_USED_SOURCE == 1u32
+
+    // zwlr_data_control_source_v1 (index 156, version 1)
+    assert proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1 == 156u32
+    assert proto.iface_name(proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1) == "zwlr_data_control_source_v1"
+    assert proto.VERSION_ZWLR_DATA_CONTROL_SOURCE_V1 == 1u32
+    assert proto.REQ_ZWLR_DATA_CONTROL_SOURCE_V1_OFFER == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1, proto.REQ_ZWLR_DATA_CONTROL_SOURCE_V1_OFFER) == "offer"
+    assert proto.REQ_ZWLR_DATA_CONTROL_SOURCE_V1_DESTROY == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_DATA_CONTROL_SOURCE_V1, proto.REQ_ZWLR_DATA_CONTROL_SOURCE_V1_DESTROY) == "destroy"
+    assert proto.EV_ZWLR_DATA_CONTROL_SOURCE_V1_SEND == 0u32
+    assert proto.EV_ZWLR_DATA_CONTROL_SOURCE_V1_CANCELLED == 1u32
+    assert proto.ENUM_ZWLR_DATA_CONTROL_SOURCE_V1_ERROR_INVALID_OFFER == 1u32
+
+    // zwlr_data_control_offer_v1 (index 157, version 1)
+    assert proto.IFACE_ZWLR_DATA_CONTROL_OFFER_V1 == 157u32
+    assert proto.iface_name(proto.IFACE_ZWLR_DATA_CONTROL_OFFER_V1) == "zwlr_data_control_offer_v1"
+    assert proto.VERSION_ZWLR_DATA_CONTROL_OFFER_V1 == 1u32
+    assert proto.REQ_ZWLR_DATA_CONTROL_OFFER_V1_RECEIVE == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_DATA_CONTROL_OFFER_V1, proto.REQ_ZWLR_DATA_CONTROL_OFFER_V1_RECEIVE) == "receive"
+    assert proto.REQ_ZWLR_DATA_CONTROL_OFFER_V1_DESTROY == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_DATA_CONTROL_OFFER_V1, proto.REQ_ZWLR_DATA_CONTROL_OFFER_V1_DESTROY) == "destroy"
+    assert proto.EV_ZWLR_DATA_CONTROL_OFFER_V1_OFFER == 0u32
+}
+
+test "proto registry matches wlr-foreign-toplevel-management-unstable-v1.xml" {
+    // zwlr_foreign_toplevel_manager_v1 (index 158, version 3)
+    assert proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1 == 158u32
+    assert proto.iface_name(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1) == "zwlr_foreign_toplevel_manager_v1"
+    assert proto.VERSION_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1 == 3u32
+    assert proto.REQ_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1_STOP == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1, proto.REQ_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1_STOP) == "stop"
+    assert proto.EV_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1_TOPLEVEL == 0u32
+    assert proto.EV_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1_FINISHED == 1u32
+
+    // zwlr_foreign_toplevel_handle_v1 (index 159, version 3)
+    assert proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1 == 159u32
+    assert proto.iface_name(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1) == "zwlr_foreign_toplevel_handle_v1"
+    assert proto.VERSION_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1 == 3u32
+    assert proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_SET_MAXIMIZED == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1, proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_SET_MAXIMIZED) == "set_maximized"
+    assert proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_UNSET_MAXIMIZED == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1, proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_UNSET_MAXIMIZED) == "unset_maximized"
+    assert proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_SET_MINIMIZED == 2u32
+    assert proto.request_name(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1, proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_SET_MINIMIZED) == "set_minimized"
+    assert proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_UNSET_MINIMIZED == 3u32
+    assert proto.request_name(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1, proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_UNSET_MINIMIZED) == "unset_minimized"
+    assert proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_ACTIVATE == 4u32
+    assert proto.request_name(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1, proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_ACTIVATE) == "activate"
+    assert proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_CLOSE == 5u32
+    assert proto.request_name(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1, proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_CLOSE) == "close"
+    assert proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_SET_RECTANGLE == 6u32
+    assert proto.request_name(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1, proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_SET_RECTANGLE) == "set_rectangle"
+    assert proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_DESTROY == 7u32
+    assert proto.request_name(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1, proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_DESTROY) == "destroy"
+    assert proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_SET_FULLSCREEN == 8u32
+    assert proto.request_name(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1, proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_SET_FULLSCREEN) == "set_fullscreen"
+    assert proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_UNSET_FULLSCREEN == 9u32
+    assert proto.request_name(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1, proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_UNSET_FULLSCREEN) == "unset_fullscreen"
+    assert proto.EV_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_TITLE == 0u32
+    assert proto.EV_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_APP_ID == 1u32
+    assert proto.EV_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_OUTPUT_ENTER == 2u32
+    assert proto.EV_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_OUTPUT_LEAVE == 3u32
+    assert proto.EV_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE == 4u32
+    assert proto.EV_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_DONE == 5u32
+    assert proto.EV_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_CLOSED == 6u32
+    assert proto.EV_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_PARENT == 7u32
+    assert proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MAXIMIZED == 0u32
+    assert proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MINIMIZED == 1u32
+    assert proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED == 2u32
+    assert proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN == 3u32
+    assert proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_ERROR_INVALID_RECTANGLE == 0u32
+}
+
+test "proto registry matches wlr-gamma-control-unstable-v1.xml" {
+    // zwlr_gamma_control_manager_v1 (index 160, version 1)
+    assert proto.IFACE_ZWLR_GAMMA_CONTROL_MANAGER_V1 == 160u32
+    assert proto.iface_name(proto.IFACE_ZWLR_GAMMA_CONTROL_MANAGER_V1) == "zwlr_gamma_control_manager_v1"
+    assert proto.VERSION_ZWLR_GAMMA_CONTROL_MANAGER_V1 == 1u32
+    assert proto.REQ_ZWLR_GAMMA_CONTROL_MANAGER_V1_GET_GAMMA_CONTROL == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_GAMMA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_GAMMA_CONTROL_MANAGER_V1_GET_GAMMA_CONTROL) == "get_gamma_control"
+    assert proto.REQ_ZWLR_GAMMA_CONTROL_MANAGER_V1_DESTROY == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_GAMMA_CONTROL_MANAGER_V1, proto.REQ_ZWLR_GAMMA_CONTROL_MANAGER_V1_DESTROY) == "destroy"
+
+    // zwlr_gamma_control_v1 (index 161, version 1)
+    assert proto.IFACE_ZWLR_GAMMA_CONTROL_V1 == 161u32
+    assert proto.iface_name(proto.IFACE_ZWLR_GAMMA_CONTROL_V1) == "zwlr_gamma_control_v1"
+    assert proto.VERSION_ZWLR_GAMMA_CONTROL_V1 == 1u32
+    assert proto.REQ_ZWLR_GAMMA_CONTROL_V1_SET_GAMMA == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_GAMMA_CONTROL_V1, proto.REQ_ZWLR_GAMMA_CONTROL_V1_SET_GAMMA) == "set_gamma"
+    assert proto.REQ_ZWLR_GAMMA_CONTROL_V1_DESTROY == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_GAMMA_CONTROL_V1, proto.REQ_ZWLR_GAMMA_CONTROL_V1_DESTROY) == "destroy"
+    assert proto.EV_ZWLR_GAMMA_CONTROL_V1_GAMMA_SIZE == 0u32
+    assert proto.EV_ZWLR_GAMMA_CONTROL_V1_FAILED == 1u32
+    assert proto.ENUM_ZWLR_GAMMA_CONTROL_V1_ERROR_INVALID_GAMMA == 1u32
+}
+
+test "proto registry matches wlr-layer-shell-unstable-v1.xml" {
+    // zwlr_layer_shell_v1 (index 162, version 5)
+    assert proto.IFACE_ZWLR_LAYER_SHELL_V1 == 162u32
+    assert proto.iface_name(proto.IFACE_ZWLR_LAYER_SHELL_V1) == "zwlr_layer_shell_v1"
+    assert proto.VERSION_ZWLR_LAYER_SHELL_V1 == 5u32
+    assert proto.REQ_ZWLR_LAYER_SHELL_V1_GET_LAYER_SURFACE == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_LAYER_SHELL_V1, proto.REQ_ZWLR_LAYER_SHELL_V1_GET_LAYER_SURFACE) == "get_layer_surface"
+    assert proto.REQ_ZWLR_LAYER_SHELL_V1_DESTROY == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_LAYER_SHELL_V1, proto.REQ_ZWLR_LAYER_SHELL_V1_DESTROY) == "destroy"
+    assert proto.ENUM_ZWLR_LAYER_SHELL_V1_ERROR_ROLE == 0u32
+    assert proto.ENUM_ZWLR_LAYER_SHELL_V1_ERROR_INVALID_LAYER == 1u32
+    assert proto.ENUM_ZWLR_LAYER_SHELL_V1_ERROR_ALREADY_CONSTRUCTED == 2u32
+    assert proto.ENUM_ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND == 0u32
+    assert proto.ENUM_ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM == 1u32
+    assert proto.ENUM_ZWLR_LAYER_SHELL_V1_LAYER_TOP == 2u32
+    assert proto.ENUM_ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY == 3u32
+
+    // zwlr_layer_surface_v1 (index 163, version 5)
+    assert proto.IFACE_ZWLR_LAYER_SURFACE_V1 == 163u32
+    assert proto.iface_name(proto.IFACE_ZWLR_LAYER_SURFACE_V1) == "zwlr_layer_surface_v1"
+    assert proto.VERSION_ZWLR_LAYER_SURFACE_V1 == 5u32
+    assert proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_SIZE == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_SIZE) == "set_size"
+    assert proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_ANCHOR == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_ANCHOR) == "set_anchor"
+    assert proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_EXCLUSIVE_ZONE == 2u32
+    assert proto.request_name(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_EXCLUSIVE_ZONE) == "set_exclusive_zone"
+    assert proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_MARGIN == 3u32
+    assert proto.request_name(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_MARGIN) == "set_margin"
+    assert proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_KEYBOARD_INTERACTIVITY == 4u32
+    assert proto.request_name(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_KEYBOARD_INTERACTIVITY) == "set_keyboard_interactivity"
+    assert proto.REQ_ZWLR_LAYER_SURFACE_V1_GET_POPUP == 5u32
+    assert proto.request_name(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_GET_POPUP) == "get_popup"
+    assert proto.REQ_ZWLR_LAYER_SURFACE_V1_ACK_CONFIGURE == 6u32
+    assert proto.request_name(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_ACK_CONFIGURE) == "ack_configure"
+    assert proto.REQ_ZWLR_LAYER_SURFACE_V1_DESTROY == 7u32
+    assert proto.request_name(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_DESTROY) == "destroy"
+    assert proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_LAYER == 8u32
+    assert proto.request_name(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_LAYER) == "set_layer"
+    assert proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_EXCLUSIVE_EDGE == 9u32
+    assert proto.request_name(proto.IFACE_ZWLR_LAYER_SURFACE_V1, proto.REQ_ZWLR_LAYER_SURFACE_V1_SET_EXCLUSIVE_EDGE) == "set_exclusive_edge"
+    assert proto.EV_ZWLR_LAYER_SURFACE_V1_CONFIGURE == 0u32
+    assert proto.EV_ZWLR_LAYER_SURFACE_V1_CLOSED == 1u32
+    assert proto.ENUM_ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE == 0u32
+    assert proto.ENUM_ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE == 1u32
+    assert proto.ENUM_ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND == 2u32
+    assert proto.ENUM_ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_SURFACE_STATE == 0u32
+    assert proto.ENUM_ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_SIZE == 1u32
+    assert proto.ENUM_ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_ANCHOR == 2u32
+    assert proto.ENUM_ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_KEYBOARD_INTERACTIVITY == 3u32
+    assert proto.ENUM_ZWLR_LAYER_SURFACE_V1_ERROR_INVALID_EXCLUSIVE_EDGE == 4u32
+    assert proto.ENUM_ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP == 1u32
+    assert proto.ENUM_ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM == 2u32
+    assert proto.ENUM_ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT == 4u32
+    assert proto.ENUM_ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT == 8u32
+}
+
+test "proto registry matches wlr-output-management-unstable-v1.xml" {
+    // zwlr_output_manager_v1 (index 164, version 4)
+    assert proto.IFACE_ZWLR_OUTPUT_MANAGER_V1 == 164u32
+    assert proto.iface_name(proto.IFACE_ZWLR_OUTPUT_MANAGER_V1) == "zwlr_output_manager_v1"
+    assert proto.VERSION_ZWLR_OUTPUT_MANAGER_V1 == 4u32
+    assert proto.REQ_ZWLR_OUTPUT_MANAGER_V1_CREATE_CONFIGURATION == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_MANAGER_V1, proto.REQ_ZWLR_OUTPUT_MANAGER_V1_CREATE_CONFIGURATION) == "create_configuration"
+    assert proto.REQ_ZWLR_OUTPUT_MANAGER_V1_STOP == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_MANAGER_V1, proto.REQ_ZWLR_OUTPUT_MANAGER_V1_STOP) == "stop"
+    assert proto.EV_ZWLR_OUTPUT_MANAGER_V1_HEAD == 0u32
+    assert proto.EV_ZWLR_OUTPUT_MANAGER_V1_DONE == 1u32
+    assert proto.EV_ZWLR_OUTPUT_MANAGER_V1_FINISHED == 2u32
+
+    // zwlr_output_head_v1 (index 165, version 4)
+    assert proto.IFACE_ZWLR_OUTPUT_HEAD_V1 == 165u32
+    assert proto.iface_name(proto.IFACE_ZWLR_OUTPUT_HEAD_V1) == "zwlr_output_head_v1"
+    assert proto.VERSION_ZWLR_OUTPUT_HEAD_V1 == 4u32
+    assert proto.REQ_ZWLR_OUTPUT_HEAD_V1_RELEASE == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_HEAD_V1, proto.REQ_ZWLR_OUTPUT_HEAD_V1_RELEASE) == "release"
+    assert proto.EV_ZWLR_OUTPUT_HEAD_V1_NAME == 0u32
+    assert proto.EV_ZWLR_OUTPUT_HEAD_V1_DESCRIPTION == 1u32
+    assert proto.EV_ZWLR_OUTPUT_HEAD_V1_PHYSICAL_SIZE == 2u32
+    assert proto.EV_ZWLR_OUTPUT_HEAD_V1_MODE == 3u32
+    assert proto.EV_ZWLR_OUTPUT_HEAD_V1_ENABLED == 4u32
+    assert proto.EV_ZWLR_OUTPUT_HEAD_V1_CURRENT_MODE == 5u32
+    assert proto.EV_ZWLR_OUTPUT_HEAD_V1_POSITION == 6u32
+    assert proto.EV_ZWLR_OUTPUT_HEAD_V1_TRANSFORM == 7u32
+    assert proto.EV_ZWLR_OUTPUT_HEAD_V1_SCALE == 8u32
+    assert proto.EV_ZWLR_OUTPUT_HEAD_V1_FINISHED == 9u32
+    assert proto.EV_ZWLR_OUTPUT_HEAD_V1_MAKE == 10u32
+    assert proto.EV_ZWLR_OUTPUT_HEAD_V1_MODEL == 11u32
+    assert proto.EV_ZWLR_OUTPUT_HEAD_V1_SERIAL_NUMBER == 12u32
+    assert proto.EV_ZWLR_OUTPUT_HEAD_V1_ADAPTIVE_SYNC == 13u32
+    assert proto.ENUM_ZWLR_OUTPUT_HEAD_V1_ADAPTIVE_SYNC_STATE_DISABLED == 0u32
+    assert proto.ENUM_ZWLR_OUTPUT_HEAD_V1_ADAPTIVE_SYNC_STATE_ENABLED == 1u32
+
+    // zwlr_output_mode_v1 (index 166, version 3)
+    assert proto.IFACE_ZWLR_OUTPUT_MODE_V1 == 166u32
+    assert proto.iface_name(proto.IFACE_ZWLR_OUTPUT_MODE_V1) == "zwlr_output_mode_v1"
+    assert proto.VERSION_ZWLR_OUTPUT_MODE_V1 == 3u32
+    assert proto.REQ_ZWLR_OUTPUT_MODE_V1_RELEASE == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_MODE_V1, proto.REQ_ZWLR_OUTPUT_MODE_V1_RELEASE) == "release"
+    assert proto.EV_ZWLR_OUTPUT_MODE_V1_SIZE == 0u32
+    assert proto.EV_ZWLR_OUTPUT_MODE_V1_REFRESH == 1u32
+    assert proto.EV_ZWLR_OUTPUT_MODE_V1_PREFERRED == 2u32
+    assert proto.EV_ZWLR_OUTPUT_MODE_V1_FINISHED == 3u32
+
+    // zwlr_output_configuration_v1 (index 167, version 4)
+    assert proto.IFACE_ZWLR_OUTPUT_CONFIGURATION_V1 == 167u32
+    assert proto.iface_name(proto.IFACE_ZWLR_OUTPUT_CONFIGURATION_V1) == "zwlr_output_configuration_v1"
+    assert proto.VERSION_ZWLR_OUTPUT_CONFIGURATION_V1 == 4u32
+    assert proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_ENABLE_HEAD == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_CONFIGURATION_V1, proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_ENABLE_HEAD) == "enable_head"
+    assert proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_DISABLE_HEAD == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_CONFIGURATION_V1, proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_DISABLE_HEAD) == "disable_head"
+    assert proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_APPLY == 2u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_CONFIGURATION_V1, proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_APPLY) == "apply"
+    assert proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_TEST == 3u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_CONFIGURATION_V1, proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_TEST) == "test"
+    assert proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_DESTROY == 4u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_CONFIGURATION_V1, proto.REQ_ZWLR_OUTPUT_CONFIGURATION_V1_DESTROY) == "destroy"
+    assert proto.EV_ZWLR_OUTPUT_CONFIGURATION_V1_SUCCEEDED == 0u32
+    assert proto.EV_ZWLR_OUTPUT_CONFIGURATION_V1_FAILED == 1u32
+    assert proto.EV_ZWLR_OUTPUT_CONFIGURATION_V1_CANCELLED == 2u32
+    assert proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_V1_ERROR_ALREADY_CONFIGURED_HEAD == 1u32
+    assert proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_V1_ERROR_UNCONFIGURED_HEAD == 2u32
+    assert proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_V1_ERROR_ALREADY_USED == 3u32
+
+    // zwlr_output_configuration_head_v1 (index 168, version 4)
+    assert proto.IFACE_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1 == 168u32
+    assert proto.iface_name(proto.IFACE_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1) == "zwlr_output_configuration_head_v1"
+    assert proto.VERSION_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1 == 4u32
+    assert proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_MODE == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1, proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_MODE) == "set_mode"
+    assert proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_CUSTOM_MODE == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1, proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_CUSTOM_MODE) == "set_custom_mode"
+    assert proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_POSITION == 2u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1, proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_POSITION) == "set_position"
+    assert proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_TRANSFORM == 3u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1, proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_TRANSFORM) == "set_transform"
+    assert proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_SCALE == 4u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1, proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_SCALE) == "set_scale"
+    assert proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_ADAPTIVE_SYNC == 5u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1, proto.REQ_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_SET_ADAPTIVE_SYNC) == "set_adaptive_sync"
+    assert proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_ALREADY_SET == 1u32
+    assert proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_INVALID_MODE == 2u32
+    assert proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_INVALID_CUSTOM_MODE == 3u32
+    assert proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_INVALID_TRANSFORM == 4u32
+    assert proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_INVALID_SCALE == 5u32
+    assert proto.ENUM_ZWLR_OUTPUT_CONFIGURATION_HEAD_V1_ERROR_INVALID_ADAPTIVE_SYNC_STATE == 6u32
+}
+
+test "proto registry matches wlr-output-power-management-unstable-v1.xml" {
+    // zwlr_output_power_manager_v1 (index 169, version 1)
+    assert proto.IFACE_ZWLR_OUTPUT_POWER_MANAGER_V1 == 169u32
+    assert proto.iface_name(proto.IFACE_ZWLR_OUTPUT_POWER_MANAGER_V1) == "zwlr_output_power_manager_v1"
+    assert proto.VERSION_ZWLR_OUTPUT_POWER_MANAGER_V1 == 1u32
+    assert proto.REQ_ZWLR_OUTPUT_POWER_MANAGER_V1_GET_OUTPUT_POWER == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_POWER_MANAGER_V1, proto.REQ_ZWLR_OUTPUT_POWER_MANAGER_V1_GET_OUTPUT_POWER) == "get_output_power"
+    assert proto.REQ_ZWLR_OUTPUT_POWER_MANAGER_V1_DESTROY == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_POWER_MANAGER_V1, proto.REQ_ZWLR_OUTPUT_POWER_MANAGER_V1_DESTROY) == "destroy"
+
+    // zwlr_output_power_v1 (index 170, version 1)
+    assert proto.IFACE_ZWLR_OUTPUT_POWER_V1 == 170u32
+    assert proto.iface_name(proto.IFACE_ZWLR_OUTPUT_POWER_V1) == "zwlr_output_power_v1"
+    assert proto.VERSION_ZWLR_OUTPUT_POWER_V1 == 1u32
+    assert proto.REQ_ZWLR_OUTPUT_POWER_V1_SET_MODE == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_POWER_V1, proto.REQ_ZWLR_OUTPUT_POWER_V1_SET_MODE) == "set_mode"
+    assert proto.REQ_ZWLR_OUTPUT_POWER_V1_DESTROY == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_OUTPUT_POWER_V1, proto.REQ_ZWLR_OUTPUT_POWER_V1_DESTROY) == "destroy"
+    assert proto.EV_ZWLR_OUTPUT_POWER_V1_MODE == 0u32
+    assert proto.EV_ZWLR_OUTPUT_POWER_V1_FAILED == 1u32
+    assert proto.ENUM_ZWLR_OUTPUT_POWER_V1_MODE_OFF == 0u32
+    assert proto.ENUM_ZWLR_OUTPUT_POWER_V1_MODE_ON == 1u32
+    assert proto.ENUM_ZWLR_OUTPUT_POWER_V1_ERROR_INVALID_MODE == 1u32
+}
+
+test "proto registry matches wlr-screencopy-unstable-v1.xml" {
+    // zwlr_screencopy_manager_v1 (index 171, version 3)
+    assert proto.IFACE_ZWLR_SCREENCOPY_MANAGER_V1 == 171u32
+    assert proto.iface_name(proto.IFACE_ZWLR_SCREENCOPY_MANAGER_V1) == "zwlr_screencopy_manager_v1"
+    assert proto.VERSION_ZWLR_SCREENCOPY_MANAGER_V1 == 3u32
+    assert proto.REQ_ZWLR_SCREENCOPY_MANAGER_V1_CAPTURE_OUTPUT == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_SCREENCOPY_MANAGER_V1, proto.REQ_ZWLR_SCREENCOPY_MANAGER_V1_CAPTURE_OUTPUT) == "capture_output"
+    assert proto.REQ_ZWLR_SCREENCOPY_MANAGER_V1_CAPTURE_OUTPUT_REGION == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_SCREENCOPY_MANAGER_V1, proto.REQ_ZWLR_SCREENCOPY_MANAGER_V1_CAPTURE_OUTPUT_REGION) == "capture_output_region"
+    assert proto.REQ_ZWLR_SCREENCOPY_MANAGER_V1_DESTROY == 2u32
+    assert proto.request_name(proto.IFACE_ZWLR_SCREENCOPY_MANAGER_V1, proto.REQ_ZWLR_SCREENCOPY_MANAGER_V1_DESTROY) == "destroy"
+
+    // zwlr_screencopy_frame_v1 (index 172, version 3)
+    assert proto.IFACE_ZWLR_SCREENCOPY_FRAME_V1 == 172u32
+    assert proto.iface_name(proto.IFACE_ZWLR_SCREENCOPY_FRAME_V1) == "zwlr_screencopy_frame_v1"
+    assert proto.VERSION_ZWLR_SCREENCOPY_FRAME_V1 == 3u32
+    assert proto.REQ_ZWLR_SCREENCOPY_FRAME_V1_COPY == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_SCREENCOPY_FRAME_V1, proto.REQ_ZWLR_SCREENCOPY_FRAME_V1_COPY) == "copy"
+    assert proto.REQ_ZWLR_SCREENCOPY_FRAME_V1_DESTROY == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_SCREENCOPY_FRAME_V1, proto.REQ_ZWLR_SCREENCOPY_FRAME_V1_DESTROY) == "destroy"
+    assert proto.REQ_ZWLR_SCREENCOPY_FRAME_V1_COPY_WITH_DAMAGE == 2u32
+    assert proto.request_name(proto.IFACE_ZWLR_SCREENCOPY_FRAME_V1, proto.REQ_ZWLR_SCREENCOPY_FRAME_V1_COPY_WITH_DAMAGE) == "copy_with_damage"
+    assert proto.EV_ZWLR_SCREENCOPY_FRAME_V1_BUFFER == 0u32
+    assert proto.EV_ZWLR_SCREENCOPY_FRAME_V1_FLAGS == 1u32
+    assert proto.EV_ZWLR_SCREENCOPY_FRAME_V1_READY == 2u32
+    assert proto.EV_ZWLR_SCREENCOPY_FRAME_V1_FAILED == 3u32
+    assert proto.EV_ZWLR_SCREENCOPY_FRAME_V1_DAMAGE == 4u32
+    assert proto.EV_ZWLR_SCREENCOPY_FRAME_V1_LINUX_DMABUF == 5u32
+    assert proto.EV_ZWLR_SCREENCOPY_FRAME_V1_BUFFER_DONE == 6u32
+    assert proto.ENUM_ZWLR_SCREENCOPY_FRAME_V1_ERROR_ALREADY_USED == 0u32
+    assert proto.ENUM_ZWLR_SCREENCOPY_FRAME_V1_ERROR_INVALID_BUFFER == 1u32
+    assert proto.ENUM_ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT == 1u32
+}
+
+test "proto registry matches wlr-virtual-pointer-unstable-v1.xml" {
+    // zwlr_virtual_pointer_v1 (index 173, version 2)
+    assert proto.IFACE_ZWLR_VIRTUAL_POINTER_V1 == 173u32
+    assert proto.iface_name(proto.IFACE_ZWLR_VIRTUAL_POINTER_V1) == "zwlr_virtual_pointer_v1"
+    assert proto.VERSION_ZWLR_VIRTUAL_POINTER_V1 == 2u32
+    assert proto.REQ_ZWLR_VIRTUAL_POINTER_V1_MOTION == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_VIRTUAL_POINTER_V1, proto.REQ_ZWLR_VIRTUAL_POINTER_V1_MOTION) == "motion"
+    assert proto.REQ_ZWLR_VIRTUAL_POINTER_V1_MOTION_ABSOLUTE == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_VIRTUAL_POINTER_V1, proto.REQ_ZWLR_VIRTUAL_POINTER_V1_MOTION_ABSOLUTE) == "motion_absolute"
+    assert proto.REQ_ZWLR_VIRTUAL_POINTER_V1_BUTTON == 2u32
+    assert proto.request_name(proto.IFACE_ZWLR_VIRTUAL_POINTER_V1, proto.REQ_ZWLR_VIRTUAL_POINTER_V1_BUTTON) == "button"
+    assert proto.REQ_ZWLR_VIRTUAL_POINTER_V1_AXIS == 3u32
+    assert proto.request_name(proto.IFACE_ZWLR_VIRTUAL_POINTER_V1, proto.REQ_ZWLR_VIRTUAL_POINTER_V1_AXIS) == "axis"
+    assert proto.REQ_ZWLR_VIRTUAL_POINTER_V1_FRAME == 4u32
+    assert proto.request_name(proto.IFACE_ZWLR_VIRTUAL_POINTER_V1, proto.REQ_ZWLR_VIRTUAL_POINTER_V1_FRAME) == "frame"
+    assert proto.REQ_ZWLR_VIRTUAL_POINTER_V1_AXIS_SOURCE == 5u32
+    assert proto.request_name(proto.IFACE_ZWLR_VIRTUAL_POINTER_V1, proto.REQ_ZWLR_VIRTUAL_POINTER_V1_AXIS_SOURCE) == "axis_source"
+    assert proto.REQ_ZWLR_VIRTUAL_POINTER_V1_AXIS_STOP == 6u32
+    assert proto.request_name(proto.IFACE_ZWLR_VIRTUAL_POINTER_V1, proto.REQ_ZWLR_VIRTUAL_POINTER_V1_AXIS_STOP) == "axis_stop"
+    assert proto.REQ_ZWLR_VIRTUAL_POINTER_V1_AXIS_DISCRETE == 7u32
+    assert proto.request_name(proto.IFACE_ZWLR_VIRTUAL_POINTER_V1, proto.REQ_ZWLR_VIRTUAL_POINTER_V1_AXIS_DISCRETE) == "axis_discrete"
+    assert proto.REQ_ZWLR_VIRTUAL_POINTER_V1_DESTROY == 8u32
+    assert proto.request_name(proto.IFACE_ZWLR_VIRTUAL_POINTER_V1, proto.REQ_ZWLR_VIRTUAL_POINTER_V1_DESTROY) == "destroy"
+    assert proto.ENUM_ZWLR_VIRTUAL_POINTER_V1_ERROR_INVALID_AXIS == 0u32
+    assert proto.ENUM_ZWLR_VIRTUAL_POINTER_V1_ERROR_INVALID_AXIS_SOURCE == 1u32
+
+    // zwlr_virtual_pointer_manager_v1 (index 174, version 2)
+    assert proto.IFACE_ZWLR_VIRTUAL_POINTER_MANAGER_V1 == 174u32
+    assert proto.iface_name(proto.IFACE_ZWLR_VIRTUAL_POINTER_MANAGER_V1) == "zwlr_virtual_pointer_manager_v1"
+    assert proto.VERSION_ZWLR_VIRTUAL_POINTER_MANAGER_V1 == 2u32
+    assert proto.REQ_ZWLR_VIRTUAL_POINTER_MANAGER_V1_CREATE_VIRTUAL_POINTER == 0u32
+    assert proto.request_name(proto.IFACE_ZWLR_VIRTUAL_POINTER_MANAGER_V1, proto.REQ_ZWLR_VIRTUAL_POINTER_MANAGER_V1_CREATE_VIRTUAL_POINTER) == "create_virtual_pointer"
+    assert proto.REQ_ZWLR_VIRTUAL_POINTER_MANAGER_V1_DESTROY == 1u32
+    assert proto.request_name(proto.IFACE_ZWLR_VIRTUAL_POINTER_MANAGER_V1, proto.REQ_ZWLR_VIRTUAL_POINTER_MANAGER_V1_DESTROY) == "destroy"
+    assert proto.REQ_ZWLR_VIRTUAL_POINTER_MANAGER_V1_CREATE_VIRTUAL_POINTER_WITH_OUTPUT == 2u32
+    assert proto.request_name(proto.IFACE_ZWLR_VIRTUAL_POINTER_MANAGER_V1, proto.REQ_ZWLR_VIRTUAL_POINTER_MANAGER_V1_CREATE_VIRTUAL_POINTER_WITH_OUTPUT) == "create_virtual_pointer_with_output"
+}
+
+test "proto registry matches xdg-dialog-v1.xml" {
+    // xdg_wm_dialog_v1 (index 105, version 1)
+    assert proto.IFACE_XDG_WM_DIALOG_V1 == 105u32
+    assert proto.iface_name(proto.IFACE_XDG_WM_DIALOG_V1) == "xdg_wm_dialog_v1"
+    assert proto.VERSION_XDG_WM_DIALOG_V1 == 1u32
+    assert proto.REQ_XDG_WM_DIALOG_V1_DESTROY == 0u32
+    assert proto.request_name(proto.IFACE_XDG_WM_DIALOG_V1, proto.REQ_XDG_WM_DIALOG_V1_DESTROY) == "destroy"
+    assert proto.REQ_XDG_WM_DIALOG_V1_GET_XDG_DIALOG == 1u32
+    assert proto.request_name(proto.IFACE_XDG_WM_DIALOG_V1, proto.REQ_XDG_WM_DIALOG_V1_GET_XDG_DIALOG) == "get_xdg_dialog"
+    assert proto.ENUM_XDG_WM_DIALOG_V1_ERROR_ALREADY_USED == 0u32
+
+    // xdg_dialog_v1 (index 106, version 1)
+    assert proto.IFACE_XDG_DIALOG_V1 == 106u32
+    assert proto.iface_name(proto.IFACE_XDG_DIALOG_V1) == "xdg_dialog_v1"
+    assert proto.VERSION_XDG_DIALOG_V1 == 1u32
+    assert proto.REQ_XDG_DIALOG_V1_DESTROY == 0u32
+    assert proto.request_name(proto.IFACE_XDG_DIALOG_V1, proto.REQ_XDG_DIALOG_V1_DESTROY) == "destroy"
+    assert proto.REQ_XDG_DIALOG_V1_SET_MODAL == 1u32
+    assert proto.request_name(proto.IFACE_XDG_DIALOG_V1, proto.REQ_XDG_DIALOG_V1_SET_MODAL) == "set_modal"
+    assert proto.REQ_XDG_DIALOG_V1_UNSET_MODAL == 2u32
+    assert proto.request_name(proto.IFACE_XDG_DIALOG_V1, proto.REQ_XDG_DIALOG_V1_UNSET_MODAL) == "unset_modal"
+}
+
+test "proto registry matches xdg-output-unstable-v1.xml" {
+    // zxdg_output_manager_v1 (index 138, version 3)
+    assert proto.IFACE_ZXDG_OUTPUT_MANAGER_V1 == 138u32
+    assert proto.iface_name(proto.IFACE_ZXDG_OUTPUT_MANAGER_V1) == "zxdg_output_manager_v1"
+    assert proto.VERSION_ZXDG_OUTPUT_MANAGER_V1 == 3u32
+    assert proto.REQ_ZXDG_OUTPUT_MANAGER_V1_DESTROY == 0u32
+    assert proto.request_name(proto.IFACE_ZXDG_OUTPUT_MANAGER_V1, proto.REQ_ZXDG_OUTPUT_MANAGER_V1_DESTROY) == "destroy"
+    assert proto.REQ_ZXDG_OUTPUT_MANAGER_V1_GET_XDG_OUTPUT == 1u32
+    assert proto.request_name(proto.IFACE_ZXDG_OUTPUT_MANAGER_V1, proto.REQ_ZXDG_OUTPUT_MANAGER_V1_GET_XDG_OUTPUT) == "get_xdg_output"
+
+    // zxdg_output_v1 (index 139, version 3)
+    assert proto.IFACE_ZXDG_OUTPUT_V1 == 139u32
+    assert proto.iface_name(proto.IFACE_ZXDG_OUTPUT_V1) == "zxdg_output_v1"
+    assert proto.VERSION_ZXDG_OUTPUT_V1 == 3u32
+    assert proto.REQ_ZXDG_OUTPUT_V1_DESTROY == 0u32
+    assert proto.request_name(proto.IFACE_ZXDG_OUTPUT_V1, proto.REQ_ZXDG_OUTPUT_V1_DESTROY) == "destroy"
+    assert proto.EV_ZXDG_OUTPUT_V1_LOGICAL_POSITION == 0u32
+    assert proto.EV_ZXDG_OUTPUT_V1_LOGICAL_SIZE == 1u32
+    assert proto.EV_ZXDG_OUTPUT_V1_DONE == 2u32
+    assert proto.EV_ZXDG_OUTPUT_V1_NAME == 3u32
+    assert proto.EV_ZXDG_OUTPUT_V1_DESCRIPTION == 4u32
+}

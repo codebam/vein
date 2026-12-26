@@ -1,0 +1,518 @@
+namespace vein
+
+pub fn ft_test_read_wire(fd: i32) -> Vec<u8> needs { backend.VeinBackendSys } {
+    let all: Vec<u8> = []
+    let scratch: Vec<u8> = std.Vec.filled(8192u64, 0u8)
+    loop {
+        let n = backend.VeinBackendSys.seat_fd_read(
+            fd,
+            mut scratch.slice_mut(0u64, 8192u64),
+            std.ffi.CSize.from_u64(8192u64),
+        )
+        if n <= 0i32 { break }
+        for i in 0..n.to_u64() {
+            all.push(scratch[i])
+        }
+    }
+    all
+}
+
+pub fn ft_test_u32(buf: Vec<u8>, off: u64) -> u32 {
+    let b0 = buf[off].to_u32()
+    let b1 = buf[off + 1u64].to_u32()
+    let b2 = buf[off + 2u64].to_u32()
+    let b3 = buf[off + 3u64].to_u32()
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+pub fn ft_test_wire_count(buf: Vec<u8>, opcode: u32) -> u64 {
+    let count: u64 = 0u64
+    let pos: u64 = 0u64
+    let total = buf.len()
+    while pos + 8u64 <= total {
+        let hdr = ft_test_u32(buf, pos + 4u64)
+        let sz = (hdr >> 16u32).to_u64()
+        let op = hdr & 0xFFFFu32
+        if sz < 8u64 || pos + sz > total { break }
+        if op == opcode {
+            count += 1u64
+        }
+        pos += sz
+    }
+    count
+}
+
+pub fn ft_test_display_error_code(buf: Vec<u8>) -> Option<u32> {
+    let pos: u64 = 0u64
+    let total = buf.len()
+    while pos + 8u64 <= total {
+        let obj = ft_test_u32(buf, pos)
+        let hdr = ft_test_u32(buf, pos + 4u64)
+        let sz = (hdr >> 16u32).to_u64()
+        let op = hdr & 0xFFFFu32
+        if sz < 8u64 || pos + sz > total { break }
+        if obj == 1u32 && op == 0u32 && sz >= 16u64 {
+            return .Some(ft_test_u32(buf, pos + 12u64))
+        }
+        pos += sz
+    }
+    .None
+}
+
+pub fn ft_test_state_has(buf: Vec<u8>, state_val: u32) -> bool {
+    let pos: u64 = 0u64
+    let total = buf.len()
+    while pos + 8u64 <= total {
+        let hdr = ft_test_u32(buf, pos + 4u64)
+        let sz = (hdr >> 16u32).to_u64()
+        let op = hdr & 0xFFFFu32
+        if sz < 8u64 || pos + sz > total { break }
+        if op == proto.EV_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE && sz >= 12u64 {
+            let alen = ft_test_u32(buf, pos + 8u64).to_u64()
+            let n = alen / 4u64
+            for i in 0..n {
+                let at = pos + 12u64 + i * 4u64
+                if at + 4u64 <= pos + sz && ft_test_u32(buf, at) == state_val {
+                    return true
+                }
+            }
+        }
+        pos += sz
+    }
+    false
+}
+
+pub fn ft_test_bind_event(iface_idx: u32, obj_id: u64, client_id: u64, version: u32) -> wl.WlEvent {
+    let r = wl.RawEvent.zero()
+    r.kind = wl.EV_GLOBAL_BIND
+    r.iface_idx = iface_idx
+    r.version = version
+    r.client_id = client_id
+    r.obj_id = obj_id
+    wl.WlEvent { raw: r, payload: [] }
+}
+
+pub fn ft_test_req_event(iface_idx: u32, opcode: u32, obj_id: u64, client_id: u64) -> wl.WlEvent {
+    let r = wl.RawEvent.zero()
+    r.kind = wl.EV_REQUEST
+    r.iface_idx = iface_idx
+    r.opcode = opcode
+    r.obj_id = obj_id
+    r.client_id = client_id
+    wl.WlEvent { raw: r, payload: [] }
+}
+
+test "foreign_toplevel bind snapshots notify mapped and changed propagate" {
+    provide { VeinSys, backend.VeinBackendSys } {
+        let disp = wl.Display.create()?
+        let srv_fd: i32 = -1i32
+        let cli_fd: i32 = -1i32
+        assert backend.VeinBackendSys.seat_socketpair_unix(mut srv_fd, mut cli_fd) == 0i32
+        let cid = disp.create_client_fd(srv_fd, wl.CAP_DEFAULT)
+        assert cid != 0u64
+
+        let wmgr = VeinSys.wl_resource_create_server(cid, proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1, 2u32)
+        assert wmgr != 0u64
+        let emgr = VeinSys.wl_resource_create_server(cid, proto.IFACE_EXT_FOREIGN_TOPLEVEL_LIST_V1, 1u32)
+        assert emgr != 0u64
+
+        let space = desktop.Space.new()
+        let w1 = desktop.Window.new_wayland(10u64, 100u64)
+        w1.title = "alpha"
+        w1.app_id = "app.alpha"
+        w1.mapped = true
+        w1.maximized = true
+        w1.activated = true
+        space.map_window(move w1, true)
+        let w2 = desktop.Window.new_wayland(20u64, 200u64)
+        w2.title = "unmapped"
+        w2.mapped = false
+        space.windows.push(move w2)
+
+        let ft = handlers.ForeignToplevelState.new()
+        let wbind = ft_test_bind_event(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1, wmgr, cid, 2u32)
+        assert ft.handle_event(wbind, mut space)
+        assert ft.wlr_managers.len() == 1u64
+        assert (ft.manager_clients.get_cloned(wmgr) ?? 0u64) == cid
+        assert ft.handles.len() == 1u64
+        // Only mapped windows snapshot on bind, and handle version follows manager version.
+        assert ft.handles[0].window_id == 10u64
+        assert !ft.handles[0].is_ext
+        assert ft.handles[0].client_id == cid
+        assert VeinSys.wl_obj_version(ft.handles[0].obj_id) == 2u32
+
+        let ebind = ft_test_bind_event(proto.IFACE_EXT_FOREIGN_TOPLEVEL_LIST_V1, emgr, cid, 1u32)
+        assert ft.handle_event(ebind, mut space)
+        assert ft.ext_lists.len() == 1u64
+        assert (ft.manager_clients.get_cloned(emgr) ?? 0u64) == cid
+        assert ft.handles.len() == 2u64
+
+        let w3 = desktop.Window.new_wayland(30u64, 300u64)
+        w3.title = "third"
+        w3.app_id = "app.third"
+        w3.mapped = true
+        w3.fullscreen = true
+        space.map_window(move w3, false)
+
+        ft.notify_window_mapped(space.windows[2])
+        assert ft.handles.len() == 4u64
+        let mapped_wlr: Option<u64> = .None
+        for h in ft.handles {
+            if h.window_id == 30u64 && !h.is_ext {
+                mapped_wlr = .Some(h.obj_id)
+            }
+        }
+        if mapped_wlr is .Some(mh) {
+            assert VeinSys.wl_obj_version(mh) == 2u32
+        } else {
+            assert false
+        }
+        // Re-notifying the same mapped window must not duplicate handles.
+        ft.notify_window_mapped(space.windows[2])
+        assert ft.handles.len() == 4u64
+
+        disp.flush()
+        let drain = ft_test_read_wire(cli_fd)
+        let _ = drain
+
+        space.windows[2].title = "third-renamed"
+        space.windows[2].app_id = "app.third.renamed"
+        ft.notify_window_changed(space.windows[2])
+        disp.flush()
+        let wire = ft_test_read_wire(cli_fd)
+        assert ft_test_state_has(wire, proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN)
+
+        VeinSys.wl_client_destroy(cid)
+        backend.VeinBackendSys.seat_fd_close(cli_fd)
+        disp.destroy()
+    }
+}
+
+test "foreign_toplevel set_rectangle validates negative dimensions" {
+    provide { VeinSys, backend.VeinBackendSys } {
+        assert handlers.ft_rect_is_valid(0i32, 0i32)
+        assert handlers.ft_rect_is_valid(640i32, 480i32)
+        assert !handlers.ft_rect_is_valid(-1i32, 10i32)
+        assert !handlers.ft_rect_is_valid(10i32, -1i32)
+        assert !handlers.ft_rect_is_valid(-10i32, -20i32)
+
+        let disp = wl.Display.create()?
+        let srv_fd: i32 = -1i32
+        let cli_fd: i32 = -1i32
+        assert backend.VeinBackendSys.seat_socketpair_unix(mut srv_fd, mut cli_fd) == 0i32
+        let cid = disp.create_client_fd(srv_fd, wl.CAP_DEFAULT)
+        assert cid != 0u64
+        let wmgr = VeinSys.wl_resource_create_server(cid, proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1, 2u32)
+        assert wmgr != 0u64
+
+        let space = desktop.Space.new()
+        let w1 = desktop.Window.new_wayland(10u64, 100u64)
+        w1.title = "alpha"
+        w1.app_id = "app.alpha"
+        w1.mapped = true
+        space.map_window(move w1, true)
+
+        let ft = handlers.ForeignToplevelState.new()
+        let wbind = ft_test_bind_event(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1, wmgr, cid, 2u32)
+        assert ft.handle_event(wbind, mut space)
+        assert ft.handles.len() == 1u64
+        disp.flush()
+        let _ = ft_test_read_wire(cli_fd)
+
+        let hobj = ft.handles[0].obj_id
+        let bad = ft_test_req_event(
+            proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1,
+            proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_SET_RECTANGLE,
+            hobj,
+            cid,
+        )
+        bad.raw.arg_count = 5u32
+        bad.raw.args[0] = wl.RawArg.obj(0u64)
+        bad.raw.args[1] = wl.RawArg.int(5i32)
+        bad.raw.args[2] = wl.RawArg.int(-6i32)
+        bad.raw.args[3] = wl.RawArg.int(-1i32)
+        bad.raw.args[4] = wl.RawArg.int(40i32)
+        assert ft.handle_event(bad, mut space)
+        disp.flush()
+        let err_wire = ft_test_read_wire(cli_fd)
+        if ft_test_display_error_code(err_wire) is .Some(code) {
+            assert code == proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_ERROR_INVALID_RECTANGLE
+        } else {
+            assert false
+        }
+        // Invalid rectangle must not update the stored hint.
+        assert ft.handles[0].rect_width == 0i32
+        assert ft.handles[0].rect_height == 0i32
+
+        let good = ft_test_req_event(
+            proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1,
+            proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_SET_RECTANGLE,
+            hobj,
+            cid,
+        )
+        good.raw.arg_count = 5u32
+        good.raw.args[0] = wl.RawArg.obj(0u64)
+        good.raw.args[1] = wl.RawArg.int(-12i32)
+        good.raw.args[2] = wl.RawArg.int(34i32)
+        good.raw.args[3] = wl.RawArg.int(320i32)
+        good.raw.args[4] = wl.RawArg.int(240i32)
+        assert ft.handle_event(good, mut space)
+        assert ft.handles[0].rect_x == -12i32
+        assert ft.handles[0].rect_y == 34i32
+        assert ft.handles[0].rect_width == 320i32
+        assert ft.handles[0].rect_height == 240i32
+
+        VeinSys.wl_client_destroy(cid)
+        backend.VeinBackendSys.seat_fd_close(cli_fd)
+        disp.destroy()
+    }
+}
+
+test "foreign_toplevel fullscreen v2 gating state bit and state actions" {
+    provide { VeinSys, backend.VeinBackendSys } {
+        let sample = desktop.Window.new_wayland(1u64, 2u64)
+        sample.fullscreen = true
+        sample.maximized = true
+        sample.minimized = true
+        sample.activated = true
+        let flags_v1 = handlers.ft_wlr_state_flags(sample, 1u32)
+        assert flags_v1.len() == 3u64
+        assert !flags_v1.contains(proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN)
+        let flags_v2 = handlers.ft_wlr_state_flags(sample, 2u32)
+        assert flags_v2.len() == 4u64
+        assert flags_v2.contains(proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN)
+        assert flags_v2.contains(proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MAXIMIZED)
+        assert flags_v2.contains(proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MINIMIZED)
+        assert flags_v2.contains(proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED)
+
+        let disp = wl.Display.create()?
+        let srv_fd: i32 = -1i32
+        let cli_fd: i32 = -1i32
+        assert backend.VeinBackendSys.seat_socketpair_unix(mut srv_fd, mut cli_fd) == 0i32
+        let cid = disp.create_client_fd(srv_fd, wl.CAP_DEFAULT)
+        assert cid != 0u64
+        let mgr1 = VeinSys.wl_resource_create_server(cid, proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1, 1u32)
+        let mgr2 = VeinSys.wl_resource_create_server(cid, proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1, 2u32)
+        assert mgr1 != 0u64
+        assert mgr2 != 0u64
+
+        let space = desktop.Space.new()
+        let w1 = desktop.Window.new_wayland(10u64, 100u64)
+        w1.title = "alpha"
+        w1.app_id = "app.alpha"
+        w1.mapped = true
+        space.map_window(move w1, true)
+
+        let ft = handlers.ForeignToplevelState.new()
+        assert ft.handle_event(ft_test_bind_event(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1, mgr1, cid, 1u32), mut space)
+        assert ft.handle_event(ft_test_bind_event(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1, mgr2, cid, 2u32), mut space)
+        assert ft.handles.len() == 2u64
+        let h1 = ft.handles[0].obj_id
+        let h2 = ft.handles[1].obj_id
+        assert VeinSys.wl_obj_version(h1) == 1u32
+        assert VeinSys.wl_obj_version(h2) == 2u32
+
+        let seq = [
+            proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_SET_MAXIMIZED,
+            proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_SET_MINIMIZED,
+            proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_ACTIVATE,
+            proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_UNSET_MINIMIZED,
+            proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_UNSET_MAXIMIZED,
+        ]
+        for op in seq {
+            assert ft.handle_event(ft_test_req_event(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1, op, h2, cid), mut space)
+        }
+        assert !space.windows[0].maximized
+        assert !space.windows[0].minimized
+        assert space.windows[0].activated
+
+        // v1 handle must ignore set_fullscreen / unset_fullscreen
+        assert ft.handle_event(ft_test_req_event(
+            proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1,
+            proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_SET_FULLSCREEN,
+            h1,
+            cid,
+        ), mut space)
+        assert !space.windows[0].fullscreen
+
+        // v2 handle applies fullscreen and clears it again
+        assert ft.handle_event(ft_test_req_event(
+            proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1,
+            proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_SET_FULLSCREEN,
+            h2,
+            cid,
+        ), mut space)
+        assert space.windows[0].fullscreen
+        disp.flush()
+        let _ = ft_test_read_wire(cli_fd)
+        // v1 handle also receives a state event, but without the fullscreen bit;
+        // specifically the v2 handle's state includes it.
+        ft.notify_window_changed(space.windows[0])
+        disp.flush()
+        let state_wire = ft_test_read_wire(cli_fd)
+        assert ft_test_state_has(state_wire, proto.ENUM_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN)
+
+        assert ft.handle_event(ft_test_req_event(
+            proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1,
+            proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_UNSET_FULLSCREEN,
+            h2,
+            cid,
+        ), mut space)
+        assert !space.windows[0].fullscreen
+
+        VeinSys.wl_client_destroy(cid)
+        backend.VeinBackendSys.seat_fd_close(cli_fd)
+        disp.destroy()
+    }
+}
+
+test "foreign_toplevel close broadcasts and stop/destroy prune managers" {
+    provide { VeinSys, backend.VeinBackendSys } {
+        let disp = wl.Display.create()?
+        let srv_fd: i32 = -1i32
+        let cli_fd: i32 = -1i32
+        assert backend.VeinBackendSys.seat_socketpair_unix(mut srv_fd, mut cli_fd) == 0i32
+        let cid = disp.create_client_fd(srv_fd, wl.CAP_DEFAULT)
+        assert cid != 0u64
+
+        let mgr_a = VeinSys.wl_resource_create_server(cid, proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1, 2u32)
+        let mgr_b = VeinSys.wl_resource_create_server(cid, proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1, 3u32)
+        let ext_mgr = VeinSys.wl_resource_create_server(cid, proto.IFACE_EXT_FOREIGN_TOPLEVEL_LIST_V1, 1u32)
+        assert mgr_a != 0u64
+        assert mgr_b != 0u64
+        assert ext_mgr != 0u64
+
+        let space = desktop.Space.new()
+        let w1 = desktop.Window.new_wayland(10u64, 100u64)
+        w1.title = "alpha"
+        w1.app_id = "app.alpha"
+        w1.mapped = true
+        space.map_window(move w1, true)
+
+        let ft = handlers.ForeignToplevelState.new()
+        assert ft.handle_event(ft_test_bind_event(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1, mgr_a, cid, 2u32), mut space)
+        assert ft.handle_event(ft_test_bind_event(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1, mgr_b, cid, 3u32), mut space)
+        assert ft.handle_event(ft_test_bind_event(proto.IFACE_EXT_FOREIGN_TOPLEVEL_LIST_V1, ext_mgr, cid, 1u32), mut space)
+        assert ft.wlr_managers.len() == 2u64
+        assert ft.ext_lists.len() == 1u64
+        assert ft.handles.len() == 3u64
+        disp.flush()
+        let _ = ft_test_read_wire(cli_fd)
+
+        // CLOSE from one handle broadcasts closed to every handle tracking wid.
+        let h_a = ft.handles[0].obj_id
+        assert ft.handle_event(ft_test_req_event(
+            proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1,
+            proto.REQ_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_CLOSE,
+            h_a,
+            cid,
+        ), mut space)
+        assert space.windows.len() == 0u64
+        disp.flush()
+        let close_wire = ft_test_read_wire(cli_fd)
+        assert ft_test_wire_count(close_wire, proto.EV_ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_CLOSED) == 2u64
+
+        // STOP on wlr manager removes it from wlr_managers and manager_clients, emitting finished.
+        assert ft.handle_event(ft_test_req_event(
+            proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1,
+            proto.REQ_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1_STOP,
+            mgr_a,
+            cid,
+        ), mut space)
+        assert ft.wlr_managers.len() == 1u64
+        assert ft.wlr_managers[0] == mgr_b
+        assert (ft.manager_clients.get_cloned(mgr_a) ?? 0u64) == 0u64
+        assert (ft.manager_clients.get_cloned(mgr_b) ?? 0u64) == cid
+        disp.flush()
+        let stop_wire = ft_test_read_wire(cli_fd)
+        assert ft_test_wire_count(stop_wire, proto.EV_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1_FINISHED) == 1u64
+
+        // ext list STOP and another ext list DESTROY also drop manager_clients entries.
+        assert ft.handle_event(ft_test_req_event(
+            proto.IFACE_EXT_FOREIGN_TOPLEVEL_LIST_V1,
+            proto.REQ_EXT_FOREIGN_TOPLEVEL_LIST_V1_STOP,
+            ext_mgr,
+            cid,
+        ), mut space)
+        assert ft.ext_lists.len() == 0u64
+        assert (ft.manager_clients.get_cloned(ext_mgr) ?? 0u64) == 0u64
+
+        let ext_mgr2 = VeinSys.wl_resource_create_server(cid, proto.IFACE_EXT_FOREIGN_TOPLEVEL_LIST_V1, 1u32)
+        assert ext_mgr2 != 0u64
+        assert ft.handle_event(ft_test_bind_event(proto.IFACE_EXT_FOREIGN_TOPLEVEL_LIST_V1, ext_mgr2, cid, 1u32), mut space)
+        assert (ft.manager_clients.get_cloned(ext_mgr2) ?? 0u64) == cid
+        assert ft.handle_event(ft_test_req_event(
+            proto.IFACE_EXT_FOREIGN_TOPLEVEL_LIST_V1,
+            proto.REQ_EXT_FOREIGN_TOPLEVEL_LIST_V1_DESTROY,
+            ext_mgr2,
+            cid,
+        ), mut space)
+        assert ft.ext_lists.len() == 0u64
+        assert (ft.manager_clients.get_cloned(ext_mgr2) ?? 0u64) == 0u64
+
+        VeinSys.wl_client_destroy(cid)
+        backend.VeinBackendSys.seat_fd_close(cli_fd)
+        disp.destroy()
+    }
+}
+
+test "foreign_toplevel client disconnect prunes owned handles and managers" {
+    provide { VeinSys, backend.VeinBackendSys } {
+        let disp = wl.Display.create()?
+        let srv1: i32 = -1i32
+        let cli1: i32 = -1i32
+        let srv2: i32 = -1i32
+        let cli2: i32 = -1i32
+        assert backend.VeinBackendSys.seat_socketpair_unix(mut srv1, mut cli1) == 0i32
+        assert backend.VeinBackendSys.seat_socketpair_unix(mut srv2, mut cli2) == 0i32
+        let cid1 = disp.create_client_fd(srv1, wl.CAP_DEFAULT)
+        let cid2 = disp.create_client_fd(srv2, wl.CAP_DEFAULT)
+        assert cid1 != 0u64
+        assert cid2 != 0u64
+
+        let mgr1 = VeinSys.wl_resource_create_server(cid1, proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1, 2u32)
+        let ext1 = VeinSys.wl_resource_create_server(cid1, proto.IFACE_EXT_FOREIGN_TOPLEVEL_LIST_V1, 1u32)
+        let mgr2 = VeinSys.wl_resource_create_server(cid2, proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1, 2u32)
+        assert mgr1 != 0u64
+        assert ext1 != 0u64
+        assert mgr2 != 0u64
+
+        let space = desktop.Space.new()
+        let w1 = desktop.Window.new_wayland(10u64, 100u64)
+        w1.title = "alpha"
+        w1.app_id = "app.alpha"
+        w1.mapped = true
+        space.map_window(move w1, true)
+
+        let ft = handlers.ForeignToplevelState.new()
+        assert ft.handle_event(ft_test_bind_event(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1, mgr1, cid1, 2u32), mut space)
+        assert ft.handle_event(ft_test_bind_event(proto.IFACE_EXT_FOREIGN_TOPLEVEL_LIST_V1, ext1, cid1, 1u32), mut space)
+        assert ft.handle_event(ft_test_bind_event(proto.IFACE_ZWLR_FOREIGN_TOPLEVEL_MANAGER_V1, mgr2, cid2, 2u32), mut space)
+        assert ft.wlr_managers.len() == 2u64
+        assert ft.ext_lists.len() == 1u64
+        assert ft.handles.len() == 3u64
+
+        let disc = wl.RawEvent.zero()
+        disc.kind = wl.EV_CLIENT_DISCONNECT
+        disc.client_id = cid1
+        let dev = wl.WlEvent { raw: disc, payload: [] }
+        assert !ft.handle_event(dev, mut space)
+
+        // cid1 managers, their manager_clients entries, and their handles are pruned.
+        assert ft.wlr_managers.len() == 1u64
+        assert ft.wlr_managers[0] == mgr2
+        assert ft.ext_lists.len() == 0u64
+        assert (ft.manager_clients.get_cloned(mgr1) ?? 0u64) == 0u64
+        assert (ft.manager_clients.get_cloned(ext1) ?? 0u64) == 0u64
+        assert (ft.manager_clients.get_cloned(mgr2) ?? 0u64) == cid2
+        assert ft.handles.len() == 1u64
+        assert ft.handles[0].client_id == cid2
+        assert ft.handles[0].window_id == 10u64
+
+        VeinSys.wl_client_destroy(cid1)
+        VeinSys.wl_client_destroy(cid2)
+        backend.VeinBackendSys.seat_fd_close(cli1)
+        backend.VeinBackendSys.seat_fd_close(cli2)
+        disp.destroy()
+    }
+}

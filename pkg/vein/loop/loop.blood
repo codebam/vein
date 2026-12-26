@@ -47,6 +47,7 @@ pub const TOKEN_TIMER: u64 = 0xFFFF_FFFF_FFFF_0001u64
 pub const TOKEN_SIGNAL: u64 = 0xFFFF_FFFF_FFFF_0002u64
 pub const TOKEN_WAKE: u64 = 0xFFFF_FFFF_FFFF_0003u64
 
+@derive(Copy)
 pub struct EventLoop {
     pub epfd: i32
     pub timer_fd: i32
@@ -193,7 +194,7 @@ pub fn EventLoop.poll(l: EventLoop, timeout_ms: i32) -> Vec<LoopEvent> needs { V
     if n < 0i32 {
         fail LoopError.SyscallFailed { op: "epoll_wait", errno_neg: n }
     }
-    let count = std.num.max(n.to_i64(), 0i64).to_u64()
+    let count = std.num.min(std.num.max(n.to_i64(), 0i64).to_u64(), 64u64)
     let out: Vec<LoopEvent> = []
     for i in 0..count {
         let r = raw_buf[i]

@@ -1,0 +1,343 @@
+namespace vein
+
+test "window set_geometry syncs bbox until set_bbox overrides" {
+    let w = desktop.Window.new_wayland(1u64, 100u64)
+    // bbox starts synced with geometry and no custom bbox is set.
+    w.set_geometry(10i32, 20i32, 100i32, 50i32)
+    assert w.geometry.x == 10i32
+    assert w.geometry.y == 20i32
+    assert w.geometry.width == 100i32
+    assert w.geometry.height == 50i32
+    assert w.bbox.x == 10i32
+    assert w.bbox.y == 20i32
+    assert w.bbox.width == 100i32
+    assert w.bbox.height == 50i32
+    assert !w.has_custom_bbox
+
+    // set_geometry keeps bbox in sync while no custom bbox has been set.
+    w.set_geometry(30i32, 40i32, 200i32, 150i32)
+    assert w.geometry.x == 30i32
+    assert w.geometry.y == 40i32
+    assert w.geometry.width == 200i32
+    assert w.geometry.height == 150i32
+    assert w.bbox.x == 30i32
+    assert w.bbox.y == 40i32
+    assert w.bbox.width == 200i32
+    assert w.bbox.height == 150i32
+    assert !w.has_custom_bbox
+
+    // set_bbox updates only the bbox and marks it custom.
+    w.set_bbox(desktop.Rect.new(0i32, 0i32, 10i32, 10i32))
+    assert w.bbox.x == 0i32
+    assert w.bbox.y == 0i32
+    assert w.bbox.width == 10i32
+    assert w.bbox.height == 10i32
+    assert w.geometry.x == 30i32
+    assert w.geometry.y == 40i32
+    assert w.geometry.width == 200i32
+    assert w.geometry.height == 150i32
+    assert w.has_custom_bbox
+
+    // Once a custom bbox is set, set_geometry leaves bbox untouched.
+    w.set_geometry(50i32, 60i32, 300i32, 250i32)
+    assert w.geometry.x == 50i32
+    assert w.geometry.y == 60i32
+    assert w.geometry.width == 300i32
+    assert w.geometry.height == 250i32
+    assert w.bbox.x == 0i32
+    assert w.bbox.y == 0i32
+    assert w.bbox.width == 10i32
+    assert w.bbox.height == 10i32
+
+    // contains_point requires mapped and prefers a non-empty bbox over geometry.
+    assert !w.contains_point(5i32, 5i32)
+    w.mapped = true
+    assert w.contains_point(5i32, 5i32)
+    assert !w.contains_point(100i32, 100i32)
+
+    // A zero-area bbox falls back to geometry.
+    w.set_bbox(desktop.Rect.new(0i32, 0i32, 0i32, 0i32))
+    assert w.contains_point(100i32, 100i32)
+    assert !w.contains_point(5i32, 5i32)
+
+    // X11 constructor initializes geometry and bbox together without a custom bbox.
+    let xw = desktop.Window.new_x11(2u64, 0x1234u32, 7i32, 8i32, 90i32, 70i32)
+    assert xw.geometry.x == 7i32 && xw.geometry.y == 8i32
+    assert xw.bbox.x == 7i32 && xw.bbox.y == 8i32
+    assert xw.bbox.width == 90i32 && xw.bbox.height == 70i32
+    assert !xw.has_custom_bbox
+    xw.set_geometry(1i32, 2i32, 3i32, 4i32)
+    assert xw.bbox.x == 1i32 && xw.bbox.y == 2i32
+    assert xw.bbox.width == 3i32 && xw.bbox.height == 4i32
+}
+
+test "space raise unmap and remove update active window and minimized windows are unhittable" {
+    let space = desktop.Space.new()
+    let w1 = desktop.Window.new_wayland(1u64, 101u64)
+    w1.set_geometry(0i32, 0i32, 200i32, 200i32)
+    space.map_window(move w1, false)
+    assert space.active_window_id == 0u64
+    assert space.windows[0].mapped
+
+    let w2 = desktop.Window.new_wayland(2u64, 102u64)
+    w2.set_geometry(300i32, 300i32, 200i32, 200i32)
+    space.map_window(move w2, true)
+    assert space.active_window_id == 2u64
+    assert space.windows.len() == 2u64
+    assert space.windows[0].id == 1u64
+    assert space.windows[1].id == 2u64
+    assert !space.windows[0].activated
+    assert space.windows[1].activated
+
+    // Raise moves the window to the top of the z-order (end of Vec).
+    space.raise_window(1u64)
+    assert space.active_window_id == 1u64
+    assert space.windows[0].id == 2u64
+    assert space.windows[1].id == 1u64
+    assert !space.windows[0].activated
+    assert space.windows[1].activated
+
+    assert space.element_under(50i32, 50i32) is .Some(desktop.HitElement.WindowSurf { window_id: 1u64, surface_id: 101u64, local_x: 50i32, local_y: 50i32 })
+    assert space.element_under(350i32, 350i32) is .Some(desktop.HitElement.WindowSurf { window_id: 2u64, surface_id: 102u64, local_x: 50i32, local_y: 50i32 })
+
+    // Minimized window is excluded from hit-testing even while mapped.
+    space.windows[1].minimized = true
+    assert space.element_under(50i32, 50i32) is .None
+    assert space.element_under(350i32, 350i32) is .Some(desktop.HitElement.WindowSurf { window_id: 2u64, surface_id: 102u64, .. })
+
+    // Unmapping clears mapped/activated and active id.
+    space.windows[1].minimized = false
+    space.unmap_window(1u64)
+    assert space.active_window_id == 0u64
+    assert !space.windows[1].mapped
+    assert !space.windows[1].activated
+    assert space.element_under(50i32, 50i32) is .None
+
+    // Re-mapping an existing window replaces it and raises it.
+    let w1_again = desktop.Window.new_wayland(1u64, 101u64)
+    w1_again.set_geometry(0i32, 0i32, 200i32, 200i32)
+    space.map_window(move w1_again, true)
+    assert space.windows.len() == 2u64
+    assert space.active_window_id == 1u64
+    assert space.windows[1].id == 1u64
+    assert space.windows[1].mapped
+    assert space.windows[1].activated
+
+    // Removing a non-active window keeps the active id.
+    space.remove_window(2u64)
+    assert space.windows.len() == 1u64
+    assert space.active_window_id == 1u64
+
+    // Removing the active window clears the active id.
+    space.remove_window(1u64)
+    assert space.windows.len() == 0u64
+    assert space.active_window_id == 0u64
+}
+
+test "element_under priority popup overlay top window bottom background" {
+    let space = desktop.Space.new()
+    let out = desktop.Output.new(1u64, "DP-1", "Test", "Monitor", "001", 600i32, 340i32, 800i32, 600i32, 60000i32)
+    space.add_output(move out)
+
+    let layer_rect = desktop.Rect.new(0i32, 0i32, 800i32, 600i32)
+
+    let bg = desktop.LayerSurface.new(10u64, 100u64, 1u64, .Background, "bg")
+    bg.anchor = desktop.Anchor.new(desktop.ANCHOR_ALL)
+    bg.configured_rect = layer_rect
+    bg.mapped = true
+    space.layer_maps[0].upsert(move bg)
+
+    let bottom = desktop.LayerSurface.new(11u64, 101u64, 1u64, .Bottom, "bottom")
+    bottom.anchor = desktop.Anchor.new(desktop.ANCHOR_ALL)
+    bottom.configured_rect = layer_rect
+    bottom.mapped = true
+    space.layer_maps[0].upsert(move bottom)
+
+    let top = desktop.LayerSurface.new(12u64, 102u64, 1u64, .Top, "top")
+    top.anchor = desktop.Anchor.new(desktop.ANCHOR_ALL)
+    top.configured_rect = layer_rect
+    top.mapped = true
+    space.layer_maps[0].upsert(move top)
+
+    let overlay = desktop.LayerSurface.new(13u64, 103u64, 1u64, .Overlay, "overlay")
+    overlay.anchor = desktop.Anchor.new(desktop.ANCHOR_ALL)
+    overlay.configured_rect = layer_rect
+    overlay.mapped = true
+    space.layer_maps[0].upsert(move overlay)
+
+    let win = desktop.Window.new_wayland(20u64, 200u64)
+    win.set_geometry(0i32, 0i32, 800i32, 600i32)
+    space.map_window(move win, true)
+
+    space.popups.add(desktop.Popup {
+        id: 30u64,
+        surface_id: 300u64,
+        parent_surface_id: 200u64,
+        positioner: desktop.PositionerState.new(),
+        geometry: layer_rect,
+        grabbed: false,
+        grab_serial: 0u32,
+        mapped: true,
+    })
+
+    // Popup beats everything.
+    assert space.element_under(100i32, 100i32) is .Some(desktop.HitElement.PopupSurf { popup_id: 30u64, surface_id: 300u64, local_x: 100i32, local_y: 100i32 })
+    space.popups.popups[0].mapped = false
+
+    // Overlay beats Top, Window, Bottom, Background.
+    assert space.element_under(100i32, 100i32) is .Some(desktop.HitElement.LayerSurf { layer_id: 13u64, surface_id: 103u64, local_x: 100i32, local_y: 100i32 })
+    space.layer_maps[0].layers[3].mapped = false
+
+    // Top beats Window, Bottom, Background.
+    assert space.element_under(100i32, 100i32) is .Some(desktop.HitElement.LayerSurf { layer_id: 12u64, surface_id: 102u64, local_x: 100i32, local_y: 100i32 })
+    space.layer_maps[0].layers[2].mapped = false
+
+    // Window beats Bottom and Background.
+    assert space.element_under(100i32, 100i32) is .Some(desktop.HitElement.WindowSurf { window_id: 20u64, surface_id: 200u64, local_x: 100i32, local_y: 100i32 })
+    space.unmap_window(20u64)
+
+    // Bottom beats Background.
+    assert space.element_under(100i32, 100i32) is .Some(desktop.HitElement.LayerSurf { layer_id: 11u64, surface_id: 101u64, local_x: 100i32, local_y: 100i32 })
+    space.layer_maps[0].layers[1].mapped = false
+
+    // Background is last.
+    assert space.element_under(100i32, 100i32) is .Some(desktop.HitElement.LayerSurf { layer_id: 10u64, surface_id: 100u64, local_x: 100i32, local_y: 100i32 })
+    space.layer_maps[0].layers[0].mapped = false
+    assert space.element_under(100i32, 100i32) is .None
+}
+
+test "popup manager topmost_grabbed returns highest grabbed popup" {
+    let pm = desktop.PopupManager.new()
+    let geom = desktop.Rect.new(0i32, 0i32, 20i32, 20i32)
+    assert pm.topmost_grabbed().is_none()
+
+    pm.add(desktop.Popup {
+        id: 1u64,
+        surface_id: 11u64,
+        parent_surface_id: 0u64,
+        positioner: desktop.PositionerState.new(),
+        geometry: geom,
+        grabbed: false,
+        grab_serial: 0u32,
+        mapped: true,
+    })
+    pm.add(desktop.Popup {
+        id: 2u64,
+        surface_id: 12u64,
+        parent_surface_id: 0u64,
+        positioner: desktop.PositionerState.new(),
+        geometry: geom,
+        grabbed: true,
+        grab_serial: 100u32,
+        mapped: true,
+    })
+    pm.add(desktop.Popup {
+        id: 3u64,
+        surface_id: 13u64,
+        parent_surface_id: 0u64,
+        positioner: desktop.PositionerState.new(),
+        geometry: geom,
+        grabbed: true,
+        grab_serial: 101u32,
+        mapped: true,
+    })
+    pm.add(desktop.Popup {
+        id: 4u64,
+        surface_id: 14u64,
+        parent_surface_id: 0u64,
+        positioner: desktop.PositionerState.new(),
+        geometry: geom,
+        grabbed: false,
+        grab_serial: 0u32,
+        mapped: true,
+    })
+
+    // Higher-index grabbed popup wins even when not topmost overall.
+    assert pm.topmost_grabbed() is .Some(3u64)
+    pm.popups[2].grabbed = false
+    assert pm.topmost_grabbed() is .Some(2u64)
+    pm.popups[1].grabbed = false
+    assert pm.topmost_grabbed().is_none()
+
+    // Removal compacts storage and preserved grabbed flag still resolves.
+    pm.popups[2].grabbed = true
+    pm.remove(2u64)
+    assert pm.popups.len() == 3u64
+    assert pm.topmost_grabbed() is .Some(3u64)
+    pm.remove(3u64)
+    assert pm.topmost_grabbed().is_none()
+}
+
+test "positioner unconstrain applies FLIP_X SLIDE_Y and RESIZE_Y clamping" {
+    let work = desktop.Rect.new(0i32, 0i32, 800i32, 600i32)
+
+    // FLIP_X: right-anchored popup overflowing right edge flips left.
+    let flip = desktop.PositionerState.new()
+    flip.width = 200i32
+    flip.height = 100i32
+    flip.anchor_rect = desktop.Rect.new(700i32, 500i32, 150i32, 50i32)
+    flip.anchor = proto.ENUM_XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT
+    flip.gravity = proto.ENUM_XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT
+    flip.constraint_adjustment = proto.ENUM_XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X
+    let fr = flip.unconstrain(work)
+    assert fr.x == 500i32
+    assert fr.y == 550i32
+    assert fr.width == 200i32
+    assert fr.height == 100i32
+
+    // SLIDE_Y: bottom overflow slides upward preserving height.
+    let slide_bottom = desktop.PositionerState.new()
+    slide_bottom.width = 200i32
+    slide_bottom.height = 100i32
+    slide_bottom.anchor_rect = desktop.Rect.new(100i32, 550i32, 50i32, 50i32)
+    slide_bottom.anchor = proto.ENUM_XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT
+    slide_bottom.gravity = proto.ENUM_XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT
+    slide_bottom.constraint_adjustment = proto.ENUM_XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y
+    let sb = slide_bottom.unconstrain(work)
+    assert sb.x == 150i32
+    assert sb.y == 500i32
+    assert sb.width == 200i32
+    assert sb.height == 100i32
+
+    // SLIDE_Y: top overflow slides downward to the work area top.
+    let slide_top = desktop.PositionerState.new()
+    slide_top.width = 200i32
+    slide_top.height = 100i32
+    slide_top.anchor_rect = desktop.Rect.new(100i32, -100i32, 50i32, 50i32)
+    slide_top.anchor = proto.ENUM_XDG_POSITIONER_ANCHOR_TOP_RIGHT
+    slide_top.gravity = proto.ENUM_XDG_POSITIONER_GRAVITY_TOP_RIGHT
+    slide_top.constraint_adjustment = proto.ENUM_XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y
+    let st = slide_top.unconstrain(work)
+    assert st.x == 150i32
+    assert st.y == 0i32
+    assert st.width == 200i32
+    assert st.height == 100i32
+
+    // RESIZE_Y: bottom overflow clamps height to remaining work area.
+    let resize_bottom = desktop.PositionerState.new()
+    resize_bottom.width = 200i32
+    resize_bottom.height = 800i32
+    resize_bottom.anchor_rect = desktop.Rect.new(300i32, 100i32, 10i32, 10i32)
+    resize_bottom.anchor = proto.ENUM_XDG_POSITIONER_ANCHOR_TOP_RIGHT
+    resize_bottom.gravity = proto.ENUM_XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT
+    resize_bottom.constraint_adjustment = proto.ENUM_XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_RESIZE_Y
+    let rb = resize_bottom.unconstrain(work)
+    assert rb.x == 310i32
+    assert rb.y == 100i32
+    assert rb.width == 200i32
+    assert rb.height == 500i32
+
+    // RESIZE_Y: top overflow shifts origin to work.y and trims height.
+    let resize_top = desktop.PositionerState.new()
+    resize_top.width = 200i32
+    resize_top.height = 800i32
+    resize_top.anchor_rect = desktop.Rect.new(300i32, -500i32, 10i32, 10i32)
+    resize_top.anchor = proto.ENUM_XDG_POSITIONER_ANCHOR_TOP_RIGHT
+    resize_top.gravity = proto.ENUM_XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT
+    resize_top.constraint_adjustment = proto.ENUM_XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_RESIZE_Y
+    let rt = resize_top.unconstrain(work)
+    assert rt.x == 310i32
+    assert rt.y == 0i32
+    assert rt.width == 200i32
+    assert rt.height == 300i32
+}

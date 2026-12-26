@@ -1,0 +1,590 @@
+namespace vein
+
+priv struct SecCtxTestClient {
+    cid: u64
+    cli_fd: i32
+    mgr_obj: u64
+}
+
+priv fn sc_test_client_new(disp: wl.Display, cap_mask: u32) -> SecCtxTestClient needs { VeinSys, vein.loop.VeinLoopSys } {
+    let srv_fd: i32 = -1i32
+    let cli_fd: i32 = -1i32
+    assert vein.loop.VeinLoopSys.test_socketpair(mut srv_fd, mut cli_fd) == 0i32
+    let cid = disp.create_client_fd(srv_fd, cap_mask)
+    assert cid != 0u64
+    let mgr_obj = wl.create_server_resource(cid, proto.IFACE_WP_SECURITY_CONTEXT_MANAGER_V1, 1u32)
+    assert mgr_obj != 0u64
+    SecCtxTestClient { cid: cid, cli_fd: cli_fd, mgr_obj: mgr_obj }
+}
+
+priv fn sc_test_client_drop(c: SecCtxTestClient) needs { VeinSys, vein.loop.VeinLoopSys } {
+    vein.loop.VeinLoopSys.close_fd(c.cli_fd)
+    vein.wl.destroy_resource(c.mgr_obj)
+}
+
+priv fn sc_fd_open(fd: i32) -> bool needs { std.os.Libc } {
+    if fd < 0i32 { return false }
+    let ok: bool = try {
+        let _ = std.os.Libc.fcntl(fd, std.os.F_GETFL, 0)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+    ok
+}
+
+priv fn sc_pair(mut fd0: i32, mut fd1: i32) needs { vein.loop.VeinLoopSys } {
+    assert vein.loop.VeinLoopSys.test_socketpair(mut fd0, mut fd1) == 0i32
+}
+
+priv fn sc_close_fd(fd: i32) needs { vein.loop.VeinLoopSys } {
+    if fd >= 0i32 {
+        vein.loop.VeinLoopSys.close_fd(fd)
+    }
+}
+
+priv fn sc_read_u32_le(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1u64].to_u32() << 8u32)
+        | (buf[off + 2u64].to_u32() << 16u32)
+        | (buf[off + 3u64].to_u32() << 24u32)
+}
+
+// Reads a posted wl_display.error wire event from the client socket after flushing.
+// Returns the 32-bit protocol error code, or -1 if no error event arrived.
+priv fn sc_read_posted_error(disp: wl.Display, cli_fd: i32) -> i32 needs { VeinSys, std.os.Libc } {
+    disp.flush()
+    std.os.fcntl_nonblocking(cli_fd, true) ?? ()
+    let buf: Vec<u8> = std.Vec.filled(1024u64, 0u8)
+    let n: i64 = try {
+        std.os.Libc.read(cli_fd, mut buf.slice_mut(0u64, 1024u64))?
+    } catch {
+        std.os.Errno { .. } => 0i64,
+    }
+    if n < 16i64 { return -1i32 }
+    let obj_id = sc_read_u32_le(buf.view_of(), 0u64)
+    let hdr = sc_read_u32_le(buf.view_of(), 4u64)
+    let opcode = hdr & 0xFFFFu32
+    if obj_id != 1u32 || opcode != 0u32 { return -1i32 }
+    sc_read_u32_le(buf.view_of(), 12u64).to_i32()
+}
+
+priv fn sc_create_listener_ev(client_id: u64, mgr_obj: u64, new_obj: u64, lfd: i32, cfd: i32) -> wl.WlEvent {
+    let raw = wl.RawEvent.zero()
+    raw.kind = wl.EV_REQUEST
+    raw.iface_idx = proto.IFACE_WP_SECURITY_CONTEXT_MANAGER_V1
+    raw.opcode = proto.REQ_WP_SECURITY_CONTEXT_MANAGER_V1_CREATE_LISTENER
+    raw.client_id = client_id
+    raw.obj_id = mgr_obj
+    raw.new_obj_id = new_obj
+    raw.arg_count = 3u32
+    raw.args[1] = wl.RawArg.fd(lfd)
+    raw.args[2] = wl.RawArg.fd(cfd)
+    wl.WlEvent { raw: raw, payload: [] }
+}
+
+priv fn sc_ctx_ev(client_id: u64, ctx_obj: u64, opcode: u32, s: str, has_str: bool) -> wl.WlEvent {
+    let raw = wl.RawEvent.zero()
+    raw.kind = wl.EV_REQUEST
+    raw.iface_idx = proto.IFACE_WP_SECURITY_CONTEXT_V1
+    raw.opcode = opcode
+    raw.client_id = client_id
+    raw.obj_id = ctx_obj
+    let payload: Vec<u8> = []
+    if has_str {
+        for i in 0..s.len() {
+            payload.push(s.byte(i))
+        }
+        raw.arg_count = 1u32
+        raw.args[0].kind = wl.ARG_STR
+        raw.args[0].offset = 0u32
+        raw.args[0].len = s.len().to_u32()
+    }
+    wl.WlEvent { raw: raw, payload: payload }
+}
+
+priv fn sc_disconnect_ev(client_id: u64) -> wl.WlEvent {
+    let raw = wl.RawEvent.zero()
+    raw.kind = wl.EV_CLIENT_DISCONNECT
+    raw.client_id = client_id
+    wl.WlEvent { raw: raw, payload: [] }
+}
+
+priv fn sc_obj_destroy_ev(client_id: u64, obj_id: u64) -> wl.WlEvent {
+    let raw = wl.RawEvent.zero()
+    raw.kind = wl.EV_OBJ_DESTROY
+    raw.iface_idx = proto.IFACE_WP_SECURITY_CONTEXT_V1
+    raw.client_id = client_id
+    raw.obj_id = obj_id
+    wl.WlEvent { raw: raw, payload: [] }
+}
+
+priv fn sc_open_ctx(c: SecCtxTestClient) -> u64 needs { VeinSys } {
+    let ctx_obj = wl.create_server_resource(c.cid, proto.IFACE_WP_SECURITY_CONTEXT_V1, 1u32)
+    assert ctx_obj != 0u64
+    ctx_obj
+}
+
+test "security_context tag_accepted_client sets CAP_SANDBOXED bitmask" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+        let c1 = sc_test_client_new(disp, wl.CAP_DEFAULT | wl.CAP_XWAYLAND)
+        let .Some(c0) = vein.wl.client_creds(c1.cid) else {
+            assert false
+            return
+        }
+        assert c0.cap_mask == (wl.CAP_DEFAULT | wl.CAP_XWAYLAND)
+        handlers.SecurityContextState.tag_accepted_client(c1.cid)
+        let .Some(c1c) = vein.wl.client_creds(c1.cid) else {
+            assert false
+            return
+        }
+        assert (c1c.cap_mask & wl.CAP_SANDBOXED) != 0u32
+        assert (c1c.cap_mask & wl.CAP_XWAYLAND) != 0u32
+        assert (c1c.cap_mask & wl.CAP_DEFAULT) != 0u32
+        assert c1c.cap_mask == (wl.CAP_DEFAULT | wl.CAP_XWAYLAND | wl.CAP_SANDBOXED)
+
+        let c2 = sc_test_client_new(disp, 0u32)
+        handlers.SecurityContextState.tag_accepted_client(c2.cid)
+        let .Some(c2c) = vein.wl.client_creds(c2.cid) else {
+            assert false
+            return
+        }
+        assert c2c.cap_mask == wl.CAP_SANDBOXED
+
+        sc_test_client_drop(c1)
+        sc_test_client_drop(c2)
+        disp.destroy()
+    }
+}
+
+test "security_context CREATE_LISTENER rejects nested and closes fds" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        // Case 1: sandboxed client with two valid distinct fds -> ERROR_NESTED, both closed
+        let disp = wl.Display.create()?
+        let c1 = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        handlers.SecurityContextState.tag_accepted_client(c1.cid)
+
+        let lfd0: i32 = 0i32
+        let lfd1: i32 = 0i32
+        let cfd0: i32 = 0i32
+        let cfd1: i32 = 0i32
+        sc_pair(mut lfd0, mut lfd1)
+        sc_pair(mut cfd0, mut cfd1)
+
+        let s1 = handlers.SecurityContextState.new()
+        assert s1.handle_event(sc_create_listener_ev(c1.cid, c1.mgr_obj, 0u64, lfd0, cfd0))
+        assert s1.listeners.len() == 0u64
+        assert !sc_fd_open(lfd0) && !sc_fd_open(cfd0)
+        assert sc_fd_open(lfd1) && sc_fd_open(cfd1)
+        assert sc_read_posted_error(disp, c1.cli_fd) == proto.ENUM_WP_SECURITY_CONTEXT_MANAGER_V1_ERROR_NESTED.to_i32()
+        sc_close_fd(lfd1)
+        sc_close_fd(cfd1)
+        sc_test_client_drop(c1)
+
+        // Case 2: sandboxed client with negative lfd and valid cfd -> cfd still closed
+        let c2 = sc_test_client_new(disp, wl.CAP_SANDBOXED | wl.CAP_DEFAULT)
+        let gfd0: i32 = 0i32
+        let gfd1: i32 = 0i32
+        sc_pair(mut gfd0, mut gfd1)
+        assert s1.handle_event(sc_create_listener_ev(c2.cid, c2.mgr_obj, 0u64, -1i32, gfd0))
+        assert s1.listeners.len() == 0u64
+        assert !sc_fd_open(gfd0) && sc_fd_open(gfd1)
+        assert sc_read_posted_error(disp, c2.cli_fd) == proto.ENUM_WP_SECURITY_CONTEXT_MANAGER_V1_ERROR_NESTED.to_i32()
+        sc_close_fd(gfd1)
+        sc_test_client_drop(c2)
+        disp.destroy()
+    }
+}
+
+test "security_context CREATE_LISTENER rejects negative and equal fds and closes them once" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+        let want_err = proto.ENUM_WP_SECURITY_CONTEXT_MANAGER_V1_ERROR_INVALID_LISTEN_FD.to_i32()
+
+        // 1. Negative lfd, valid cfd -> INVALID_LISTEN_FD and closes cfd
+        let ca = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        let sa = handlers.SecurityContextState.new()
+        let a0: i32 = 0i32
+        let a1: i32 = 0i32
+        sc_pair(mut a0, mut a1)
+        assert sa.handle_event(sc_create_listener_ev(ca.cid, ca.mgr_obj, 0u64, -1i32, a0))
+        assert !sc_fd_open(a0) && sc_fd_open(a1)
+        assert sa.listeners.len() == 0u64
+        assert sc_read_posted_error(disp, ca.cli_fd) == want_err
+        sc_close_fd(a1)
+        sc_test_client_drop(ca)
+
+        // 2. Valid lfd, negative cfd -> closes lfd
+        let cb = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        let sb = handlers.SecurityContextState.new()
+        let b0: i32 = 0i32
+        let b1: i32 = 0i32
+        sc_pair(mut b0, mut b1)
+        assert sb.handle_event(sc_create_listener_ev(cb.cid, cb.mgr_obj, 0u64, b0, -1i32))
+        assert !sc_fd_open(b0) && sc_fd_open(b1)
+        assert sb.listeners.len() == 0u64
+        assert sc_read_posted_error(disp, cb.cli_fd) == want_err
+        sc_close_fd(b1)
+        sc_test_client_drop(cb)
+
+        // 3. Both negative -> rejected cleanly, nothing closed/corrupted
+        let cc = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        let sc_c = handlers.SecurityContextState.new()
+        assert sc_c.handle_event(sc_create_listener_ev(cc.cid, cc.mgr_obj, 0u64, -5i32, -9i32))
+        assert sc_c.listeners.len() == 0u64
+        assert sc_read_posted_error(disp, cc.cli_fd) == want_err
+        sc_test_client_drop(cc)
+
+        // 4. lfd == cfd -> INVALID_LISTEN_FD and closed once (without touching unrelated fds)
+        let cd = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        let sd = handlers.SecurityContextState.new()
+        let e0: i32 = 0i32
+        let e1: i32 = 0i32
+        sc_pair(mut e0, mut e1)
+        assert sd.handle_event(sc_create_listener_ev(cd.cid, cd.mgr_obj, 0u64, e0, e0))
+        assert sd.listeners.len() == 0u64
+        assert !sc_fd_open(e0) && sc_fd_open(e1)
+        assert sc_read_posted_error(disp, cd.cli_fd) == want_err
+
+        let f0: i32 = 0i32
+        let f1: i32 = 0i32
+        sc_pair(mut f0, mut f1)
+        assert sc_fd_open(f0) && sc_fd_open(f1)
+        sc_close_fd(f0)
+        sc_close_fd(f1)
+        sc_close_fd(e1)
+        sc_test_client_drop(cd)
+        disp.destroy()
+    }
+}
+
+test "security_context destroy and EV_OBJ_DESTROY close uncommitted fds only" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+        let c = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        let s = handlers.SecurityContextState.new()
+
+        // Uncommitted REQ_DESTROY closes both fds and prunes s.listeners
+        let l1: i32 = 0i32
+        let l1p: i32 = 0i32
+        let c1: i32 = 0i32
+        let c1p: i32 = 0i32
+        sc_pair(mut l1, mut l1p)
+        sc_pair(mut c1, mut c1p)
+        let ctx1 = sc_open_ctx(c)
+        assert s.handle_event(sc_create_listener_ev(c.cid, c.mgr_obj, ctx1, l1, c1))
+        assert s.listeners.len() == 1u64
+        assert sc_fd_open(l1) && sc_fd_open(c1)
+        assert s.handle_event(sc_ctx_ev(c.cid, ctx1, proto.REQ_WP_SECURITY_CONTEXT_V1_DESTROY, "", false))
+        assert s.listeners.len() == 0u64
+        assert !sc_fd_open(l1) && !sc_fd_open(c1)
+        // A trailing EV_OBJ_DESTROY for the same obj_id must not close anything else
+        assert !s.handle_event(sc_obj_destroy_ev(c.cid, ctx1))
+        assert s.listeners.len() == 0u64
+        sc_close_fd(l1p)
+        sc_close_fd(c1p)
+        vein.wl.destroy_resource(ctx1)
+
+        // Committed context: DESTROY and EV_OBJ_DESTROY do not close its fds
+        let l2: i32 = 0i32
+        let l2p: i32 = 0i32
+        let c2: i32 = 0i32
+        let c2p: i32 = 0i32
+        sc_pair(mut l2, mut l2p)
+        sc_pair(mut c2, mut c2p)
+        let ctx2 = sc_open_ctx(c)
+        assert s.handle_event(sc_create_listener_ev(c.cid, c.mgr_obj, ctx2, l2, c2))
+        assert s.handle_event(sc_ctx_ev(c.cid, ctx2, proto.REQ_WP_SECURITY_CONTEXT_V1_SET_SANDBOX_ENGINE, "org.flatpak", true))
+        assert s.handle_event(sc_ctx_ev(c.cid, ctx2, proto.REQ_WP_SECURITY_CONTEXT_V1_COMMIT, "", false))
+        assert s.listeners[0].committed
+        assert sc_read_posted_error(disp, c.cli_fd) == -1i32
+
+        assert s.handle_event(sc_ctx_ev(c.cid, ctx2, proto.REQ_WP_SECURITY_CONTEXT_V1_DESTROY, "", false))
+        assert s.listeners.len() == 0u64
+        assert sc_fd_open(l2) && sc_fd_open(c2)
+        assert !s.handle_event(sc_obj_destroy_ev(c.cid, ctx2))
+        assert sc_fd_open(l2) && sc_fd_open(c2)
+        sc_close_fd(l2)
+        sc_close_fd(c2)
+        sc_close_fd(l2p)
+        sc_close_fd(c2p)
+        vein.wl.destroy_resource(ctx2)
+
+        // Uncommitted EV_OBJ_DESTROY (e.g. direct resource teardown) closes fds
+        let l3: i32 = 0i32
+        let l3p: i32 = 0i32
+        let c3: i32 = 0i32
+        let c3p: i32 = 0i32
+        sc_pair(mut l3, mut l3p)
+        sc_pair(mut c3, mut c3p)
+        let ctx3 = sc_open_ctx(c)
+        assert s.handle_event(sc_create_listener_ev(c.cid, c.mgr_obj, ctx3, l3, c3))
+        assert s.listeners.len() == 1u64
+        assert !s.handle_event(sc_obj_destroy_ev(c.cid, ctx3))
+        assert s.listeners.len() == 0u64
+        assert !sc_fd_open(l3) && !sc_fd_open(c3)
+        sc_close_fd(l3p)
+        sc_close_fd(c3p)
+        vein.wl.destroy_resource(ctx3)
+
+        sc_test_client_drop(c)
+        disp.destroy()
+    }
+}
+
+test "security_context COMMIT metadata validation and already_set/already_used errors" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+        let want_meta = proto.ENUM_WP_SECURITY_CONTEXT_V1_ERROR_INVALID_METADATA.to_i32()
+        let want_set = proto.ENUM_WP_SECURITY_CONTEXT_V1_ERROR_ALREADY_SET.to_i32()
+        let want_used = proto.ENUM_WP_SECURITY_CONTEXT_V1_ERROR_ALREADY_USED.to_i32()
+
+        // 1. Commit without sandbox_engine -> INVALID_METADATA, stays uncommitted
+        let c1 = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        let s1 = handlers.SecurityContextState.new()
+        let l1: i32 = 0i32
+        let l1p: i32 = 0i32
+        let f1: i32 = 0i32
+        let f1p: i32 = 0i32
+        sc_pair(mut l1, mut l1p)
+        sc_pair(mut f1, mut f1p)
+        let ctx1 = sc_open_ctx(c1)
+        assert s1.handle_event(sc_create_listener_ev(c1.cid, c1.mgr_obj, ctx1, l1, f1))
+        assert s1.handle_event(sc_ctx_ev(c1.cid, ctx1, proto.REQ_WP_SECURITY_CONTEXT_V1_COMMIT, "", false))
+        assert !s1.listeners[0].committed
+        assert sc_read_posted_error(disp, c1.cli_fd) == want_meta
+        assert sc_fd_open(l1) && sc_fd_open(f1)
+        sc_close_fd(l1)
+        sc_close_fd(f1)
+        sc_close_fd(l1p)
+        sc_close_fd(f1p)
+        vein.wl.destroy_resource(ctx1)
+        sc_test_client_drop(c1)
+
+        // 2. Empty sandbox_engine string -> INVALID_METADATA
+        let c2 = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        let s2b = handlers.SecurityContextState.new()
+        let ctx2 = sc_open_ctx(c2)
+        s2b.listeners.push(handlers.SecurityContextListener {
+            obj_id: ctx2,
+            client_id: c2.cid,
+            listen_fd: -1i32,
+            close_fd: -1i32,
+            sandbox_engine: "",
+            app_id: "",
+            instance_id: "",
+            has_engine: false,
+            has_app_id: false,
+            has_instance_id: false,
+            committed: false,
+        })
+        assert s2b.handle_event(sc_ctx_ev(c2.cid, ctx2, proto.REQ_WP_SECURITY_CONTEXT_V1_SET_SANDBOX_ENGINE, "", true))
+        assert s2b.handle_event(sc_ctx_ev(c2.cid, ctx2, proto.REQ_WP_SECURITY_CONTEXT_V1_COMMIT, "", false))
+        assert !s2b.listeners[0].committed
+        assert sc_read_posted_error(disp, c2.cli_fd) == want_meta
+        vein.wl.destroy_resource(ctx2)
+        sc_test_client_drop(c2)
+
+        // 3. Empty app_id when set -> INVALID_METADATA; already_set for all 3 setters
+        let c3 = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        let s3 = handlers.SecurityContextState.new()
+        let ctx3 = sc_open_ctx(c3)
+        s3.listeners.push(handlers.SecurityContextListener {
+            obj_id: ctx3,
+            client_id: c3.cid,
+            listen_fd: -1i32,
+            close_fd: -1i32,
+            sandbox_engine: "",
+            app_id: "",
+            instance_id: "",
+            has_engine: false,
+            has_app_id: false,
+            has_instance_id: false,
+            committed: false,
+        })
+        assert s3.handle_event(sc_ctx_ev(c3.cid, ctx3, proto.REQ_WP_SECURITY_CONTEXT_V1_SET_SANDBOX_ENGINE, "org.flatpak", true))
+        assert s3.handle_event(sc_ctx_ev(c3.cid, ctx3, proto.REQ_WP_SECURITY_CONTEXT_V1_SET_APP_ID, "", true))
+        assert s3.handle_event(sc_ctx_ev(c3.cid, ctx3, proto.REQ_WP_SECURITY_CONTEXT_V1_COMMIT, "", false))
+        assert !s3.listeners[0].committed
+        assert sc_read_posted_error(disp, c3.cli_fd) == want_meta
+        vein.wl.destroy_resource(ctx3)
+        sc_test_client_drop(c3)
+
+        // Separate client for already_set errors (one client error state per client)
+        let c4 = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        let s4 = handlers.SecurityContextState.new()
+        let ctx4 = sc_open_ctx(c4)
+        s4.listeners.push(handlers.SecurityContextListener {
+            obj_id: ctx4,
+            client_id: c4.cid,
+            listen_fd: -1i32,
+            close_fd: -1i32,
+            sandbox_engine: "",
+            app_id: "",
+            instance_id: "",
+            has_engine: false,
+            has_app_id: false,
+            has_instance_id: false,
+            committed: false,
+        })
+        assert s4.handle_event(sc_ctx_ev(c4.cid, ctx4, proto.REQ_WP_SECURITY_CONTEXT_V1_SET_SANDBOX_ENGINE, "org.flatpak", true))
+        assert s4.handle_event(sc_ctx_ev(c4.cid, ctx4, proto.REQ_WP_SECURITY_CONTEXT_V1_SET_SANDBOX_ENGINE, "org.flatpak", true))
+        assert sc_read_posted_error(disp, c4.cli_fd) == want_set
+        vein.wl.destroy_resource(ctx4)
+        sc_test_client_drop(c4)
+
+        let c5 = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        let s5 = handlers.SecurityContextState.new()
+        let ctx5 = sc_open_ctx(c5)
+        s5.listeners.push(handlers.SecurityContextListener {
+            obj_id: ctx5, client_id: c5.cid, listen_fd: -1i32, close_fd: -1i32,
+            sandbox_engine: "", app_id: "", instance_id: "",
+            has_engine: false, has_app_id: true, has_instance_id: true, committed: false,
+        })
+        assert s5.handle_event(sc_ctx_ev(c5.cid, ctx5, proto.REQ_WP_SECURITY_CONTEXT_V1_SET_APP_ID, "again", true))
+        assert sc_read_posted_error(disp, c5.cli_fd) == want_set
+        vein.wl.destroy_resource(ctx5)
+        sc_test_client_drop(c5)
+
+        let c6 = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        let s6 = handlers.SecurityContextState.new()
+        let ctx6 = sc_open_ctx(c6)
+        s6.listeners.push(handlers.SecurityContextListener {
+            obj_id: ctx6, client_id: c6.cid, listen_fd: -1i32, close_fd: -1i32,
+            sandbox_engine: "", app_id: "", instance_id: "",
+            has_engine: true, has_app_id: true, has_instance_id: false, committed: false,
+        })
+        // Empty instance_id also invalid
+        s6.listeners[0].instance_id = ""
+        s6.listeners[0].sandbox_engine = "org.flatpak"
+        assert s6.handle_event(sc_ctx_ev(c6.cid, ctx6, proto.REQ_WP_SECURITY_CONTEXT_V1_COMMIT, "", false))
+        assert !s6.listeners[0].committed
+        assert sc_read_posted_error(disp, c6.cli_fd) == want_meta
+        vein.wl.destroy_resource(ctx6)
+        sc_test_client_drop(c6)
+
+        let c7 = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        let s7 = handlers.SecurityContextState.new()
+        let ctx7 = sc_open_ctx(c7)
+        s7.listeners.push(handlers.SecurityContextListener {
+            obj_id: ctx7, client_id: c7.cid, listen_fd: -1i32, close_fd: -1i32,
+            sandbox_engine: "", app_id: "", instance_id: "",
+            has_engine: false, has_app_id: false, has_instance_id: true, committed: false,
+        })
+        assert s7.handle_event(sc_ctx_ev(c7.cid, ctx7, proto.REQ_WP_SECURITY_CONTEXT_V1_SET_INSTANCE_ID, "again", true))
+        assert sc_read_posted_error(disp, c7.cli_fd) == want_set
+        vein.wl.destroy_resource(ctx7)
+        sc_test_client_drop(c7)
+
+        // 4. Valid commit succeeds, then further requests/commit -> ALREADY_USED
+        let c8 = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        let s8 = handlers.SecurityContextState.new()
+        let ctx8 = sc_open_ctx(c8)
+        s8.listeners.push(handlers.SecurityContextListener {
+            obj_id: ctx8, client_id: c8.cid, listen_fd: -1i32, close_fd: -1i32,
+            sandbox_engine: "", app_id: "", instance_id: "",
+            has_engine: false, has_app_id: false, has_instance_id: false, committed: false,
+        })
+        assert s8.handle_event(sc_ctx_ev(c8.cid, ctx8, proto.REQ_WP_SECURITY_CONTEXT_V1_SET_SANDBOX_ENGINE, "org.flatpak", true))
+        assert s8.handle_event(sc_ctx_ev(c8.cid, ctx8, proto.REQ_WP_SECURITY_CONTEXT_V1_SET_APP_ID, "org.example.App", true))
+        assert s8.handle_event(sc_ctx_ev(c8.cid, ctx8, proto.REQ_WP_SECURITY_CONTEXT_V1_COMMIT, "", false))
+        assert s8.listeners[0].committed
+        assert sc_read_posted_error(disp, c8.cli_fd) == -1i32
+        vein.wl.destroy_resource(ctx8)
+        sc_test_client_drop(c8)
+
+        let c9 = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        let s9 = handlers.SecurityContextState.new()
+        let ctx9 = sc_open_ctx(c9)
+        s9.listeners.push(handlers.SecurityContextListener {
+            obj_id: ctx9, client_id: c9.cid, listen_fd: -1i32, close_fd: -1i32,
+            sandbox_engine: "org.flatpak", app_id: "org.example.App", instance_id: "",
+            has_engine: true, has_app_id: true, has_instance_id: false, committed: true,
+        })
+        assert s9.handle_event(sc_ctx_ev(c9.cid, ctx9, proto.REQ_WP_SECURITY_CONTEXT_V1_SET_APP_ID, "again", true))
+        assert sc_read_posted_error(disp, c9.cli_fd) == want_used
+        vein.wl.destroy_resource(ctx9)
+        sc_test_client_drop(c9)
+
+        let c10 = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        let s10 = handlers.SecurityContextState.new()
+        let ctx10 = sc_open_ctx(c10)
+        s10.listeners.push(handlers.SecurityContextListener {
+            obj_id: ctx10, client_id: c10.cid, listen_fd: -1i32, close_fd: -1i32,
+            sandbox_engine: "org.flatpak", app_id: "", instance_id: "",
+            has_engine: true, has_app_id: false, has_instance_id: false, committed: true,
+        })
+        assert s10.handle_event(sc_ctx_ev(c10.cid, ctx10, proto.REQ_WP_SECURITY_CONTEXT_V1_COMMIT, "", false))
+        assert sc_read_posted_error(disp, c10.cli_fd) == want_used
+        vein.wl.destroy_resource(ctx10)
+        sc_test_client_drop(c10)
+
+        disp.destroy()
+    }
+}
+
+test "security_context EV_CLIENT_DISCONNECT prunes listeners and closes uncommitted fds" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+        let ca = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        let cb = sc_test_client_new(disp, wl.CAP_DEFAULT)
+        let s = handlers.SecurityContextState.new()
+
+        // Client A: one uncommitted, one committed
+        let a_lfd: i32 = 0i32
+        let a_lfd_p: i32 = 0i32
+        let a_cfd: i32 = 0i32
+        let a_cfd_p: i32 = 0i32
+        sc_pair(mut a_lfd, mut a_lfd_p)
+        sc_pair(mut a_cfd, mut a_cfd_p)
+        assert s.handle_event(sc_create_listener_ev(ca.cid, ca.mgr_obj, 2001u64, a_lfd, a_cfd))
+
+        let ac_lfd: i32 = 0i32
+        let ac_lfd_p: i32 = 0i32
+        let ac_cfd: i32 = 0i32
+        let ac_cfd_p: i32 = 0i32
+        sc_pair(mut ac_lfd, mut ac_lfd_p)
+        sc_pair(mut ac_cfd, mut ac_cfd_p)
+        assert s.handle_event(sc_create_listener_ev(ca.cid, ca.mgr_obj, 2002u64, ac_lfd, ac_cfd))
+        assert s.handle_event(sc_ctx_ev(ca.cid, 2002u64, proto.REQ_WP_SECURITY_CONTEXT_V1_SET_SANDBOX_ENGINE, "org.flatpak", true))
+        assert s.handle_event(sc_ctx_ev(ca.cid, 2002u64, proto.REQ_WP_SECURITY_CONTEXT_V1_COMMIT, "", false))
+        assert s.listeners.len() == 2u64
+
+        // Client B: one uncommitted
+        let b_lfd: i32 = 0i32
+        let b_lfd_p: i32 = 0i32
+        let b_cfd: i32 = 0i32
+        let b_cfd_p: i32 = 0i32
+        sc_pair(mut b_lfd, mut b_lfd_p)
+        sc_pair(mut b_cfd, mut b_cfd_p)
+        assert s.handle_event(sc_create_listener_ev(cb.cid, cb.mgr_obj, 2003u64, b_lfd, b_cfd))
+        assert s.listeners.len() == 3u64
+
+        // Disconnect client A: prunes only A's listeners, closes only A's uncommitted fds
+        assert !s.handle_event(sc_disconnect_ev(ca.cid))
+        assert s.listeners.len() == 1u64
+        assert s.listeners[0].obj_id == 2003u64
+        assert !sc_fd_open(a_lfd) && !sc_fd_open(a_cfd)
+        assert sc_fd_open(ac_lfd) && sc_fd_open(ac_cfd)
+        assert sc_fd_open(b_lfd) && sc_fd_open(b_cfd)
+
+        // Disconnect client B
+        assert !s.handle_event(sc_disconnect_ev(cb.cid))
+        assert s.listeners.len() == 0u64
+        assert !sc_fd_open(b_lfd) && !sc_fd_open(b_cfd)
+
+        sc_close_fd(a_lfd_p)
+        sc_close_fd(a_cfd_p)
+        sc_close_fd(ac_lfd)
+        sc_close_fd(ac_cfd)
+        sc_close_fd(ac_lfd_p)
+        sc_close_fd(ac_cfd_p)
+        sc_close_fd(b_lfd_p)
+        sc_close_fd(b_cfd_p)
+
+        sc_test_client_drop(ca)
+        sc_test_client_drop(cb)
+        disp.destroy()
+    }
+}

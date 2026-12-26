@@ -1,13 +1,47 @@
 namespace vein.scanner
 
-priv fn push_sig_for_msg(mut out: str, msg: Message) -> u64 {
+// Escape a string for embedding inside a C double-quoted literal.
+priv fn escape_c_string(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34u8 {
+            out.push("\\\"")
+        } else if b == 92u8 {
+            out.push("\\\\")
+        } else if b == 10u8 {
+            out.push("\\n")
+        } else if b == 13u8 {
+            out.push("\\r")
+        } else if b == 9u8 {
+            out.push("\\t")
+        } else if b < 32u8 || b >= 127u8 {
+            // Fixed-width 3-digit octal avoids hex-escape run-on in C.
+            out.push("\\")
+            out.push_byte(48u8 + b / 64u8)
+            out.push_byte(48u8 + (b / 8u8) % 8u8)
+            out.push_byte(48u8 + b % 8u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out
+}
+
+priv fn push_sig_for_msg(mut out: str, msg: Message) -> u64 fails { ScanError } {
     let type_count: u64 = 0u64
     if msg.since > 1u32 {
         out.push("${msg.since}")
     }
-    for a in msg.args {
-        if a.allow_null && (a.kind is .Str || a.kind is .Object) {
-            out.push("?")
+    for ai in 0..msg.args.len() {
+        let a = msg.args[ai]
+        if a.allow_null {
+            if a.kind is .Array {
+                fail ScanError.InvalidProtocol { msg: "allow-null on array arg is unsupported: ${msg.name}.${a.name}" }
+            }
+            if a.kind is .Str || a.kind is .Object {
+                out.push("?")
+            }
         }
         match a.kind {
             .Int => { out.push("i"); type_count += 1u64 },
@@ -20,6 +54,9 @@ priv fn push_sig_for_msg(mut out: str, msg: Message) -> u64 {
                     out.push("n")
                     type_count += 1u64
                 } else {
+                    if ai + 1u64 < msg.args.len() {
+                        fail ScanError.InvalidProtocol { msg: "untyped new_id arg must be last to avoid signature slot mismatch: ${msg.name}.${a.name}" }
+                    }
                     out.push("sun")
                     type_count += 3u64
                 }
@@ -31,12 +68,16 @@ priv fn push_sig_for_msg(mut out: str, msg: Message) -> u64 {
     type_count
 }
 
-priv fn push_types_entries(mut out: str, msg: Message, known: Map<str, u64>) {
+priv fn push_types_entries(mut out: str, msg: Message, known: Map<str, u64>) fails { ScanError } {
     for a in msg.args {
         match a.kind {
             .Object => {
-                if a.iface is .Some(ifn) && known.contains_str(ifn) {
-                    out.push("    &vein_iface_${ifn},\n")
+                if a.iface is .Some(ifn) {
+                    if known.contains_str(ifn) {
+                        out.push("    &vein_iface_${ifn},\n")
+                    } else {
+                        fail ScanError.InvalidProtocol { msg: "unknown interface reference $ifn in message ${msg.name}" }
+                    }
                 } else {
                     out.push("    NULL,\n")
                 }
@@ -46,7 +87,7 @@ priv fn push_types_entries(mut out: str, msg: Message, known: Map<str, u64>) {
                     if known.contains_str(ifn) {
                         out.push("    &vein_iface_${ifn},\n")
                     } else {
-                        out.push("    NULL,\n")
+                        fail ScanError.InvalidProtocol { msg: "unknown new_id interface reference $ifn in message ${msg.name}" }
                     }
                 } else {
                     out.push("    NULL, NULL, NULL,\n")
@@ -85,7 +126,7 @@ pub fn emit_c_header(ifaces: [Interface]) -> str {
     out
 }
 
-pub fn emit_c_source(ifaces: [Interface]) -> str {
+pub fn emit_c_source(ifaces: [Interface]) -> str fails { ScanError } {
     let known: Map<str, u64> = Map.new()
     for i in 0..ifaces.len() {
         known.insert(ifaces[i].name.clone(), i)
@@ -109,22 +150,32 @@ pub fn emit_c_source(ifaces: [Interface]) -> str {
         let req_meta_entries: str = ""
         for r in iface.requests {
             let sig: str = ""
-            let nslots = push_sig_for_msg(mut sig, r)
+            let nslots = push_sig_for_msg(mut sig, r)?
             let offset = total_slots
-            push_types_entries(mut types_buf, r, known)
+            push_types_entries(mut types_buf, r, known)?
             total_slots += nslots
-            req_entries.push("    { \"${r.name}\", \"${sig}\", vein_types_${iface.name} + ${offset} },\n")
+            req_entries.push("    { \"${escape_c_string(r.name)}\", \"${escape_c_string(sig)}\", vein_types_${iface.name} + ${offset} },\n")
 
             let is_destr: u64 = if r.is_destructor { 1u64 } else { 0u64 }
             let nid_idx: i64 = -1i64
             let nid_iface: i64 = -1i64
             let is_bind: u64 = 0u64
+            let nid_count: u64 = 0u64
             for ai in 0..r.args.len() {
                 if r.args[ai].kind is .NewId {
+                    nid_count += 1u64
+                    if nid_count > 1u64 {
+                        fail ScanError.InvalidProtocol { msg: "request has multiple new_id args: ${iface.name}.${r.name}" }
+                    }
+                    if ai > 127u64 {
+                        fail ScanError.InvalidProtocol { msg: "new_id arg index exceeds int8_t max 127 in ${iface.name}.${r.name}" }
+                    }
                     nid_idx = ai.to_i64()
                     if r.args[ai].iface is .Some(ifn) {
                         if known.get_cloned(ifn) is .Some(idx_v) {
                             nid_iface = idx_v.to_i64()
+                        } else {
+                            fail ScanError.InvalidProtocol { msg: "unknown new_id interface reference $ifn in ${iface.name}.${r.name}" }
                         }
                     } else {
                         is_bind = 1u64
@@ -138,14 +189,14 @@ pub fn emit_c_source(ifaces: [Interface]) -> str {
         let ev_entries: str = ""
         for ev in iface.events {
             let sig: str = ""
-            let nslots = push_sig_for_msg(mut sig, ev)
+            let nslots = push_sig_for_msg(mut sig, ev)?
             let offset = total_slots
-            push_types_entries(mut types_buf, ev, known)
+            push_types_entries(mut types_buf, ev, known)?
             total_slots += nslots
-            ev_entries.push("    { \"${ev.name}\", \"${sig}\", vein_types_${iface.name} + ${offset} },\n")
+            ev_entries.push("    { \"${escape_c_string(ev.name)}\", \"${escape_c_string(sig)}\", vein_types_${iface.name} + ${offset} },\n")
         }
 
-        out.push("static const struct wl_interface * const vein_types_${iface.name}[] = {\n")
+        out.push("static const struct wl_interface *vein_types_${iface.name}[] = {\n")
         if total_slots == 0u64 {
             out.push("    NULL,\n")
         } else {
@@ -164,7 +215,7 @@ pub fn emit_c_source(ifaces: [Interface]) -> str {
         let req_ptr = if iface.requests.len() > 0u64 { "vein_reqs_${iface.name}" } else { "NULL" }
         let ev_ptr = if iface.events.len() > 0u64 { "vein_evs_${iface.name}" } else { "NULL" }
         out.push("static const struct wl_interface vein_iface_${iface.name} = {\n")
-        out.push("    \"${iface.name}\", ${iface.version}, ${iface.requests.len()}, ${req_ptr}, ${iface.events.len()}, ${ev_ptr},\n")
+        out.push("    \"${escape_c_string(iface.name)}\", ${iface.version}, ${iface.requests.len()}, ${req_ptr}, ${iface.events.len()}, ${ev_ptr},\n")
         out.push("};\n\n")
     }
 

@@ -1,5 +1,14 @@
 namespace vein.render
 
+@derive(Copy, Eq, Show)
+pub struct VkScanoutTarget {
+    pub target_id: u64
+    pub dmabuf_fd: i32
+    pub stride: u32
+    pub modifier: u64
+}
+
+@derive(Copy)
 pub struct VulkanRenderer {
     pub handle: u64
 }
@@ -33,7 +42,7 @@ pub fn VulkanRenderer.device_name(r: VulkanRenderer) -> str needs { VeinRenderSy
     let buf: Vec<u8> = std.Vec.filled(256u64, 0u8)
     let n = VeinRenderSys.vk_device_name(r.handle, mut buf.slice_mut(0u64, 256u64), std.ffi.CSize.from_u64(256u64))
     if n <= 0i32 { return "" }
-    let len = std.num.max(n.to_i64(), 0i64).to_u64()
+    let len = std.num.min(std.num.max(n.to_i64(), 0i64).to_u64(), 256u64)
     std.text.from_utf8_slice(buf.view_of()[0..len]) ?? ""
 }
 
@@ -45,8 +54,38 @@ pub fn VulkanRenderer.create_target(r: VulkanRenderer, width: i32, height: i32, 
     t
 }
 
+pub fn VulkanRenderer.create_scanout_target(r: VulkanRenderer, drm_fd: i32, width: i32, height: i32, fourcc: u32) -> VkScanoutTarget needs { VeinRenderSys } fails { RenderError } {
+    let fd: i32 = -1i32
+    let stride: u32 = 0u32
+    let modifier: u64 = DRM_MOD_INVALID
+    let t = VeinRenderSys.vk_create_scanout_target(r.handle, drm_fd, width, height, fourcc, mut fd, mut stride, mut modifier)
+    if t == 0u64 {
+        fail RenderError.TargetFailed { msg: "vein_vk_create_scanout_target failed" }
+    }
+    VkScanoutTarget { target_id: t, dmabuf_fd: fd, stride, modifier }
+}
+
 pub fn VulkanRenderer.destroy_target(r: VulkanRenderer, target_id: u64) needs { VeinRenderSys } {
     VeinRenderSys.vk_destroy_target(r.handle, target_id)
+}
+
+pub fn VulkanRenderer.query_dmabuf_formats(r: VulkanRenderer, max_pairs: u32) -> Vec<GlesDmabufFormat> needs { VeinRenderSys } {
+    if max_pairs == 0u32 { return [] }
+    let cap: u64 = max_pairs.to_u64()
+    let fourccs: Vec<u32> = std.Vec.filled(cap, 0u32)
+    let mods: Vec<u64> = std.Vec.filled(cap, DRM_MOD_INVALID)
+    let n = VeinRenderSys.vk_query_dmabuf_formats(
+        r.handle,
+        mut fourccs.slice_mut(0u64, cap),
+        mut mods.slice_mut(0u64, cap),
+        max_pairs,
+    )
+    let count = std.num.max(n.to_i64(), 0i64).to_u64()
+    let out: Vec<GlesDmabufFormat> = []
+    for i in 0..count {
+        out.push(GlesDmabufFormat { fourcc: fourccs[i], modifier: mods[i] })
+    }
+    out
 }
 
 pub fn VulkanRenderer.upload_shm(r: VulkanRenderer, pixels: [u8], width: u32, height: u32, stride: u32, fourcc: u32) -> TextureId needs { VeinRenderSys } fails { RenderError } {
@@ -58,6 +97,14 @@ pub fn VulkanRenderer.upload_shm(r: VulkanRenderer, pixels: [u8], width: u32, he
 }
 
 pub fn VulkanRenderer.import_dmabuf(r: VulkanRenderer, desc: DmabufDesc) -> TextureId needs { VeinRenderSys } fails { RenderError } {
+    let siting_code: u32 = match desc.ycbcr.siting {
+        .CositedEven => VK_YCBCR_SITING_COSITED_COSITED,
+        .Midpoint => VK_YCBCR_SITING_MIDPOINT_MIDPOINT,
+    }
+    r.import_dmabuf_with_siting(desc, siting_code)?
+}
+
+pub fn VulkanRenderer.import_dmabuf_with_siting(r: VulkanRenderer, desc: DmabufDesc, siting_code: u32) -> TextureId needs { VeinRenderSys } fails { RenderError } {
     let n = std.num.min(desc.fds.len(), 4u64)
     if n == 0u64 {
         fail RenderError.TextureFailed { msg: "empty dmabuf plane list" }
@@ -70,7 +117,7 @@ pub fn VulkanRenderer.import_dmabuf(r: VulkanRenderer, desc: DmabufDesc) -> Text
         num_planes: n.to_u32(),
         ycbcr_matrix: ycbcr.matrix.code(),
         ycbcr_range: ycbcr.range.code(),
-        ycbcr_siting: ycbcr.siting.code(),
+        ycbcr_siting: siting_code,
         _pad: 0u32,
         fds: [-1i32; 4],
         offsets: [0u32; 4],
@@ -138,20 +185,90 @@ pub fn build_vk_push(
 
     let src_tf = src_cd.transfer().code().to_f32()
     let dst_tf = dst_cd.transfer().code().to_f32()
-    let dst_rw = dst_cd.ref_white()
-    let src_rw = src_cd.ref_white()
-    let lum_scale = if dst_rw > 0.0f32 { src_rw / dst_rw } else { 1.0f32 }
+    let src_abs = src_cd.transfer() == .Pq
+    let dst_abs = dst_cd.transfer() == .Pq
+    let raw_src_rw = src_cd.ref_white()
+    let raw_dst_rw = dst_cd.ref_white()
+    let src_rw = if raw_src_rw > 0.0f32 && !raw_src_rw.is_nan() { raw_src_rw } else { 203.0f32 }
+    let dst_rw = if raw_dst_rw > 0.0f32 && !raw_dst_rw.is_nan() { raw_dst_rw } else { 203.0f32 }
+    // Match viewport-vulkan/src/color.rs luminance_scale & tonemap_ratio:
+    // PQ is absolute (1.0 = 10,000 cd/m²); all other curves are relative to reference white.
+    let pq_peak = 10000.0f32
+    let lum_scale = if !src_abs && !dst_abs {
+        src_rw / dst_rw
+    } else if src_abs && dst_abs {
+        1.0f32
+    } else if !src_abs && dst_abs {
+        src_rw / pq_peak
+    } else {
+        pq_peak / dst_rw
+    }
     p.misc = [alpha, src_tf, dst_tf, lum_scale]
 
     let (r0, r1, r2) = primaries_matrix(src_cd.primaries(), dst_cd.primaries())
-    let src_max = src_cd.max_luminance()
-    let dst_max = dst_cd.max_luminance()
-    let tm_ratio = if src_max > 0.0f32 { dst_max / src_max } else { 1.0f32 }
+    let src_peak = if src_abs { pq_peak } else { src_rw }
+    let dst_peak = if dst_abs { pq_peak } else { dst_rw }
+    let tm_ratio = if src_peak > 0.0f32 { dst_peak / src_peak } else { 1.0f32 }
     let opq = if opaque { 1.0f32 } else { 0.0f32 }
     p.csc0 = [r0[0], r0[1], r0[2], opq]
     p.csc1 = [r1[0], r1[1], r1[2], tonemap.code().to_f32()]
     p.csc2 = [r2[0], r2[1], r2[2], tm_ratio]
     p
+}
+
+priv fn radii_nonzero(radii: CornerRadii) -> bool {
+    radii.tl != 0.0f32 || radii.tr != 0.0f32 || radii.br != 0.0f32 || radii.bl != 0.0f32
+}
+
+priv fn vk_scaled_rect(rect: vein.desktop.Rect, dx: i32, dy: i32, sx: f32, sy: f32) -> vein.desktop.Rect {
+    let w = (rect.width.to_f32() * sx + 0.5f32).to_i32()
+    let h = (rect.height.to_f32() * sy + 0.5f32).to_i32()
+    vein.desktop.Rect.new(rect.x + dx, rect.y + dy, w, h)
+}
+
+priv fn vk_clip_rect(dst: vein.desktop.Rect, clip: Option<vein.desktop.Rect>) -> Option<vein.desktop.Rect> {
+    if dst.width <= 0i32 || dst.height <= 0i32 {
+        return .None
+    }
+    match clip {
+        .Some(c) => dst.intersection(c),
+        .None => .Some(dst),
+    }
+}
+
+priv fn vk_clip_dst_and_src(
+    dst: vein.desktop.Rect,
+    src_x: f32,
+    src_y: f32,
+    src_w: f32,
+    src_h: f32,
+    clip: Option<vein.desktop.Rect>,
+) -> Option<(vein.desktop.Rect, f32, f32, f32, f32)> {
+    if dst.width <= 0i32 || dst.height <= 0i32 {
+        return .None
+    }
+    match clip {
+        .None => .Some((dst, src_x, src_y, src_w, src_h)),
+        .Some(c) => {
+            if dst.intersection(c) is .Some(inter) {
+                let dw = dst.width.to_f32()
+                let dh = dst.height.to_f32()
+                let fx0 = (inter.x - dst.x).to_f32() / dw
+                let fy0 = (inter.y - dst.y).to_f32() / dh
+                let fx1 = ((inter.x + inter.width) - dst.x).to_f32() / dw
+                let fy1 = ((inter.y + inter.height) - dst.y).to_f32() / dh
+                .Some((
+                    inter,
+                    src_x + src_w * fx0,
+                    src_y + src_h * fy0,
+                    src_w * (fx1 - fx0),
+                    src_h * (fy1 - fy0),
+                ))
+            } else {
+                .None
+            }
+        }
+    }
 }
 
 priv fn vk_draw_element(
@@ -161,61 +278,125 @@ priv fn vk_draw_element(
     elem: RenderElement,
     dx: i32,
     dy: i32,
+    sx: f32,
+    sy: f32,
+    clip: Option<vein.desktop.Rect>,
 ) needs { VeinRenderSys } fails { RenderError } {
     match elem {
-        .Solid { rect, color, alpha, .. } => {
-            let shifted = vein.desktop.Rect.new(rect.x + dx, rect.y + dy, rect.width, rect.height)
-            let push = build_vk_push(shifted, ctx.width, ctx.height, 0.0f32, 0.0f32, 1.0f32, 1.0f32, color, alpha, false, ctx.output_color, ctx.output_color, .Off)
-            if VeinRenderSys.vk_draw_solid(r.handle, push) != 0i32 {
-                fail RenderError.DrawFailed { msg: "vk_draw_solid failed" }
+        .Solid { rect, color, radii, alpha } => {
+            if radii_nonzero(radii) {
+                fail RenderError.Unsupported { msg: "vulkan rounded solid requires shader support" }
+            }
+            let dst = vk_scaled_rect(rect, dx, dy, sx, sy)
+            if vk_clip_rect(dst, clip) is .Some(clipped) {
+                let push = build_vk_push(clipped, ctx.width, ctx.height, 0.0f32, 0.0f32, 1.0f32, 1.0f32, color, alpha, false, ctx.output_color, ctx.output_color, .Off)
+                if VeinRenderSys.vk_draw_solid(r.handle, push) != 0i32 {
+                    fail RenderError.DrawFailed { msg: "vk_draw_solid failed" }
+                }
             }
         }
-        .Texture { tex, dst, src_x, src_y, src_w, src_h, alpha, opaque, color_desc, .. } => {
-            let shifted = vein.desktop.Rect.new(dst.x + dx, dst.y + dy, dst.width, dst.height)
-            let push = build_vk_push(shifted, ctx.width, ctx.height, src_x, src_y, src_w, src_h, Color4.rgb(1.0f32, 1.0f32, 1.0f32), alpha, opaque, color_desc, ctx.output_color, ctx.tonemap)
-            if VeinRenderSys.vk_draw_texture(r.handle, tex.raw, push) != 0i32 {
-                fail RenderError.DrawFailed { msg: "vk_draw_texture failed" }
+        .Texture { tex, dst, src_x, src_y, src_w, src_h, radii, alpha, transform, opaque, color_desc } => {
+            if transform != 0u32 {
+                fail RenderError.Unsupported { msg: "vulkan texture transform requires shader support" }
+            }
+            if radii_nonzero(radii) {
+                fail RenderError.Unsupported { msg: "vulkan rounded texture requires shader support" }
+            }
+            let dst0 = vk_scaled_rect(dst, dx, dy, sx, sy)
+            if vk_clip_dst_and_src(dst0, src_x, src_y, src_w, src_h, clip) is .Some(cs) {
+                let (clipped, sx0, sy0, sw, sh) = cs
+                let push = build_vk_push(clipped, ctx.width, ctx.height, sx0, sy0, sw, sh, Color4.rgb(1.0f32, 1.0f32, 1.0f32), alpha, opaque, color_desc, ctx.output_color, ctx.tonemap)
+                if VeinRenderSys.vk_draw_texture(r.handle, tex.raw, push) != 0i32 {
+                    fail RenderError.DrawFailed { msg: "vk_draw_texture failed" }
+                }
             }
         }
-        .Blur { rect, alpha, .. } => {
-            let rc = VeinRenderSys.vk_capture_and_blur(
-                r.handle,
-                target_id,
-                (rect.x + dx).to_f32(),
-                (rect.y + dy).to_f32(),
-                rect.width.to_f32(),
-                rect.height.to_f32(),
-                alpha,
-                ctx.width,
-                ctx.height,
-            )
-            if rc != 0i32 {
-                fail RenderError.DrawFailed { msg: "vk_capture_and_blur failed" }
+        .Blur { rect, radii, alpha, .. } => {
+            if radii_nonzero(radii) {
+                fail RenderError.Unsupported { msg: "vulkan rounded blur requires shader support" }
+            }
+            let dst = vk_scaled_rect(rect, dx, dy, sx, sy)
+            if vk_clip_rect(dst, clip) is .Some(c) {
+                let rc = VeinRenderSys.vk_capture_and_blur(
+                    r.handle,
+                    target_id,
+                    c.x.to_f32(),
+                    c.y.to_f32(),
+                    c.width.to_f32(),
+                    c.height.to_f32(),
+                    alpha,
+                    ctx.width,
+                    ctx.height,
+                )
+                if rc != 0i32 {
+                    fail RenderError.DrawFailed { msg: "vk_capture_and_blur failed" }
+                }
             }
         }
         .Memory { pixels, width, height, stride, fourcc, dst, alpha } => {
-            let tex = r.upload_shm(pixels.view_of(), width, height, stride, fourcc)?
-            let shifted = vein.desktop.Rect.new(dst.x + dx, dst.y + dy, dst.width, dst.height)
-            let push = build_vk_push(shifted, ctx.width, ctx.height, 0.0f32, 0.0f32, 1.0f32, 1.0f32, Color4.rgb(1.0f32, 1.0f32, 1.0f32), alpha, fourcc_is_opaque(fourcc), .Srgb, ctx.output_color, ctx.tonemap)
-            let rc = VeinRenderSys.vk_draw_texture(r.handle, tex.raw, push)
-            r.destroy_texture(tex)
-            if rc != 0i32 {
-                fail RenderError.DrawFailed { msg: "vk memory draw failed" }
+            let dst0 = vk_scaled_rect(dst, dx, dy, sx, sy)
+            if vk_clip_dst_and_src(dst0, 0.0f32, 0.0f32, 1.0f32, 1.0f32, clip) is .Some(cs) {
+                let (clipped, sx0, sy0, sw, sh) = cs
+                let tex = r.upload_shm(pixels.view_of(), width, height, stride, fourcc)?
+                let push = build_vk_push(clipped, ctx.width, ctx.height, sx0, sy0, sw, sh, Color4.rgb(1.0f32, 1.0f32, 1.0f32), alpha, fourcc_is_opaque(fourcc), .Srgb, ctx.output_color, ctx.tonemap)
+                let rc = VeinRenderSys.vk_draw_texture(r.handle, tex.raw, push)
+                r.destroy_texture(tex)
+                if rc != 0i32 {
+                    fail RenderError.DrawFailed { msg: "vk memory draw failed" }
+                }
             }
         }
-        .Crop { inner, .. } => {
-            vk_draw_element(r, target_id, ctx, inner, dx, dy)?
+        .Crop { clip: c, inner } => {
+            let inner_clip = vk_scaled_rect(c, dx, dy, sx, sy)
+            let merged_opt: Option<vein.desktop.Rect> = if inner_clip.width <= 0i32 || inner_clip.height <= 0i32 {
+                .None
+            } else {
+                match clip {
+                    .Some(outer) => outer.intersection(inner_clip),
+                    .None => .Some(inner_clip),
+                }
+            }
+            if merged_opt is .Some(merged) {
+                vk_draw_element(r, target_id, ctx, inner, dx, dy, sx, sy, .Some(merged))?
+            }
         }
-        .Rounded { inner, .. } => {
-            vk_draw_element(r, target_id, ctx, inner, dx, dy)?
+        .Rounded { radii, inner } => {
+            if radii_nonzero(radii) {
+                fail RenderError.Unsupported { msg: "vulkan rounded corners require shader support" }
+            }
+            vk_draw_element(r, target_id, ctx, inner, dx, dy, sx, sy, clip)?
         }
-        .Rescale { inner, .. } => {
-            vk_draw_element(r, target_id, ctx, inner, dx, dy)?
+        .Rescale { scale_x, scale_y, inner } => {
+            vk_draw_element(r, target_id, ctx, inner, dx, dy, sx * scale_x, sy * scale_y, clip)?
         }
         .Relocate { dx: ox, dy: oy, inner } => {
-            vk_draw_element(r, target_id, ctx, inner, dx + ox, dy + oy)?
+            vk_draw_element(r, target_id, ctx, inner, dx + ox, dy + oy, sx, sy, clip)?
         }
     }
+}
+
+pub fn VulkanRenderer.render_frame_fast(r: VulkanRenderer, target_id: u64, frame: OutputFrame) needs { VeinRenderSys } fails { RenderError } {
+    let cc = frame.ctx.clear_color
+    if VeinRenderSys.vk_begin_frame(r.handle, target_id, cc.r, cc.g, cc.b, cc.a) != 0i32 {
+        fail RenderError.DrawFailed { msg: "vk_begin_frame failed" }
+    }
+    for elem in frame.elements {
+        vk_draw_element(r, target_id, frame.ctx, elem, 0i32, 0i32, 1.0f32, 1.0f32, .None)?
+    }
+    if VeinRenderSys.vk_end_frame_nosync(r.handle, target_id, -1i32) != 0i32 {
+        fail RenderError.DrawFailed { msg: "vk_end_frame_nosync failed" }
+    }
+}
+
+pub fn VulkanRenderer.update_shm(r: VulkanRenderer, tex_id: u64, pixels: [u8], width: u32, height: u32, stride: u32, fourcc: u32) -> bool needs { VeinRenderSys } {
+    if tex_id == 0u64 || width == 0u32 || height == 0u32 || pixels.len() < stride.to_u64() * height.to_u64() {
+        return false
+    }
+    VeinRenderSys.vk_update_shm(r.handle, tex_id, pixels, width, height, stride, fourcc) == 0i32
+}
+
+pub fn VulkanRenderer.has_lut(r: VulkanRenderer) -> bool needs { VeinRenderSys } {
+    VeinRenderSys.vk_has_lut(r.handle) != 0i32
 }
 
 pub fn VulkanRenderer.render_frame(r: VulkanRenderer, target_id: u64, frame: OutputFrame, wait_sync_fd: i32) -> i32 needs { VeinRenderSys } fails { RenderError } {
@@ -224,7 +405,7 @@ pub fn VulkanRenderer.render_frame(r: VulkanRenderer, target_id: u64, frame: Out
         fail RenderError.DrawFailed { msg: "vk_begin_frame failed" }
     }
     for elem in frame.elements {
-        vk_draw_element(r, target_id, frame.ctx, elem, 0i32, 0i32)?
+        vk_draw_element(r, target_id, frame.ctx, elem, 0i32, 0i32, 1.0f32, 1.0f32, .None)?
     }
     let sig_fd: i32 = -1i32
     if VeinRenderSys.vk_end_frame(r.handle, target_id, wait_sync_fd, mut sig_fd) != 0i32 {
@@ -244,4 +425,15 @@ pub fn VulkanRenderer.read_pixels(r: VulkanRenderer, target_id: u64, x: i32, y: 
         fail RenderError.ReadbackFailed { msg: "vein_vk_read_pixels failed" }
     }
     buf
+}
+
+pub fn VulkanRenderer.read_pixels_bgra_into(r: VulkanRenderer, target_id: u64, x: i32, y: i32, w: i32, h: i32, mut out_bgra: [u8]) -> i32 needs { VeinRenderSys } {
+    if w <= 0i32 || h <= 0i32 {
+        return -1i32
+    }
+    let need = w.to_u64() * h.to_u64() * 4u64
+    if out_bgra.len() < need {
+        return -1i32
+    }
+    VeinRenderSys.vk_read_pixels_bgra(r.handle, target_id, x, y, w, h, mut out_bgra, std.ffi.CSize.from_u64(need))
 }

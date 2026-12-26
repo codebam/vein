@@ -1,0 +1,320 @@
+namespace vein
+
+priv fn color_v3_mk_req(
+    iface_idx: u32,
+    opcode: u32,
+    client_id: u64,
+    obj_id: u64,
+    new_obj_id: u64,
+    version: u32,
+    args: [wl.RawArg],
+) -> wl.WlEvent {
+    let ev = wl.RawEvent.zero()
+    ev.kind = wl.EV_REQUEST
+    ev.iface_idx = iface_idx
+    ev.opcode = opcode
+    ev.client_id = client_id
+    ev.obj_id = obj_id
+    ev.new_obj_id = new_obj_id
+    ev.version = version
+    ev.arg_count = args.len().to_u32()
+    for i in 0..args.len() {
+        ev.args[i] = args[i]
+    }
+    wl.WlEvent { raw: ev, payload: [] }
+}
+
+priv fn color_v3_mk_destroy(iface_idx: u32, obj_id: u64) -> wl.WlEvent {
+    let ev = wl.RawEvent.zero()
+    ev.kind = wl.EV_OBJ_DESTROY
+    ev.iface_idx = iface_idx
+    ev.obj_id = obj_id
+    wl.WlEvent { raw: ev, payload: [] }
+}
+
+test "color v3 policy helpers match artery feature matrix and validation rules" {
+    // Advertised features
+    assert handlers.is_advertised_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_PARAMETRIC)
+    assert handlers.is_advertised_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_SET_LUMINANCES)
+    assert handlers.is_advertised_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_WINDOWS_SCRGB)
+    assert handlers.is_advertised_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_WINDOWS_BT2100)
+    assert !handlers.is_advertised_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_EXTENDED_TARGET_VOLUME)
+
+    // Forbidden features omitted & refused
+    assert handlers.is_forbidden_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_ICC_V2_V4)
+    assert handlers.is_forbidden_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_SET_PRIMARIES)
+    assert handlers.is_forbidden_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_SET_TF_POWER)
+    assert handlers.is_forbidden_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_SET_MASTERING_DISPLAY_PRIMARIES)
+    assert handlers.is_forbidden_feature(proto.ENUM_WP_COLOR_MANAGER_V1_FEATURE_EXTENDED_TARGET_VOLUME)
+
+    // Creator requests refused
+    assert handlers.creator_request_refused(proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_PRIMARIES)
+    assert handlers.creator_request_refused(proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_TF_POWER)
+    assert handlers.creator_request_refused(proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_MASTERING_DISPLAY_PRIMARIES)
+    assert handlers.creator_request_refused(proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_MASTERING_LUMINANCE)
+    assert !handlers.creator_request_refused(proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_LUMINANCES)
+
+    // Matrix policy: only BT.601/BT.709/BT.2020; IDENTITY refused
+    assert !handlers.is_supported_matrix(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_IDENTITY)
+    assert handlers.is_supported_matrix(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_BT601)
+    assert handlers.is_supported_matrix(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_BT709)
+    assert handlers.is_supported_matrix(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_BT2020)
+    assert !handlers.is_supported_matrix(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_FCC)
+    assert !handlers.is_supported_matrix(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_SMPTE240)
+    assert !handlers.is_supported_matrix(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_ICTCP)
+
+    // Alpha mode policy: only premultiplied electrical
+    assert handlers.is_supported_alpha_mode(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ALPHA_MODE_PREMULTIPLIED_ELECTRICAL)
+    assert !handlers.is_supported_alpha_mode(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ALPHA_MODE_PREMULTIPLIED_OPTICAL)
+    assert !handlers.is_supported_alpha_mode(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ALPHA_MODE_STRAIGHT)
+
+    // Chroma location H.273 types 0..3 only
+    assert !handlers.is_supported_chroma_location(0u32)
+    assert handlers.is_supported_chroma_location(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_CHROMA_LOCATION_TYPE_0)
+    assert handlers.is_supported_chroma_location(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_CHROMA_LOCATION_TYPE_3)
+    assert !handlers.is_supported_chroma_location(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_CHROMA_LOCATION_TYPE_4)
+
+    // Transfer functions: GAMMA28 supported, BT1886 dropped, versioned sRGB vs compound_power_2_4
+    assert handlers.is_supported_tf(proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA28, 1u32)
+    assert handlers.is_supported_tf(proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA28, 3u32)
+    assert !handlers.is_supported_tf(proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_BT1886, 3u32)
+    assert handlers.is_supported_tf(proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_SRGB, 1u32)
+    assert !handlers.is_supported_tf(proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_SRGB, 2u32)
+    assert !handlers.is_supported_tf(proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_COMPOUND_POWER_2_4, 1u32)
+    assert handlers.is_supported_tf(proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_COMPOUND_POWER_2_4, 2u32)
+    assert !handlers.is_supported_tf(proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST240, 3u32)
+
+    // Primaries: DCI_P3 dropped
+    assert handlers.is_supported_primaries(proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_SRGB)
+    assert handlers.is_supported_primaries(proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_BT2020)
+    assert handlers.is_supported_primaries(proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_DISPLAY_P3)
+    assert handlers.is_supported_primaries(proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_ADOBE_RGB)
+    assert !handlers.is_supported_primaries(proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_DCI_P3)
+    assert !handlers.is_supported_primaries(proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_PAL_M)
+
+    // Luminances: both max and reference white must exceed minimum; ref_white > max is legal
+    assert handlers.luminances_are_valid(2000u32, 80u32, 80u32)
+    assert handlers.luminances_are_valid(2000u32, 100u32, 203u32)
+    assert handlers.luminances_are_valid(2000u32, 0xffffffffu32, 203u32)
+    assert !handlers.luminances_are_valid(2000u32, 1000u32, 0u32)
+    assert !handlers.luminances_are_valid(2000u32, 0u32, 203u32)
+    assert !handlers.luminances_are_valid(10000u32, 1u32, 80u32)
+    assert !handlers.luminances_are_valid(1000u32, 0u32, 80u32)
+}
+
+test "color v3 parametric creator validation errors and cleanup" {
+    provide { VeinSys } {
+        let cs = handlers.ColorState.new()
+        let mgr: u64 = 10u64
+        let cli: u64 = 1u64
+        let cparams = proto.IFACE_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1
+
+        assert cs.handle_event(color_v3_mk_req(proto.IFACE_WP_COLOR_MANAGER_V1, proto.REQ_WP_COLOR_MANAGER_V1_CREATE_PARAMETRIC_CREATOR, cli, mgr, 200u64, 3u32, []))
+        assert cs.creators.len() == 1u64
+
+        // Unsupported creator features refused with unsupported_feature
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_PRIMARIES, cli, 200u64, 0u64, 3u32, []))
+        assert cs.last_error_code == proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_UNSUPPORTED_FEATURE
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_TF_POWER, cli, 200u64, 0u64, 3u32, []))
+        assert cs.last_error_code == proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_UNSUPPORTED_FEATURE
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_MASTERING_DISPLAY_PRIMARIES, cli, 200u64, 0u64, 3u32, []))
+        assert cs.last_error_code == proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_UNSUPPORTED_FEATURE
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_MASTERING_LUMINANCE, cli, 200u64, 0u64, 3u32, []))
+        assert cs.last_error_code == proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_UNSUPPORTED_FEATURE
+
+        // Invalid transfer functions rejected
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_TF_NAMED, cli, 200u64, 0u64, 3u32, [wl.RawArg.uint(proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_BT1886)]))
+        assert cs.last_error_code == proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_TF
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_TF_NAMED, cli, 200u64, 0u64, 3u32, [wl.RawArg.uint(proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_SRGB)]))
+        assert cs.last_error_code == proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_TF
+        // Valid GAMMA28 then duplicate
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_TF_NAMED, cli, 200u64, 0u64, 3u32, [wl.RawArg.uint(proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA28)]))
+        assert cs.creators[0].has_tf
+        assert cs.creators[0].tf_named == proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA28
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_TF_NAMED, cli, 200u64, 0u64, 3u32, [wl.RawArg.uint(proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA22)]))
+        assert cs.last_error_code == proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_ALREADY_SET
+
+        // Invalid primaries rejected; valid BT2020 then duplicate
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_PRIMARIES_NAMED, cli, 200u64, 0u64, 3u32, [wl.RawArg.uint(proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_DCI_P3)]))
+        assert cs.last_error_code == proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_PRIMARIES_NAMED
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_PRIMARIES_NAMED, cli, 200u64, 0u64, 3u32, [wl.RawArg.uint(proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_PAL_M)]))
+        assert cs.last_error_code == proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_PRIMARIES_NAMED
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_PRIMARIES_NAMED, cli, 200u64, 0u64, 3u32, [wl.RawArg.uint(proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_BT2020)]))
+        assert cs.creators[0].has_primaries
+        assert cs.creators[0].primaries_named == proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_BT2020
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_PRIMARIES_NAMED, cli, 200u64, 0u64, 3u32, [wl.RawArg.uint(proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_SRGB)]))
+        assert cs.last_error_code == proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_ALREADY_SET
+
+        // Luminance edge cases: max_l == 0 and ref_white == 0 rejected
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_LUMINANCES, cli, 200u64, 0u64, 3u32, [wl.RawArg.uint(2000u32), wl.RawArg.uint(0u32), wl.RawArg.uint(203u32)]))
+        assert cs.last_error_code == proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE
+        assert !cs.creators[0].has_luminances
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_LUMINANCES, cli, 200u64, 0u64, 3u32, [wl.RawArg.uint(2000u32), wl.RawArg.uint(1000u32), wl.RawArg.uint(0u32)]))
+        assert cs.last_error_code == proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INVALID_LUMINANCE
+        // ref_white above max is legal
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_LUMINANCES, cli, 200u64, 0u64, 3u32, [wl.RawArg.uint(2000u32), wl.RawArg.uint(100u32), wl.RawArg.uint(203u32)]))
+        assert cs.creators[0].has_luminances
+        assert cs.creators[0].max_lum == 100u32
+        assert cs.creators[0].ref_white == 203u32
+        // Duplicate luminances rejected
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_LUMINANCES, cli, 200u64, 0u64, 3u32, [wl.RawArg.uint(2000u32), wl.RawArg.uint(1000u32), wl.RawArg.uint(203u32)]))
+        assert cs.last_error_code == proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_ALREADY_SET
+
+        // CREATE consumes the creator and removes it from state
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_CREATE, cli, 200u64, 201u64, 3u32, []))
+        assert cs.creators.is_empty()
+        assert cs.descriptions.len() == 1u64
+        assert cs.descriptions[0].obj_id == 201u64
+        assert cs.descriptions[0].kind == .Parametric
+        assert cs.descriptions[0].tf_named == proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA28
+        assert cs.descriptions[0].primaries_named == proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_BT2020
+        assert cs.descriptions[0].min_lum_0001 == 2000u32
+        assert cs.descriptions[0].max_lum == 100u32
+        assert cs.descriptions[0].ref_white == 203u32
+        assert cs.descriptions[0].ready
+
+        // Incomplete creator rejected by CREATE
+        assert cs.handle_event(color_v3_mk_req(proto.IFACE_WP_COLOR_MANAGER_V1, proto.REQ_WP_COLOR_MANAGER_V1_CREATE_PARAMETRIC_CREATOR, cli, mgr, 210u64, 3u32, []))
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_SET_TF_NAMED, cli, 210u64, 0u64, 3u32, [wl.RawArg.uint(proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA22)]))
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_CREATE, cli, 210u64, 211u64, 3u32, []))
+        assert cs.last_error_code == proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_INCOMPLETE_SET
+        assert cs.creators.len() == 1u64
+        assert cs.descriptions.len() == 1u64
+
+        // Already-used creator refused by CREATE
+        cs.creators[0].used = true
+        assert cs.handle_event(color_v3_mk_req(cparams, proto.REQ_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_CREATE, cli, 210u64, 212u64, 3u32, []))
+        assert cs.last_error_code == proto.ENUM_WP_IMAGE_DESCRIPTION_CREATOR_PARAMS_V1_ERROR_ALREADY_SET
+        assert cs.descriptions.len() == 1u64
+
+        // Object destroy event removes creator from state
+        assert cs.handle_event(color_v3_mk_destroy(cparams, 210u64))
+        assert cs.creators.is_empty()
+    }
+}
+
+test "color v3 icc refusal windows no_information and duplicate surface errors" {
+    provide { VeinSys } {
+        let cs = handlers.ColorState.new()
+        let mgr: u64 = 20u64
+        let rmgr: u64 = 21u64
+        let cli: u64 = 2u64
+
+        // ICC creator refused with unsupported_feature
+        assert cs.handle_event(color_v3_mk_req(proto.IFACE_WP_COLOR_MANAGER_V1, proto.REQ_WP_COLOR_MANAGER_V1_CREATE_ICC_CREATOR, cli, mgr, 300u64, 3u32, []))
+        assert cs.last_error_code == proto.ENUM_WP_COLOR_MANAGER_V1_ERROR_UNSUPPORTED_FEATURE
+        assert cs.creators.is_empty()
+        assert cs.descriptions.is_empty()
+
+        // Windows scRGB ready description forbids get_information
+        assert cs.handle_event(color_v3_mk_req(proto.IFACE_WP_COLOR_MANAGER_V1, proto.REQ_WP_COLOR_MANAGER_V1_CREATE_WINDOWS_SCRGB, cli, mgr, 301u64, 3u32, []))
+        assert cs.descriptions.len() == 1u64
+        assert cs.descriptions[0].ready
+        assert cs.handle_event(color_v3_mk_req(proto.IFACE_WP_IMAGE_DESCRIPTION_V1, proto.REQ_WP_IMAGE_DESCRIPTION_V1_GET_INFORMATION, cli, 301u64, 401u64, 3u32, []))
+        assert cs.last_error_code == proto.ENUM_WP_IMAGE_DESCRIPTION_V1_ERROR_NO_INFORMATION
+        assert cs.last_error_count == 2u32
+
+        // Windows BT.2100 ready description forbids get_information
+        assert cs.handle_event(color_v3_mk_req(proto.IFACE_WP_COLOR_MANAGER_V1, proto.REQ_WP_COLOR_MANAGER_V1_CREATE_WINDOWS_BT2100, cli, mgr, 302u64, 3u32, []))
+        assert cs.descriptions.len() == 2u64
+        assert cs.descriptions[1].ready
+        assert cs.handle_event(color_v3_mk_req(proto.IFACE_WP_IMAGE_DESCRIPTION_V1, proto.REQ_WP_IMAGE_DESCRIPTION_V1_GET_INFORMATION, cli, 302u64, 402u64, 3u32, []))
+        assert cs.last_error_code == proto.ENUM_WP_IMAGE_DESCRIPTION_V1_ERROR_NO_INFORMATION
+
+        // Duplicate color management surface for same wl_surface
+        assert cs.handle_event(color_v3_mk_req(proto.IFACE_WP_COLOR_MANAGER_V1, proto.REQ_WP_COLOR_MANAGER_V1_GET_SURFACE, cli, mgr, 500u64, 3u32, [wl.RawArg.empty(), wl.RawArg.obj(600u64)]))
+        assert cs.surfaces.len() == 1u64
+        assert cs.handle_event(color_v3_mk_req(proto.IFACE_WP_COLOR_MANAGER_V1, proto.REQ_WP_COLOR_MANAGER_V1_GET_SURFACE, cli, mgr, 501u64, 3u32, [wl.RawArg.empty(), wl.RawArg.obj(600u64)]))
+        assert cs.last_error_code == proto.ENUM_WP_COLOR_MANAGER_V1_ERROR_SURFACE_EXISTS
+        assert cs.surfaces.len() == 1u64
+        // Destroying allows re-creation for the same surface
+        assert cs.handle_event(color_v3_mk_req(proto.IFACE_WP_COLOR_MANAGEMENT_SURFACE_V1, proto.REQ_WP_COLOR_MANAGEMENT_SURFACE_V1_DESTROY, cli, 500u64, 0u64, 3u32, []))
+        assert cs.surfaces.is_empty()
+        assert cs.handle_event(color_v3_mk_req(proto.IFACE_WP_COLOR_MANAGER_V1, proto.REQ_WP_COLOR_MANAGER_V1_GET_SURFACE, cli, mgr, 502u64, 3u32, [wl.RawArg.empty(), wl.RawArg.obj(600u64)]))
+        assert cs.surfaces.len() == 1u64
+
+        // Duplicate color representation surface for same wl_surface
+        assert cs.handle_event(color_v3_mk_req(proto.IFACE_WP_COLOR_REPRESENTATION_MANAGER_V1, proto.REQ_WP_COLOR_REPRESENTATION_MANAGER_V1_GET_SURFACE, cli, rmgr, 700u64, 1u32, [wl.RawArg.empty(), wl.RawArg.obj(601u64)]))
+        assert cs.repr_surfaces.len() == 1u64
+        assert cs.handle_event(color_v3_mk_req(proto.IFACE_WP_COLOR_REPRESENTATION_MANAGER_V1, proto.REQ_WP_COLOR_REPRESENTATION_MANAGER_V1_GET_SURFACE, cli, rmgr, 701u64, 1u32, [wl.RawArg.empty(), wl.RawArg.obj(601u64)]))
+        assert cs.last_error_code == proto.ENUM_WP_COLOR_REPRESENTATION_MANAGER_V1_ERROR_SURFACE_EXISTS
+        assert cs.repr_surfaces.len() == 1u64
+    }
+}
+
+test "color v3 render intent description alpha mode and commit validation" {
+    provide { VeinSys } {
+        let cs = handlers.ColorState.new()
+        let mgr: u64 = 30u64
+        let rmgr: u64 = 31u64
+        let cli: u64 = 3u64
+        let cm_surf = proto.IFACE_WP_COLOR_MANAGEMENT_SURFACE_V1
+        let repr_surf = proto.IFACE_WP_COLOR_REPRESENTATION_SURFACE_V1
+
+        // Ready Windows scRGB description and management surface
+        assert cs.handle_event(color_v3_mk_req(proto.IFACE_WP_COLOR_MANAGER_V1, proto.REQ_WP_COLOR_MANAGER_V1_CREATE_WINDOWS_SCRGB, cli, mgr, 400u64, 3u32, []))
+        assert cs.handle_event(color_v3_mk_req(proto.IFACE_WP_COLOR_MANAGER_V1, proto.REQ_WP_COLOR_MANAGER_V1_GET_SURFACE, cli, mgr, 701u64, 3u32, [wl.RawArg.empty(), wl.RawArg.obj(700u64)]))
+
+        // Non-perceptual render intent rejected
+        assert cs.handle_event(color_v3_mk_req(cm_surf, proto.REQ_WP_COLOR_MANAGEMENT_SURFACE_V1_SET_IMAGE_DESCRIPTION, cli, 701u64, 0u64, 3u32, [wl.RawArg.obj(400u64), wl.RawArg.uint(proto.ENUM_WP_COLOR_MANAGER_V1_RENDER_INTENT_RELATIVE)]))
+        assert cs.last_error_code == proto.ENUM_WP_COLOR_MANAGEMENT_SURFACE_V1_ERROR_RENDER_INTENT
+        assert cs.surfaces[0].desc_obj_id == 0u64
+
+        // Missing description rejected
+        assert cs.handle_event(color_v3_mk_req(cm_surf, proto.REQ_WP_COLOR_MANAGEMENT_SURFACE_V1_SET_IMAGE_DESCRIPTION, cli, 701u64, 0u64, 3u32, [wl.RawArg.obj(999u64), wl.RawArg.uint(proto.ENUM_WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL)]))
+        assert cs.last_error_code == proto.ENUM_WP_COLOR_MANAGEMENT_SURFACE_V1_ERROR_IMAGE_DESCRIPTION
+
+        // Not-ready description rejected
+        cs.descriptions.push(handlers.ImageDescription {
+            obj_id: 401u64,
+            kind: .Parametric,
+            identity: 7u32,
+            primaries_named: proto.ENUM_WP_COLOR_MANAGER_V1_PRIMARIES_SRGB,
+            tf_named: proto.ENUM_WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA22,
+            min_lum_0001: 2000u32,
+            max_lum: 1000u32,
+            ref_white: 203u32,
+            ready: false,
+        })
+        assert cs.handle_event(color_v3_mk_req(cm_surf, proto.REQ_WP_COLOR_MANAGEMENT_SURFACE_V1_SET_IMAGE_DESCRIPTION, cli, 701u64, 0u64, 3u32, [wl.RawArg.obj(401u64), wl.RawArg.uint(proto.ENUM_WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL)]))
+        assert cs.last_error_code == proto.ENUM_WP_COLOR_MANAGEMENT_SURFACE_V1_ERROR_IMAGE_DESCRIPTION
+        assert cs.surfaces[0].desc_obj_id == 0u64
+
+        // Valid ready description with perceptual intent applied
+        assert cs.handle_event(color_v3_mk_req(cm_surf, proto.REQ_WP_COLOR_MANAGEMENT_SURFACE_V1_SET_IMAGE_DESCRIPTION, cli, 701u64, 0u64, 3u32, [wl.RawArg.obj(400u64), wl.RawArg.uint(proto.ENUM_WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL)]))
+        assert cs.surfaces[0].desc_obj_id == 400u64
+        assert cs.surfaces[0].render_intent == proto.ENUM_WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL
+        assert cs.handle_event(color_v3_mk_req(cm_surf, proto.REQ_WP_COLOR_MANAGEMENT_SURFACE_V1_UNSET_IMAGE_DESCRIPTION, cli, 701u64, 0u64, 3u32, []))
+        assert cs.surfaces[0].desc_obj_id == 0u64
+
+        // Color representation surface and alpha mode validation
+        assert cs.handle_event(color_v3_mk_req(proto.IFACE_WP_COLOR_REPRESENTATION_MANAGER_V1, proto.REQ_WP_COLOR_REPRESENTATION_MANAGER_V1_GET_SURFACE, cli, rmgr, 801u64, 1u32, [wl.RawArg.empty(), wl.RawArg.obj(800u64)]))
+        assert cs.repr_surfaces.len() == 1u64
+        assert cs.handle_event(color_v3_mk_req(repr_surf, proto.REQ_WP_COLOR_REPRESENTATION_SURFACE_V1_SET_ALPHA_MODE, cli, 801u64, 0u64, 1u32, [wl.RawArg.uint(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ALPHA_MODE_STRAIGHT)]))
+        assert cs.last_error_code == proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ERROR_ALPHA_MODE
+        assert cs.repr_surfaces[0].alpha_mode == proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ALPHA_MODE_PREMULTIPLIED_ELECTRICAL
+        assert cs.handle_event(color_v3_mk_req(repr_surf, proto.REQ_WP_COLOR_REPRESENTATION_SURFACE_V1_SET_ALPHA_MODE, cli, 801u64, 0u64, 1u32, [wl.RawArg.uint(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ALPHA_MODE_PREMULTIPLIED_OPTICAL)]))
+        assert cs.last_error_code == proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ERROR_ALPHA_MODE
+        assert cs.handle_event(color_v3_mk_req(repr_surf, proto.REQ_WP_COLOR_REPRESENTATION_SURFACE_V1_SET_ALPHA_MODE, cli, 801u64, 0u64, 1u32, [wl.RawArg.uint(99u32)]))
+        assert cs.last_error_code == proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ERROR_ALPHA_MODE
+        assert cs.handle_event(color_v3_mk_req(repr_surf, proto.REQ_WP_COLOR_REPRESENTATION_SURFACE_V1_SET_ALPHA_MODE, cli, 801u64, 0u64, 1u32, [wl.RawArg.uint(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ALPHA_MODE_PREMULTIPLIED_ELECTRICAL)]))
+        assert cs.repr_surfaces[0].alpha_mode == proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ALPHA_MODE_PREMULTIPLIED_ELECTRICAL
+
+        // IDENTITY coefficients rejected; BT.709 accepted
+        assert cs.handle_event(color_v3_mk_req(repr_surf, proto.REQ_WP_COLOR_REPRESENTATION_SURFACE_V1_SET_COEFFICIENTS_AND_RANGE, cli, 801u64, 0u64, 1u32, [wl.RawArg.uint(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_IDENTITY), wl.RawArg.uint(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_RANGE_FULL)]))
+        assert cs.last_error_code == proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ERROR_COEFFICIENTS
+        assert !cs.repr_surfaces[0].has_coefficients
+        assert cs.handle_event(color_v3_mk_req(repr_surf, proto.REQ_WP_COLOR_REPRESENTATION_SURFACE_V1_SET_COEFFICIENTS_AND_RANGE, cli, 801u64, 0u64, 1u32, [wl.RawArg.uint(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_COEFFICIENTS_BT709), wl.RawArg.uint(proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_RANGE_FULL)]))
+        assert cs.repr_surfaces[0].has_coefficients
+
+        // Commit validation: YCbCr coefficients on RGB buffer rejected, on YCbCr accepted
+        assert !cs.validate_surface_commit(800u64, false)
+        assert cs.last_error_code == proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ERROR_PIXEL_FORMAT
+        assert cs.validate_surface_commit(800u64, true)
+        assert cs.validate_surface_commit(999u64, false)
+
+        // Chroma location 0 is not a valid H.273 type
+        assert cs.handle_event(color_v3_mk_req(repr_surf, proto.REQ_WP_COLOR_REPRESENTATION_SURFACE_V1_SET_CHROMA_LOCATION, cli, 801u64, 0u64, 1u32, [wl.RawArg.uint(0u32)]))
+        assert cs.last_error_code == proto.ENUM_WP_COLOR_REPRESENTATION_SURFACE_V1_ERROR_CHROMA_LOCATION
+    }
+}

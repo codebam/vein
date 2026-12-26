@@ -1,5 +1,6 @@
 namespace vein.util
 
+@derive(Copy)
 pub struct SlotEntry<T> {
     pub gen: u32
     pub occupied: bool

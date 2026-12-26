@@ -77,6 +77,7 @@ pub fn InputConfig.default() -> InputConfig {
     }
 }
 
+@derive(Copy)
 pub struct LibInputContext {
     pub handle: u64
 }
@@ -138,7 +139,7 @@ pub fn LibInputContext.device_name(c: LibInputContext, device_id: u32) -> str ne
     let buf: Vec<u8> = std.Vec.filled(128u64, 0u8)
     let n = VeinBackendSys.input_device_name(c.handle, device_id, mut buf.slice_mut(0u64, 128u64), std.ffi.CSize.from_u64(128u64))
     if n <= 0i32 { return "" }
-    let len = std.num.max(n.to_i64(), 0i64).to_u64()
+    let len = std.num.min(std.num.max(n.to_i64(), 0i64).to_u64(), 128u64)
     std.text.from_utf8_slice(buf.view_of()[0..len]) ?? ""
 }
 
