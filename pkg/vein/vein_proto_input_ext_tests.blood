@@ -1,0 +1,913 @@
+namespace vein
+
+priv fn inpext_mk_req(
+    client_id: u64,
+    obj_id: u64,
+    iface_idx: u32,
+    opcode: u32,
+    new_obj_id: u64,
+    args: [wl.RawArg],
+) -> wl.WlEvent {
+    let raw = wl.RawEvent.zero()
+    raw.kind = wl.EV_REQUEST
+    raw.client_id = client_id
+    raw.obj_id = obj_id
+    raw.iface_idx = iface_idx
+    raw.opcode = opcode
+    raw.new_obj_id = new_obj_id
+    raw.arg_count = args.len().to_u32()
+    for i in 0..args.len() {
+        raw.args[i] = args[i]
+    }
+    wl.WlEvent { raw, payload: [] }
+}
+
+priv fn inpext_mk_disconnect(client_id: u64) -> wl.WlEvent {
+    let raw = wl.RawEvent.zero()
+    raw.kind = wl.EV_CLIENT_DISCONNECT
+    raw.client_id = client_id
+    wl.WlEvent { raw, payload: [] }
+}
+
+test "input_ext cursor shape, pointer constraints, shortcut inhibit, and warp conversion" {
+    provide { VeinSys } {
+        let ie = handlers.InputExtState.new()
+        let space = desktop.Space.new()
+
+        // Valid shape accepted
+        assert ie.handle_event(inpext_mk_req(
+            1u64,
+            10u64,
+            proto.IFACE_WP_CURSOR_SHAPE_DEVICE_V1,
+            proto.REQ_WP_CURSOR_SHAPE_DEVICE_V1_SET_SHAPE,
+            0u64,
+            [wl.RawArg.uint(1u32), wl.RawArg.uint(proto.ENUM_WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT)],
+        ), space)
+        assert ie.cursor_shape == proto.ENUM_WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT
+        assert ie.last_error_count == 0u32
+
+        // Zero is invalid_shape; state retained
+        assert ie.handle_event(inpext_mk_req(
+            1u64,
+            10u64,
+            proto.IFACE_WP_CURSOR_SHAPE_DEVICE_V1,
+            proto.REQ_WP_CURSOR_SHAPE_DEVICE_V1_SET_SHAPE,
+            0u64,
+            [wl.RawArg.uint(2u32), wl.RawArg.uint(0u32)],
+        ), space)
+        assert ie.last_error_code == proto.ENUM_WP_CURSOR_SHAPE_DEVICE_V1_ERROR_INVALID_SHAPE
+        assert ie.last_error_count == 1u32
+        assert ie.cursor_shape == proto.ENUM_WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT
+
+        // Out-of-range shape invalid_shape
+        assert ie.handle_event(inpext_mk_req(
+            1u64,
+            10u64,
+            proto.IFACE_WP_CURSOR_SHAPE_DEVICE_V1,
+            proto.REQ_WP_CURSOR_SHAPE_DEVICE_V1_SET_SHAPE,
+            0u64,
+            [wl.RawArg.uint(3u32), wl.RawArg.uint(proto.ENUM_WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_ALL_RESIZE + 1u32)],
+        ), space)
+        assert ie.last_error_code == proto.ENUM_WP_CURSOR_SHAPE_DEVICE_V1_ERROR_INVALID_SHAPE
+        assert ie.last_error_count == 2u32
+        assert ie.cursor_shape == proto.ENUM_WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT
+
+        // Pointer constraints: lock surface 50, duplicate on 50 rejected, confine 51 accepted
+        assert ie.handle_event(inpext_mk_req(
+            1u64,
+            20u64,
+            proto.IFACE_ZWP_POINTER_CONSTRAINTS_V1,
+            proto.REQ_ZWP_POINTER_CONSTRAINTS_V1_LOCK_POINTER,
+            500u64,
+            [
+                wl.RawArg.empty(),
+                wl.RawArg.obj(50u64),
+                wl.RawArg.obj(0u64),
+                wl.RawArg.obj(0u64),
+                wl.RawArg.uint(1u32),
+            ],
+        ), space)
+        assert ie.pointer_constraints.len() == 1u64
+        assert ie.pointer_constraints[0].obj_id == 500u64
+        assert ie.pointer_constraints[0].locked
+        assert ie.pointer_constraints[0].lifetime == 1u32
+
+        assert ie.handle_event(inpext_mk_req(
+            1u64,
+            20u64,
+            proto.IFACE_ZWP_POINTER_CONSTRAINTS_V1,
+            proto.REQ_ZWP_POINTER_CONSTRAINTS_V1_CONFINE_POINTER,
+            501u64,
+            [
+                wl.RawArg.empty(),
+                wl.RawArg.obj(50u64),
+                wl.RawArg.obj(0u64),
+                wl.RawArg.obj(0u64),
+                wl.RawArg.uint(2u32),
+            ],
+        ), space)
+        assert ie.last_error_code == proto.ENUM_ZWP_POINTER_CONSTRAINTS_V1_ERROR_ALREADY_CONSTRAINED
+        assert ie.last_error_count == 3u32
+        assert ie.pointer_constraints.len() == 1u64
+
+        assert ie.handle_event(inpext_mk_req(
+            1u64,
+            20u64,
+            proto.IFACE_ZWP_POINTER_CONSTRAINTS_V1,
+            proto.REQ_ZWP_POINTER_CONSTRAINTS_V1_CONFINE_POINTER,
+            502u64,
+            [
+                wl.RawArg.empty(),
+                wl.RawArg.obj(51u64),
+                wl.RawArg.obj(0u64),
+                wl.RawArg.obj(0u64),
+                wl.RawArg.uint(2u32),
+            ],
+        ), space)
+        assert ie.pointer_constraints.len() == 2u64
+        assert !ie.pointer_constraints[1].locked
+        assert ie.last_error_count == 3u32
+
+        // Confined pointer destroy prunes record
+        assert ie.handle_event(inpext_mk_req(
+            1u64,
+            502u64,
+            proto.IFACE_ZWP_CONFINED_POINTER_V1,
+            proto.REQ_ZWP_CONFINED_POINTER_V1_DESTROY,
+            0u64,
+            [],
+        ), space)
+        assert ie.pointer_constraints.len() == 1u64
+        assert ie.pointer_constraints[0].obj_id == 500u64
+
+        // Shortcut inhibitor accepted once per surface; duplicate rejected
+        assert ie.handle_event(inpext_mk_req(
+            1u64,
+            21u64,
+            proto.IFACE_ZWP_KEYBOARD_SHORTCUTS_INHIBIT_MANAGER_V1,
+            proto.REQ_ZWP_KEYBOARD_SHORTCUTS_INHIBIT_MANAGER_V1_INHIBIT_SHORTCUTS,
+            600u64,
+            [wl.RawArg.empty(), wl.RawArg.obj(60u64), wl.RawArg.obj(0u64)],
+        ), space)
+        assert ie.shortcut_inhibitors.len() == 1u64
+        assert ie.shortcut_inhibitors[0].active
+        assert ie.last_error_count == 3u32
+
+        assert ie.handle_event(inpext_mk_req(
+            1u64,
+            21u64,
+            proto.IFACE_ZWP_KEYBOARD_SHORTCUTS_INHIBIT_MANAGER_V1,
+            proto.REQ_ZWP_KEYBOARD_SHORTCUTS_INHIBIT_MANAGER_V1_INHIBIT_SHORTCUTS,
+            601u64,
+            [wl.RawArg.empty(), wl.RawArg.obj(60u64), wl.RawArg.obj(0u64)],
+        ), space)
+        assert ie.last_error_code == proto.ENUM_ZWP_KEYBOARD_SHORTCUTS_INHIBIT_MANAGER_V1_ERROR_ALREADY_INHIBITED
+        assert ie.last_error_count == 4u32
+        assert ie.shortcut_inhibitors.len() == 1u64
+
+        assert ie.handle_event(inpext_mk_req(
+            1u64,
+            600u64,
+            proto.IFACE_ZWP_KEYBOARD_SHORTCUTS_INHIBITOR_V1,
+            proto.REQ_ZWP_KEYBOARD_SHORTCUTS_INHIBITOR_V1_DESTROY,
+            0u64,
+            [],
+        ), space)
+        assert ie.shortcut_inhibitors.is_empty()
+
+        // Pointer warp converts wl_fixed_t raw values via / 256 integer truncation
+        assert ie.handle_event(inpext_mk_req(
+            1u64,
+            30u64,
+            proto.IFACE_WP_POINTER_WARP_V1,
+            proto.REQ_WP_POINTER_WARP_V1_WARP_POINTER,
+            0u64,
+            [
+                wl.RawArg.obj(1u64),
+                wl.RawArg.obj(2u64),
+                wl.RawArg.fixed_raw(20i32 * 256i32 + 128i32),
+                wl.RawArg.fixed_raw(-5i32 * 256i32),
+                wl.RawArg.uint(1u32),
+            ],
+        ), space)
+        assert ie.warp_x == 20i32
+        assert ie.warp_y == -5i32
+    }
+}
+
+test "input_ext idle v2 gate, inhibitor lifecycle, and input method unavailable" {
+    provide { VeinSys, vein.loop.VeinLoopSys, std.os.Libc } {
+        let disp = wl.Display.create()?
+        let srv_fd: i32 = -1i32
+        let cli_fd: i32 = -1i32
+        assert vein.loop.VeinLoopSys.test_socketpair(mut srv_fd, mut cli_fd) == 0i32
+        let cid = disp.create_client_fd(srv_fd, wl.CAP_DEFAULT)
+        assert cid != 0u64
+
+        let notifier_v1 = wl.create_server_resource(cid, proto.IFACE_EXT_IDLE_NOTIFIER_V1, 1u32)
+        let notifier_v2 = wl.create_server_resource(cid, proto.IFACE_EXT_IDLE_NOTIFIER_V1, 2u32)
+        assert notifier_v1 != 0u64
+        assert notifier_v2 != 0u64
+        assert VeinSys.wl_obj_version(notifier_v1) == 1u32
+        assert VeinSys.wl_obj_version(notifier_v2) == 2u32
+
+        let ie = handlers.InputExtState.new()
+        let space = desktop.Space.new()
+
+        // Notifier v1: get_input_idle_notification is gated off
+        assert ie.handle_event(inpext_mk_req(
+            cid,
+            notifier_v1,
+            proto.IFACE_EXT_IDLE_NOTIFIER_V1,
+            proto.REQ_EXT_IDLE_NOTIFIER_V1_GET_INPUT_IDLE_NOTIFICATION,
+            100u64,
+            [wl.RawArg.empty(), wl.RawArg.uint(250u32), wl.RawArg.obj(1u64)],
+        ), space)
+        assert ie.idle_notifications.is_empty()
+
+        // Notifier v2: get_input_idle_notification accepted
+        assert ie.handle_event(inpext_mk_req(
+            cid,
+            notifier_v2,
+            proto.IFACE_EXT_IDLE_NOTIFIER_V1,
+            proto.REQ_EXT_IDLE_NOTIFIER_V1_GET_INPUT_IDLE_NOTIFICATION,
+            101u64,
+            [wl.RawArg.empty(), wl.RawArg.uint(250u32), wl.RawArg.obj(1u64)],
+        ), space)
+        assert ie.idle_notifications.len() == 1u64
+        assert ie.idle_notifications[0].obj_id == 101u64
+        assert ie.idle_notifications[0].timeout_ms == 250u32
+        assert ie.idle_notifications[0].client_id == cid
+        assert !ie.idle_notifications[0].idled
+
+        // Plain get_idle_notification remains available on v1
+        assert ie.handle_event(inpext_mk_req(
+            cid,
+            notifier_v1,
+            proto.IFACE_EXT_IDLE_NOTIFIER_V1,
+            proto.REQ_EXT_IDLE_NOTIFIER_V1_GET_IDLE_NOTIFICATION,
+            102u64,
+            [wl.RawArg.empty(), wl.RawArg.uint(400u32), wl.RawArg.obj(1u64)],
+        ), space)
+        assert ie.idle_notifications.len() == 2u64
+        assert ie.idle_notifications[1].obj_id == 102u64
+
+        // Idle inhibitor lifecycle: counts only while surface is mapped
+        let win = desktop.Window.new_wayland(1u64, 42u64)
+        win.set_geometry(0i32, 0i32, 100i32, 100i32)
+        win.mapped = false
+        space.windows.push(move win)
+
+        assert ie.handle_event(inpext_mk_req(
+            cid,
+            40u64,
+            proto.IFACE_ZWP_IDLE_INHIBIT_MANAGER_V1,
+            proto.REQ_ZWP_IDLE_INHIBIT_MANAGER_V1_CREATE_INHIBITOR,
+            200u64,
+            [wl.RawArg.empty(), wl.RawArg.obj(42u64)],
+        ), space)
+        assert ie.idle_inhibitors.len() == 1u64
+        assert ie.idle_inhibitors[0].surface_id == 42u64
+        assert !ie.is_idle_inhibited(space)
+        space.windows[0].mapped = true
+        assert ie.is_idle_inhibited(space)
+
+        assert ie.handle_event(inpext_mk_req(
+            cid,
+            200u64,
+            proto.IFACE_ZWP_IDLE_INHIBITOR_V1,
+            proto.REQ_ZWP_IDLE_INHIBITOR_V1_DESTROY,
+            0u64,
+            [],
+        ), space)
+        assert ie.idle_inhibitors.is_empty()
+        assert !ie.is_idle_inhibited(space)
+
+        // Input method: creating a second active method on the same seat posts
+        // UNAVAILABLE as the only event on that object and does not add it.
+        let mgr = wl.create_server_resource(cid, proto.IFACE_ZWP_INPUT_METHOD_MANAGER_V2, 1u32)
+        let im1 = wl.create_server_resource(cid, proto.IFACE_ZWP_INPUT_METHOD_V2, 1u32)
+        let im2 = wl.create_server_resource(cid, proto.IFACE_ZWP_INPUT_METHOD_V2, 1u32)
+        assert mgr != 0u64
+        assert im1 != 0u64
+        assert im2 != 0u64
+
+        assert ie.handle_event(inpext_mk_req(
+            cid,
+            mgr,
+            proto.IFACE_ZWP_INPUT_METHOD_MANAGER_V2,
+            proto.REQ_ZWP_INPUT_METHOD_MANAGER_V2_GET_INPUT_METHOD,
+            im1,
+            [wl.RawArg.obj(1u64), wl.RawArg.empty()],
+        ), space)
+        assert ie.input_methods.len() == 1u64
+        assert ie.input_method_records.len() == 1u64
+        assert ie.input_method_records[0].seat_id == 1u64
+        assert ie.input_method_records[0].active
+        assert ie.input_method_records[0].client_id == cid
+
+        assert ie.handle_event(inpext_mk_req(
+            cid,
+            mgr,
+            proto.IFACE_ZWP_INPUT_METHOD_MANAGER_V2,
+            proto.REQ_ZWP_INPUT_METHOD_MANAGER_V2_GET_INPUT_METHOD,
+            im2,
+            [wl.RawArg.obj(1u64), wl.RawArg.empty()],
+        ), space)
+        assert ie.input_methods.len() == 1u64
+        assert ie.input_methods[0] == im1
+        assert ie.input_method_records.len() == 1u64
+
+        // Flush and verify wire bytes contain exactly one event:
+        // EV_ZWP_INPUT_METHOD_V2_UNAVAILABLE (opcode 6, no args)
+        disp.flush()
+        let rbuf: [u8; 4096] = [0u8; 4096]
+        let cfd = std.os.from_raw(cli_fd)
+        let n = std.os.recv(cfd, mut rbuf) ?? 0u64
+        let _ = std.os.into_raw(cfd)
+        assert n == 8u64
+        let word0 = inpext_u32_le(rbuf, 0u64)
+        let word1 = inpext_u32_le(rbuf, 4u64)
+        let opcode = word1 & 0xffffu32
+        let size = word1 >> 16u32
+        assert word0 != 0u32
+        assert opcode == proto.EV_ZWP_INPUT_METHOD_V2_UNAVAILABLE
+        assert size == 8u32
+
+        // Different seat can still acquire its own active method
+        let im3 = wl.create_server_resource(cid, proto.IFACE_ZWP_INPUT_METHOD_V2, 1u32)
+        assert ie.handle_event(inpext_mk_req(
+            cid,
+            mgr,
+            proto.IFACE_ZWP_INPUT_METHOD_MANAGER_V2,
+            proto.REQ_ZWP_INPUT_METHOD_MANAGER_V2_GET_INPUT_METHOD,
+            im3,
+            [wl.RawArg.obj(2u64), wl.RawArg.empty()],
+        ), space)
+        assert ie.input_methods.len() == 2u64
+        assert ie.input_method_records.len() == 2u64
+
+        // Destroying an active method frees its seat for a new method
+        assert ie.handle_event(inpext_mk_req(
+            cid,
+            im1,
+            proto.IFACE_ZWP_INPUT_METHOD_V2,
+            proto.REQ_ZWP_INPUT_METHOD_V2_DESTROY,
+            0u64,
+            [],
+        ), space)
+        assert ie.input_methods.len() == 1u64
+        assert ie.input_method_records.len() == 1u64
+        let im4 = wl.create_server_resource(cid, proto.IFACE_ZWP_INPUT_METHOD_V2, 1u32)
+        assert ie.handle_event(inpext_mk_req(
+            cid,
+            mgr,
+            proto.IFACE_ZWP_INPUT_METHOD_MANAGER_V2,
+            proto.REQ_ZWP_INPUT_METHOD_MANAGER_V2_GET_INPUT_METHOD,
+            im4,
+            [wl.RawArg.obj(1u64), wl.RawArg.empty()],
+        ), space)
+        assert ie.input_methods.len() == 2u64
+
+        VeinSys.wl_close_fd(cli_fd)
+        disp.destroy()
+    }
+}
+
+test "input_ext virtual input authorization and protocol errors" {
+    provide { VeinSys, vein.loop.VeinLoopSys } {
+        // Non-sandboxed client (synthetic cid 0 has no CAP_SANDBOXED creds)
+        let ie = handlers.InputExtState.new()
+        let space = desktop.Space.new()
+
+        // Virtual keyboard: key/modifiers before keymap is NO_KEYMAP
+        assert ie.handle_event(inpext_mk_req(
+            0u64,
+            10u64,
+            proto.IFACE_ZWP_VIRTUAL_KEYBOARD_MANAGER_V1,
+            proto.REQ_ZWP_VIRTUAL_KEYBOARD_MANAGER_V1_CREATE_VIRTUAL_KEYBOARD,
+            100u64,
+            [wl.RawArg.obj(1u64), wl.RawArg.empty()],
+        ), space)
+        assert ie.virtual_keyboards.len() == 1u64
+        assert ie.last_error_count == 0u32
+
+        assert ie.handle_event(inpext_mk_req(
+            0u64,
+            100u64,
+            proto.IFACE_ZWP_VIRTUAL_KEYBOARD_V1,
+            proto.REQ_ZWP_VIRTUAL_KEYBOARD_V1_KEY,
+            0u64,
+            [],
+        ), space)
+        assert ie.last_error_code == proto.ENUM_ZWP_VIRTUAL_KEYBOARD_V1_ERROR_NO_KEYMAP
+        assert ie.last_error_count == 1u32
+
+        assert ie.handle_event(inpext_mk_req(
+            0u64,
+            100u64,
+            proto.IFACE_ZWP_VIRTUAL_KEYBOARD_V1,
+            proto.REQ_ZWP_VIRTUAL_KEYBOARD_V1_MODIFIERS,
+            0u64,
+            [],
+        ), space)
+        assert ie.last_error_code == proto.ENUM_ZWP_VIRTUAL_KEYBOARD_V1_ERROR_NO_KEYMAP
+        assert ie.last_error_count == 2u32
+        assert ie.virtual_keyboard_keymaps.is_empty()
+
+        // KEYMAP records keymap, then KEY and MODIFIERS succeed
+        assert ie.handle_event(inpext_mk_req(
+            0u64,
+            100u64,
+            proto.IFACE_ZWP_VIRTUAL_KEYBOARD_V1,
+            proto.REQ_ZWP_VIRTUAL_KEYBOARD_V1_KEYMAP,
+            0u64,
+            [],
+        ), space)
+        assert ie.virtual_keyboard_keymaps.len() == 1u64
+        assert ie.virtual_keyboard_keymaps[0] == 100u64
+
+        assert ie.handle_event(inpext_mk_req(
+            0u64,
+            100u64,
+            proto.IFACE_ZWP_VIRTUAL_KEYBOARD_V1,
+            proto.REQ_ZWP_VIRTUAL_KEYBOARD_V1_KEY,
+            0u64,
+            [],
+        ), space)
+        assert ie.last_error_count == 2u32
+        assert ie.handle_event(inpext_mk_req(
+            0u64,
+            100u64,
+            proto.IFACE_ZWP_VIRTUAL_KEYBOARD_V1,
+            proto.REQ_ZWP_VIRTUAL_KEYBOARD_V1_MODIFIERS,
+            0u64,
+            [],
+        ), space)
+        assert ie.last_error_count == 2u32
+
+        // Virtual pointer: invalid axis / axis_source rejected
+        assert ie.handle_event(inpext_mk_req(
+            0u64,
+            20u64,
+            proto.IFACE_ZWLR_VIRTUAL_POINTER_MANAGER_V1,
+            proto.REQ_ZWLR_VIRTUAL_POINTER_MANAGER_V1_CREATE_VIRTUAL_POINTER,
+            200u64,
+            [wl.RawArg.obj(0u64), wl.RawArg.empty()],
+        ), space)
+        assert ie.virtual_pointers.len() == 1u64
+        assert ie.last_error_count == 2u32
+
+        assert ie.handle_event(inpext_mk_req(
+            0u64,
+            200u64,
+            proto.IFACE_ZWLR_VIRTUAL_POINTER_V1,
+            proto.REQ_ZWLR_VIRTUAL_POINTER_V1_AXIS,
+            0u64,
+            [
+                wl.RawArg.uint(1u32),
+                wl.RawArg.uint(proto.ENUM_WL_POINTER_AXIS_HORIZONTAL_SCROLL + 1u32),
+                wl.RawArg.fixed_raw(256i32),
+            ],
+        ), space)
+        assert ie.last_error_code == proto.ENUM_ZWLR_VIRTUAL_POINTER_V1_ERROR_INVALID_AXIS
+        assert ie.last_error_count == 3u32
+
+        assert ie.handle_event(inpext_mk_req(
+            0u64,
+            200u64,
+            proto.IFACE_ZWLR_VIRTUAL_POINTER_V1,
+            proto.REQ_ZWLR_VIRTUAL_POINTER_V1_AXIS_STOP,
+            0u64,
+            [wl.RawArg.uint(1u32), wl.RawArg.uint(proto.ENUM_WL_POINTER_AXIS_HORIZONTAL_SCROLL + 1u32)],
+        ), space)
+        assert ie.last_error_count == 4u32
+
+        assert ie.handle_event(inpext_mk_req(
+            0u64,
+            200u64,
+            proto.IFACE_ZWLR_VIRTUAL_POINTER_V1,
+            proto.REQ_ZWLR_VIRTUAL_POINTER_V1_AXIS_DISCRETE,
+            0u64,
+            [
+                wl.RawArg.uint(1u32),
+                wl.RawArg.uint(proto.ENUM_WL_POINTER_AXIS_HORIZONTAL_SCROLL + 1u32),
+                wl.RawArg.fixed_raw(256i32),
+                wl.RawArg.int(1i32),
+            ],
+        ), space)
+        assert ie.last_error_count == 5u32
+
+        assert ie.handle_event(inpext_mk_req(
+            0u64,
+            200u64,
+            proto.IFACE_ZWLR_VIRTUAL_POINTER_V1,
+            proto.REQ_ZWLR_VIRTUAL_POINTER_V1_AXIS_SOURCE,
+            0u64,
+            [wl.RawArg.uint(proto.ENUM_WL_POINTER_AXIS_SOURCE_WHEEL_TILT + 1u32)],
+        ), space)
+        assert ie.last_error_code == proto.ENUM_ZWLR_VIRTUAL_POINTER_V1_ERROR_INVALID_AXIS_SOURCE
+        assert ie.last_error_count == 6u32
+
+        // Valid axis and axis_source accepted without incrementing errors
+        assert ie.handle_event(inpext_mk_req(
+            0u64,
+            200u64,
+            proto.IFACE_ZWLR_VIRTUAL_POINTER_V1,
+            proto.REQ_ZWLR_VIRTUAL_POINTER_V1_AXIS,
+            0u64,
+            [
+                wl.RawArg.uint(1u32),
+                wl.RawArg.uint(proto.ENUM_WL_POINTER_AXIS_HORIZONTAL_SCROLL),
+                wl.RawArg.fixed_raw(256i32),
+            ],
+        ), space)
+        assert ie.handle_event(inpext_mk_req(
+            0u64,
+            200u64,
+            proto.IFACE_ZWLR_VIRTUAL_POINTER_V1,
+            proto.REQ_ZWLR_VIRTUAL_POINTER_V1_AXIS_SOURCE,
+            0u64,
+            [wl.RawArg.uint(proto.ENUM_WL_POINTER_AXIS_SOURCE_WHEEL_TILT)],
+        ), space)
+        assert ie.last_error_count == 6u32
+
+        // Destroy virtual keyboard drops keymap tracking
+        assert ie.handle_event(inpext_mk_req(
+            0u64,
+            100u64,
+            proto.IFACE_ZWP_VIRTUAL_KEYBOARD_V1,
+            proto.REQ_ZWP_VIRTUAL_KEYBOARD_V1_DESTROY,
+            0u64,
+            [],
+        ), space)
+        assert ie.virtual_keyboards.is_empty()
+        assert ie.virtual_keyboard_keymaps.is_empty()
+
+        // Destroy virtual pointer before sandbox refusal checks
+        assert ie.handle_event(inpext_mk_req(
+            0u64,
+            200u64,
+            proto.IFACE_ZWLR_VIRTUAL_POINTER_V1,
+            proto.REQ_ZWLR_VIRTUAL_POINTER_V1_DESTROY,
+            0u64,
+            [],
+        ), space)
+        assert ie.virtual_pointers.is_empty()
+
+        // Sandboxed client: virtual pointers and xwayland grabs refused without error enum
+        let disp = wl.Display.create()?
+        let srv_fd: i32 = -1i32
+        let cli_fd: i32 = -1i32
+        assert vein.loop.VeinLoopSys.test_socketpair(mut srv_fd, mut cli_fd) == 0i32
+        let cid_sb = disp.create_client_fd(srv_fd, wl.CAP_DEFAULT | wl.CAP_SANDBOXED)
+        assert cid_sb != 0u64
+        if wl.client_creds(cid_sb) is .Some(creds) {
+            assert (creds.cap_mask & wl.CAP_SANDBOXED) != 0u32
+        } else {
+            assert false
+        }
+
+        let vptr1 = wl.create_server_resource(cid_sb, proto.IFACE_ZWLR_VIRTUAL_POINTER_V1, 2u32)
+        let vptr2 = wl.create_server_resource(cid_sb, proto.IFACE_ZWLR_VIRTUAL_POINTER_V1, 2u32)
+        let xwg1 = wl.create_server_resource(cid_sb, proto.IFACE_ZWP_XWAYLAND_KEYBOARD_GRAB_V1, 1u32)
+        assert vptr1 != 0u64
+        assert vptr2 != 0u64
+        assert xwg1 != 0u64
+        let err_before = ie.last_error_count
+
+        assert ie.handle_event(inpext_mk_req(
+            cid_sb,
+            30u64,
+            proto.IFACE_ZWLR_VIRTUAL_POINTER_MANAGER_V1,
+            proto.REQ_ZWLR_VIRTUAL_POINTER_MANAGER_V1_CREATE_VIRTUAL_POINTER,
+            vptr1,
+            [wl.RawArg.obj(0u64), wl.RawArg.empty()],
+        ), space)
+        assert ie.virtual_pointers.is_empty()
+        assert VeinSys.wl_obj_version(vptr1) == 0u32
+        assert ie.last_error_count == err_before
+
+        assert ie.handle_event(inpext_mk_req(
+            cid_sb,
+            30u64,
+            proto.IFACE_ZWLR_VIRTUAL_POINTER_MANAGER_V1,
+            proto.REQ_ZWLR_VIRTUAL_POINTER_MANAGER_V1_CREATE_VIRTUAL_POINTER_WITH_OUTPUT,
+            vptr2,
+            [wl.RawArg.obj(0u64), wl.RawArg.obj(0u64), wl.RawArg.empty()],
+        ), space)
+        assert ie.virtual_pointers.is_empty()
+        assert VeinSys.wl_obj_version(vptr2) == 0u32
+        assert ie.last_error_count == err_before
+
+        assert ie.handle_event(inpext_mk_req(
+            cid_sb,
+            31u64,
+            proto.IFACE_ZWP_XWAYLAND_KEYBOARD_GRAB_MANAGER_V1,
+            proto.REQ_ZWP_XWAYLAND_KEYBOARD_GRAB_MANAGER_V1_GRAB_KEYBOARD,
+            xwg1,
+            [wl.RawArg.empty(), wl.RawArg.obj(42u64), wl.RawArg.obj(0u64)],
+        ), space)
+        assert ie.xw_grabs.is_empty()
+        assert VeinSys.wl_obj_version(xwg1) == 0u32
+        assert ie.last_error_count == err_before
+        VeinSys.wl_close_fd(cli_fd)
+
+        // Fresh sandboxed client: virtual keyboard creation is UNAUTHORIZED
+        let srv_fd2: i32 = -1i32
+        let cli_fd2: i32 = -1i32
+        assert vein.loop.VeinLoopSys.test_socketpair(mut srv_fd2, mut cli_fd2) == 0i32
+        let cid_sb2 = disp.create_client_fd(srv_fd2, wl.CAP_DEFAULT | wl.CAP_SANDBOXED)
+        assert cid_sb2 != 0u64
+        let kb_mgr = wl.create_server_resource(cid_sb2, proto.IFACE_ZWP_VIRTUAL_KEYBOARD_MANAGER_V1, 1u32)
+        let kb1 = wl.create_server_resource(cid_sb2, proto.IFACE_ZWP_VIRTUAL_KEYBOARD_V1, 1u32)
+        assert kb_mgr != 0u64
+        assert kb1 != 0u64
+        assert ie.handle_event(inpext_mk_req(
+            cid_sb2,
+            kb_mgr,
+            proto.IFACE_ZWP_VIRTUAL_KEYBOARD_MANAGER_V1,
+            proto.REQ_ZWP_VIRTUAL_KEYBOARD_MANAGER_V1_CREATE_VIRTUAL_KEYBOARD,
+            kb1,
+            [wl.RawArg.obj(1u64), wl.RawArg.empty()],
+        ), space)
+        assert ie.last_error_code == proto.ENUM_ZWP_VIRTUAL_KEYBOARD_MANAGER_V1_ERROR_UNAUTHORIZED
+        assert ie.last_error_count == err_before + 1u32
+        assert ie.virtual_keyboards.is_empty()
+        assert VeinSys.wl_obj_version(kb1) == 0u32
+
+        VeinSys.wl_close_fd(cli_fd2)
+        disp.destroy()
+    }
+}
+
+test "input_ext EV_CLIENT_DISCONNECT prunes all client state" {
+    provide { VeinSys } {
+        let ie = handlers.InputExtState.new()
+        let space = desktop.Space.new()
+        let c9 = 9u64
+        let c10 = 10u64
+
+        // Populate all tracked collections for both clients
+        assert ie.handle_event(inpext_mk_req(
+            c9,
+            1u64,
+            proto.IFACE_ZWP_POINTER_CONSTRAINTS_V1,
+            proto.REQ_ZWP_POINTER_CONSTRAINTS_V1_LOCK_POINTER,
+            901u64,
+            [wl.RawArg.empty(), wl.RawArg.obj(20u64), wl.RawArg.obj(0u64), wl.RawArg.obj(0u64), wl.RawArg.uint(1u32)],
+        ), space)
+        assert ie.handle_event(inpext_mk_req(
+            c10,
+            1u64,
+            proto.IFACE_ZWP_POINTER_CONSTRAINTS_V1,
+            proto.REQ_ZWP_POINTER_CONSTRAINTS_V1_LOCK_POINTER,
+            902u64,
+            [wl.RawArg.empty(), wl.RawArg.obj(21u64), wl.RawArg.obj(0u64), wl.RawArg.obj(0u64), wl.RawArg.uint(1u32)],
+        ), space)
+
+        assert ie.handle_event(inpext_mk_req(
+            c9,
+            2u64,
+            proto.IFACE_ZWP_RELATIVE_POINTER_MANAGER_V1,
+            proto.REQ_ZWP_RELATIVE_POINTER_MANAGER_V1_GET_RELATIVE_POINTER,
+            903u64,
+            [wl.RawArg.empty(), wl.RawArg.obj(20u64)],
+        ), space)
+        assert ie.handle_event(inpext_mk_req(
+            c10,
+            2u64,
+            proto.IFACE_ZWP_RELATIVE_POINTER_MANAGER_V1,
+            proto.REQ_ZWP_RELATIVE_POINTER_MANAGER_V1_GET_RELATIVE_POINTER,
+            904u64,
+            [wl.RawArg.empty(), wl.RawArg.obj(21u64)],
+        ), space)
+
+        assert ie.handle_event(inpext_mk_req(
+            c9,
+            3u64,
+            proto.IFACE_ZWP_KEYBOARD_SHORTCUTS_INHIBIT_MANAGER_V1,
+            proto.REQ_ZWP_KEYBOARD_SHORTCUTS_INHIBIT_MANAGER_V1_INHIBIT_SHORTCUTS,
+            905u64,
+            [wl.RawArg.empty(), wl.RawArg.obj(22u64), wl.RawArg.obj(0u64)],
+        ), space)
+        assert ie.handle_event(inpext_mk_req(
+            c10,
+            3u64,
+            proto.IFACE_ZWP_KEYBOARD_SHORTCUTS_INHIBIT_MANAGER_V1,
+            proto.REQ_ZWP_KEYBOARD_SHORTCUTS_INHIBIT_MANAGER_V1_INHIBIT_SHORTCUTS,
+            906u64,
+            [wl.RawArg.empty(), wl.RawArg.obj(23u64), wl.RawArg.obj(0u64)],
+        ), space)
+
+        assert ie.handle_event(inpext_mk_req(
+            c9,
+            4u64,
+            proto.IFACE_ZWP_TEXT_INPUT_MANAGER_V3,
+            proto.REQ_ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT,
+            907u64,
+            [wl.RawArg.empty(), wl.RawArg.obj(30u64)],
+        ), space)
+        assert ie.handle_event(inpext_mk_req(
+            c10,
+            4u64,
+            proto.IFACE_ZWP_TEXT_INPUT_MANAGER_V3,
+            proto.REQ_ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT,
+            908u64,
+            [wl.RawArg.empty(), wl.RawArg.obj(31u64)],
+        ), space)
+
+        assert ie.handle_event(inpext_mk_req(
+            c9,
+            5u64,
+            proto.IFACE_ZWP_INPUT_METHOD_MANAGER_V2,
+            proto.REQ_ZWP_INPUT_METHOD_MANAGER_V2_GET_INPUT_METHOD,
+            909u64,
+            [wl.RawArg.obj(50u64), wl.RawArg.empty()],
+        ), space)
+        assert ie.handle_event(inpext_mk_req(
+            c10,
+            5u64,
+            proto.IFACE_ZWP_INPUT_METHOD_MANAGER_V2,
+            proto.REQ_ZWP_INPUT_METHOD_MANAGER_V2_GET_INPUT_METHOD,
+            910u64,
+            [wl.RawArg.obj(51u64), wl.RawArg.empty()],
+        ), space)
+
+        assert ie.handle_event(inpext_mk_req(
+            c9,
+            6u64,
+            proto.IFACE_ZWP_VIRTUAL_KEYBOARD_MANAGER_V1,
+            proto.REQ_ZWP_VIRTUAL_KEYBOARD_MANAGER_V1_CREATE_VIRTUAL_KEYBOARD,
+            911u64,
+            [wl.RawArg.obj(50u64), wl.RawArg.empty()],
+        ), space)
+        assert ie.handle_event(inpext_mk_req(
+            c10,
+            6u64,
+            proto.IFACE_ZWP_VIRTUAL_KEYBOARD_MANAGER_V1,
+            proto.REQ_ZWP_VIRTUAL_KEYBOARD_MANAGER_V1_CREATE_VIRTUAL_KEYBOARD,
+            912u64,
+            [wl.RawArg.obj(51u64), wl.RawArg.empty()],
+        ), space)
+        assert ie.handle_event(inpext_mk_req(
+            c9,
+            911u64,
+            proto.IFACE_ZWP_VIRTUAL_KEYBOARD_V1,
+            proto.REQ_ZWP_VIRTUAL_KEYBOARD_V1_KEYMAP,
+            0u64,
+            [],
+        ), space)
+        assert ie.handle_event(inpext_mk_req(
+            c10,
+            912u64,
+            proto.IFACE_ZWP_VIRTUAL_KEYBOARD_V1,
+            proto.REQ_ZWP_VIRTUAL_KEYBOARD_V1_KEYMAP,
+            0u64,
+            [],
+        ), space)
+
+        assert ie.handle_event(inpext_mk_req(
+            c9,
+            7u64,
+            proto.IFACE_ZWLR_VIRTUAL_POINTER_MANAGER_V1,
+            proto.REQ_ZWLR_VIRTUAL_POINTER_MANAGER_V1_CREATE_VIRTUAL_POINTER,
+            913u64,
+            [wl.RawArg.obj(50u64), wl.RawArg.empty()],
+        ), space)
+        assert ie.handle_event(inpext_mk_req(
+            c10,
+            7u64,
+            proto.IFACE_ZWLR_VIRTUAL_POINTER_MANAGER_V1,
+            proto.REQ_ZWLR_VIRTUAL_POINTER_MANAGER_V1_CREATE_VIRTUAL_POINTER,
+            914u64,
+            [wl.RawArg.obj(51u64), wl.RawArg.empty()],
+        ), space)
+
+        assert ie.handle_event(inpext_mk_req(
+            c9,
+            8u64,
+            proto.IFACE_ZWP_IDLE_INHIBIT_MANAGER_V1,
+            proto.REQ_ZWP_IDLE_INHIBIT_MANAGER_V1_CREATE_INHIBITOR,
+            915u64,
+            [wl.RawArg.empty(), wl.RawArg.obj(22u64)],
+        ), space)
+        assert ie.handle_event(inpext_mk_req(
+            c10,
+            8u64,
+            proto.IFACE_ZWP_IDLE_INHIBIT_MANAGER_V1,
+            proto.REQ_ZWP_IDLE_INHIBIT_MANAGER_V1_CREATE_INHIBITOR,
+            916u64,
+            [wl.RawArg.empty(), wl.RawArg.obj(23u64)],
+        ), space)
+
+        assert ie.handle_event(inpext_mk_req(
+            c9,
+            9u64,
+            proto.IFACE_EXT_IDLE_NOTIFIER_V1,
+            proto.REQ_EXT_IDLE_NOTIFIER_V1_GET_IDLE_NOTIFICATION,
+            917u64,
+            [wl.RawArg.empty(), wl.RawArg.uint(100u32), wl.RawArg.obj(50u64)],
+        ), space)
+        assert ie.handle_event(inpext_mk_req(
+            c10,
+            9u64,
+            proto.IFACE_EXT_IDLE_NOTIFIER_V1,
+            proto.REQ_EXT_IDLE_NOTIFIER_V1_GET_IDLE_NOTIFICATION,
+            918u64,
+            [wl.RawArg.empty(), wl.RawArg.uint(200u32), wl.RawArg.obj(51u64)],
+        ), space)
+
+        assert ie.handle_event(inpext_mk_req(
+            c9,
+            10u64,
+            proto.IFACE_ZWP_XWAYLAND_KEYBOARD_GRAB_MANAGER_V1,
+            proto.REQ_ZWP_XWAYLAND_KEYBOARD_GRAB_MANAGER_V1_GRAB_KEYBOARD,
+            919u64,
+            [wl.RawArg.empty(), wl.RawArg.obj(22u64), wl.RawArg.obj(0u64)],
+        ), space)
+        assert ie.handle_event(inpext_mk_req(
+            c10,
+            10u64,
+            proto.IFACE_ZWP_XWAYLAND_KEYBOARD_GRAB_MANAGER_V1,
+            proto.REQ_ZWP_XWAYLAND_KEYBOARD_GRAB_MANAGER_V1_GRAB_KEYBOARD,
+            920u64,
+            [wl.RawArg.empty(), wl.RawArg.obj(23u64), wl.RawArg.obj(0u64)],
+        ), space)
+
+        // All collections now hold one record per client
+        assert ie.pointer_constraints.len() == 2u64
+        assert ie.relative_pointers.len() == 2u64
+        assert ie.shortcut_inhibitors.len() == 2u64
+        assert ie.text_inputs.len() == 2u64
+        assert ie.input_methods.len() == 2u64
+        assert ie.virtual_keyboards.len() == 2u64
+        assert ie.virtual_pointers.len() == 2u64
+        assert ie.idle_inhibitors.len() == 2u64
+        assert ie.idle_notifications.len() == 2u64
+        assert ie.xw_grabs.len() == 2u64
+        assert ie.virtual_keyboard_keymaps.len() == 2u64
+
+        // Disconnect c9: prune only c9 records, leaving c10 intact
+        assert !ie.handle_event(inpext_mk_disconnect(c9), space)
+        assert ie.pointer_constraints.len() == 1u64
+        assert ie.pointer_constraints[0].obj_id == 902u64
+        assert ie.relative_pointers.len() == 1u64
+        assert ie.relative_pointers[0] == 904u64
+        assert ie.shortcut_inhibitors.len() == 1u64
+        assert ie.shortcut_inhibitors[0].obj_id == 906u64
+        assert ie.text_inputs.len() == 1u64
+        assert ie.text_inputs[0] == 908u64
+        assert ie.input_methods.len() == 1u64
+        assert ie.input_methods[0] == 910u64
+        assert ie.input_method_records.len() == 1u64
+        assert ie.input_method_records[0].client_id == c10
+        assert ie.input_method_records[0].seat_id == 51u64
+        assert ie.virtual_keyboards.len() == 1u64
+        assert ie.virtual_keyboards[0] == 912u64
+        assert ie.virtual_keyboard_keymaps.len() == 1u64
+        assert ie.virtual_keyboard_keymaps[0] == 912u64
+        assert ie.virtual_pointers.len() == 1u64
+        assert ie.virtual_pointers[0] == 914u64
+        assert ie.idle_inhibitors.len() == 1u64
+        assert ie.idle_inhibitors[0].obj_id == 916u64
+        assert ie.idle_notifications.len() == 1u64
+        assert ie.idle_notifications[0].obj_id == 918u64
+        assert ie.xw_grabs.len() == 1u64
+        assert ie.xw_grabs[0].obj_id == 920u64
+        assert ie.relative_pointer_clients.len() == 1u64
+        assert ie.text_input_clients.len() == 1u64
+        assert ie.virtual_keyboard_clients.len() == 1u64
+        assert ie.virtual_pointer_clients.len() == 1u64
+        assert ie.idle_inhibitor_clients.len() == 1u64
+        assert ie.xw_grab_clients.len() == 1u64
+
+        // Disconnect c10: prune remaining state
+        assert !ie.handle_event(inpext_mk_disconnect(c10), space)
+        assert ie.pointer_constraints.is_empty()
+        assert ie.relative_pointers.is_empty()
+        assert ie.shortcut_inhibitors.is_empty()
+        assert ie.text_inputs.is_empty()
+        assert ie.input_methods.is_empty()
+        assert ie.input_method_records.is_empty()
+        assert ie.virtual_keyboards.is_empty()
+        assert ie.virtual_keyboard_keymaps.is_empty()
+        assert ie.virtual_pointers.is_empty()
+        assert ie.idle_inhibitors.is_empty()
+        assert ie.idle_notifications.is_empty()
+        assert ie.xw_grabs.is_empty()
+        assert ie.relative_pointer_clients.is_empty()
+        assert ie.text_input_clients.is_empty()
+        assert ie.virtual_keyboard_clients.is_empty()
+        assert ie.virtual_pointer_clients.is_empty()
+        assert ie.idle_inhibitor_clients.is_empty()
+        assert ie.xw_grab_clients.is_empty()
+    }
+}
+
+priv fn inpext_u32_le(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1u64].to_u32() << 8u32)
+        | (buf[off + 2u64].to_u32() << 16u32)
+        | (buf[off + 3u64].to_u32() << 24u32)
+}

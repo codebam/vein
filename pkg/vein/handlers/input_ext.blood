@@ -15,12 +15,14 @@ pub struct IdleInhibitorRecord {
 
 pub struct IdleNotificationRecord {
     pub obj_id: u64
+    pub client_id: u64
     pub timeout_ms: u32
     pub idled: bool
 }
 
 pub struct PointerConstraintRecord {
     pub obj_id: u64
+    pub client_id: u64
     pub surface_id: u64
     pub locked: bool
     pub lifetime: u32
@@ -28,7 +30,15 @@ pub struct PointerConstraintRecord {
 
 pub struct ShortcutInhibitorRecord {
     pub obj_id: u64
+    pub client_id: u64
     pub surface_id: u64
+    pub active: bool
+}
+
+pub struct InputMethodRecord {
+    pub obj_id: u64
+    pub client_id: u64
+    pub seat_id: u64
     pub active: bool
 }
 
@@ -42,16 +52,23 @@ pub struct InputExtState {
     pub warp_x: i32
     pub warp_y: i32
     pub idle_inhibitors: Vec<IdleInhibitorRecord>
+    pub idle_inhibitor_clients: Map<u64, u64>
     pub idle_notifications: Vec<IdleNotificationRecord>
     pub pointer_constraints: Vec<PointerConstraintRecord>
     pub relative_pointers: Vec<u64>
+    pub relative_pointer_clients: Map<u64, u64>
     pub shortcut_inhibitors: Vec<ShortcutInhibitorRecord>
     pub text_inputs: Vec<u64>
+    pub text_input_clients: Map<u64, u64>
     pub input_methods: Vec<u64>
+    pub input_method_records: Vec<InputMethodRecord>
     pub virtual_keyboards: Vec<u64>
+    pub virtual_keyboard_clients: Map<u64, u64>
     pub virtual_keyboard_keymaps: Vec<u64>
     pub virtual_pointers: Vec<u64>
+    pub virtual_pointer_clients: Map<u64, u64>
     pub xw_grabs: Vec<XwKeyboardGrabRecord>
+    pub xw_grab_clients: Map<u64, u64>
     pub last_error_code: u32
     pub last_error_count: u32
 }
@@ -62,16 +79,23 @@ pub fn InputExtState.new() -> InputExtState {
         warp_x: 0i32,
         warp_y: 0i32,
         idle_inhibitors: [],
+        idle_inhibitor_clients: Map.new(),
         idle_notifications: [],
         pointer_constraints: [],
         relative_pointers: [],
+        relative_pointer_clients: Map.new(),
         shortcut_inhibitors: [],
         text_inputs: [],
+        text_input_clients: Map.new(),
         input_methods: [],
+        input_method_records: [],
         virtual_keyboards: [],
+        virtual_keyboard_clients: Map.new(),
         virtual_keyboard_keymaps: [],
         virtual_pointers: [],
+        virtual_pointer_clients: Map.new(),
         xw_grabs: [],
+        xw_grab_clients: Map.new(),
         last_error_code: 0u32,
         last_error_count: 0u32,
     }
@@ -93,6 +117,114 @@ priv fn InputExtState.post_proto_error(
     s.last_error_code = code
     s.last_error_count += 1u32
     vein.wl.post_error(obj_id, code, msg)
+}
+
+priv fn record_matches_client(recorded: u64, obj_id: u64, client_id: u64) -> bool needs { vein.VeinSys } {
+    if recorded != 0u64 {
+        return recorded == client_id
+    }
+    let c = vein.VeinSys.wl_obj_client(obj_id)
+    c == 0u64 || c == client_id
+}
+
+pub fn InputExtState.on_client_disconnect(mut s: InputExtState, client_id: u64) needs { vein.VeinSys } {
+    // pointer_constraints
+    s.pointer_constraints.retain { pc => !record_matches_client(pc.client_id, pc.obj_id, client_id) }
+
+    // relative_pointers
+    let keep_rp: Vec<u64> = []
+    for rp in s.relative_pointers {
+        let rec_cid = s.relative_pointer_clients.get_cloned(rp) ?? 0u64
+        if record_matches_client(rec_cid, rp, client_id) {
+            let _ = s.relative_pointer_clients.remove(rp)
+        } else {
+            keep_rp.push(rp)
+        }
+    }
+    s.relative_pointers = move keep_rp
+
+    // shortcut_inhibitors
+    s.shortcut_inhibitors.retain { si => !record_matches_client(si.client_id, si.obj_id, client_id) }
+
+    // text_inputs
+    let keep_ti: Vec<u64> = []
+    for ti in s.text_inputs {
+        let rec_cid = s.text_input_clients.get_cloned(ti) ?? 0u64
+        if record_matches_client(rec_cid, ti, client_id) {
+            let _ = s.text_input_clients.remove(ti)
+        } else {
+            keep_ti.push(ti)
+        }
+    }
+    s.text_inputs = move keep_ti
+
+    // input_methods
+    let keep_im: Vec<u64> = []
+    for im_obj in s.input_methods {
+        let rec_cid = 0u64
+        for imr in s.input_method_records {
+            if imr.obj_id == im_obj {
+                rec_cid = imr.client_id
+            }
+        }
+        if !record_matches_client(rec_cid, im_obj, client_id) {
+            keep_im.push(im_obj)
+        }
+    }
+    s.input_methods = move keep_im
+    s.input_method_records.retain { imr => !record_matches_client(imr.client_id, imr.obj_id, client_id) }
+
+    // idle_inhibitors
+    let keep_ii: Vec<IdleInhibitorRecord> = []
+    for ii in move std.mem.take(mut s.idle_inhibitors) {
+        let rec_cid = s.idle_inhibitor_clients.get_cloned(ii.obj_id) ?? 0u64
+        if record_matches_client(rec_cid, ii.obj_id, client_id) {
+            let _ = s.idle_inhibitor_clients.remove(ii.obj_id)
+        } else {
+            keep_ii.push(move ii)
+        }
+    }
+    s.idle_inhibitors = move keep_ii
+
+    // idle_notifications
+    s.idle_notifications.retain { n => !record_matches_client(n.client_id, n.obj_id, client_id) }
+
+    // virtual_keyboards (+ keymaps)
+    let keep_vkb: Vec<u64> = []
+    for vkb in s.virtual_keyboards {
+        let rec_cid = s.virtual_keyboard_clients.get_cloned(vkb) ?? 0u64
+        if record_matches_client(rec_cid, vkb, client_id) {
+            let _ = s.virtual_keyboard_clients.remove(vkb)
+            s.virtual_keyboard_keymaps.retain { id => id != vkb }
+        } else {
+            keep_vkb.push(vkb)
+        }
+    }
+    s.virtual_keyboards = move keep_vkb
+
+    // virtual_pointers
+    let keep_vptr: Vec<u64> = []
+    for vptr in s.virtual_pointers {
+        let rec_cid = s.virtual_pointer_clients.get_cloned(vptr) ?? 0u64
+        if record_matches_client(rec_cid, vptr, client_id) {
+            let _ = s.virtual_pointer_clients.remove(vptr)
+        } else {
+            keep_vptr.push(vptr)
+        }
+    }
+    s.virtual_pointers = move keep_vptr
+
+    // xw_grabs
+    let keep_xg: Vec<XwKeyboardGrabRecord> = []
+    for xg in move std.mem.take(mut s.xw_grabs) {
+        let rec_cid = s.xw_grab_clients.get_cloned(xg.obj_id) ?? 0u64
+        if record_matches_client(rec_cid, xg.obj_id, client_id) {
+            let _ = s.xw_grab_clients.remove(xg.obj_id)
+        } else {
+            keep_xg.push(move xg)
+        }
+    }
+    s.xw_grabs = move keep_xg
 }
 
 // Idle inhibitor counts ONLY while its surface is currently mapped in Space!
@@ -126,6 +258,10 @@ pub fn InputExtState.handle_event(
     space: vein.desktop.Space,
 ) -> bool needs { vein.VeinSys } {
     let r = ev.raw
+    if r.kind == vein.wl.EV_CLIENT_DISCONNECT {
+        s.on_client_disconnect(r.client_id)
+        return false
+    }
     if r.kind != vein.wl.EV_REQUEST {
         return false
     }
@@ -141,7 +277,7 @@ pub fn InputExtState.handle_event(
         if r.opcode == vein.proto.REQ_WP_CURSOR_SHAPE_DEVICE_V1_SET_SHAPE {
             let shape = r.args[1].u
             if shape == 0u32 || shape > vein.proto.ENUM_WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_ALL_RESIZE {
-                vein.wl.post_error(
+                s.post_proto_error(
                     r.obj_id,
                     vein.proto.ENUM_WP_CURSOR_SHAPE_DEVICE_V1_ERROR_INVALID_SHAPE,
                     "invalid cursor shape",
@@ -172,7 +308,7 @@ pub fn InputExtState.handle_event(
             let locked = r.opcode == vein.proto.REQ_ZWP_POINTER_CONSTRAINTS_V1_LOCK_POINTER
             for pc in s.pointer_constraints {
                 if pc.surface_id == surf_id {
-                    vein.wl.post_error(
+                    s.post_proto_error(
                         r.obj_id,
                         vein.proto.ENUM_ZWP_POINTER_CONSTRAINTS_V1_ERROR_ALREADY_CONSTRAINED,
                         "pointer already constrained for surface",
@@ -182,6 +318,7 @@ pub fn InputExtState.handle_event(
             }
             s.pointer_constraints.push(PointerConstraintRecord {
                 obj_id: r.new_obj_id,
+                client_id: r.client_id,
                 surface_id: surf_id,
                 locked,
                 lifetime: r.args[4].u,
@@ -211,6 +348,7 @@ pub fn InputExtState.handle_event(
     if r.iface_idx == vein.proto.IFACE_ZWP_RELATIVE_POINTER_MANAGER_V1 {
         if r.opcode == vein.proto.REQ_ZWP_RELATIVE_POINTER_MANAGER_V1_GET_RELATIVE_POINTER {
             s.relative_pointers.push(r.new_obj_id)
+            s.relative_pointer_clients.insert(r.new_obj_id, r.client_id)
         } else if r.opcode == vein.proto.REQ_ZWP_RELATIVE_POINTER_MANAGER_V1_DESTROY {
             vein.wl.destroy_resource(r.obj_id)
         }
@@ -220,6 +358,7 @@ pub fn InputExtState.handle_event(
     if r.iface_idx == vein.proto.IFACE_ZWP_RELATIVE_POINTER_V1 {
         if r.opcode == vein.proto.REQ_ZWP_RELATIVE_POINTER_V1_DESTROY {
             s.relative_pointers.retain { id => id != r.obj_id }
+            let _ = s.relative_pointer_clients.remove(r.obj_id)
             vein.wl.destroy_resource(r.obj_id)
         }
         return true
@@ -244,7 +383,7 @@ pub fn InputExtState.handle_event(
             let surf_id = r.args[1].obj_id
             for si in s.shortcut_inhibitors {
                 if si.surface_id == surf_id {
-                    vein.wl.post_error(
+                    s.post_proto_error(
                         r.obj_id,
                         vein.proto.ENUM_ZWP_KEYBOARD_SHORTCUTS_INHIBIT_MANAGER_V1_ERROR_ALREADY_INHIBITED,
                         "shortcuts already inhibited for surface",
@@ -252,7 +391,7 @@ pub fn InputExtState.handle_event(
                     return true
                 }
             }
-            s.shortcut_inhibitors.push(ShortcutInhibitorRecord { obj_id: r.new_obj_id, surface_id: surf_id, active: true })
+            s.shortcut_inhibitors.push(ShortcutInhibitorRecord { obj_id: r.new_obj_id, client_id: r.client_id, surface_id: surf_id, active: true })
             vein.wl.post_event(r.new_obj_id, vein.proto.EV_ZWP_KEYBOARD_SHORTCUTS_INHIBITOR_V1_ACTIVE, [], [])
         } else if r.opcode == vein.proto.REQ_ZWP_KEYBOARD_SHORTCUTS_INHIBIT_MANAGER_V1_DESTROY {
             vein.wl.destroy_resource(r.obj_id)
@@ -271,6 +410,7 @@ pub fn InputExtState.handle_event(
     if r.iface_idx == vein.proto.IFACE_ZWP_TEXT_INPUT_MANAGER_V3 {
         if r.opcode == vein.proto.REQ_ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT {
             s.text_inputs.push(r.new_obj_id)
+            s.text_input_clients.insert(r.new_obj_id, r.client_id)
         } else if r.opcode == vein.proto.REQ_ZWP_TEXT_INPUT_MANAGER_V3_DESTROY {
             vein.wl.destroy_resource(r.obj_id)
         }
@@ -280,6 +420,7 @@ pub fn InputExtState.handle_event(
     if r.iface_idx == vein.proto.IFACE_ZWP_TEXT_INPUT_V3 {
         if r.opcode == vein.proto.REQ_ZWP_TEXT_INPUT_V3_DESTROY {
             s.text_inputs.retain { id => id != r.obj_id }
+            let _ = s.text_input_clients.remove(r.obj_id)
             vein.wl.destroy_resource(r.obj_id)
         }
         return true
@@ -287,8 +428,34 @@ pub fn InputExtState.handle_event(
 
     if r.iface_idx == vein.proto.IFACE_ZWP_INPUT_METHOD_MANAGER_V2 {
         if r.opcode == vein.proto.REQ_ZWP_INPUT_METHOD_MANAGER_V2_GET_INPUT_METHOD {
+            let seat_id = r.args[0].obj_id
+            let already_active = false
+            for im in s.input_method_records {
+                if im.active && im.seat_id == seat_id {
+                    already_active = true
+                }
+            }
+            if already_active {
+                vein.wl.post_event(r.new_obj_id, vein.proto.EV_ZWP_INPUT_METHOD_V2_UNAVAILABLE, [], [])
+                return true
+            }
             s.input_methods.push(r.new_obj_id)
+            s.input_method_records.push(InputMethodRecord {
+                obj_id: r.new_obj_id,
+                client_id: r.client_id,
+                seat_id,
+                active: true,
+            })
         } else if r.opcode == vein.proto.REQ_ZWP_INPUT_METHOD_MANAGER_V2_DESTROY {
+            vein.wl.destroy_resource(r.obj_id)
+        }
+        return true
+    }
+
+    if r.iface_idx == vein.proto.IFACE_ZWP_INPUT_METHOD_V2 {
+        if r.opcode == vein.proto.REQ_ZWP_INPUT_METHOD_V2_DESTROY {
+            s.input_methods.retain { id => id != r.obj_id }
+            s.input_method_records.retain { im => im.obj_id != r.obj_id }
             vein.wl.destroy_resource(r.obj_id)
         }
         return true
@@ -308,6 +475,7 @@ pub fn InputExtState.handle_event(
                 return true
             }
             s.virtual_keyboards.push(r.new_obj_id)
+            s.virtual_keyboard_clients.insert(r.new_obj_id, r.client_id)
         }
         return true
     }
@@ -329,6 +497,7 @@ pub fn InputExtState.handle_event(
         } else if r.opcode == vein.proto.REQ_ZWP_VIRTUAL_KEYBOARD_V1_DESTROY {
             s.virtual_keyboards.retain { id => id != r.obj_id }
             s.virtual_keyboard_keymaps.retain { id => id != r.obj_id }
+            let _ = s.virtual_keyboard_clients.remove(r.obj_id)
             vein.wl.destroy_resource(r.obj_id)
         }
         return true
@@ -344,6 +513,7 @@ pub fn InputExtState.handle_event(
                 return true
             }
             s.virtual_pointers.push(r.new_obj_id)
+            s.virtual_pointer_clients.insert(r.new_obj_id, r.client_id)
         } else if r.opcode == vein.proto.REQ_ZWLR_VIRTUAL_POINTER_MANAGER_V1_DESTROY {
             vein.wl.destroy_resource(r.obj_id)
         }
@@ -373,19 +543,29 @@ pub fn InputExtState.handle_event(
             }
         } else if r.opcode == vein.proto.REQ_ZWLR_VIRTUAL_POINTER_V1_DESTROY {
             s.virtual_pointers.retain { id => id != r.obj_id }
+            let _ = s.virtual_pointer_clients.remove(r.obj_id)
             vein.wl.destroy_resource(r.obj_id)
         }
         return true
     }
 
     if r.iface_idx == vein.proto.IFACE_EXT_IDLE_NOTIFIER_V1 {
-        if r.opcode == vein.proto.REQ_EXT_IDLE_NOTIFIER_V1_GET_IDLE_NOTIFICATION
-            || r.opcode == vein.proto.REQ_EXT_IDLE_NOTIFIER_V1_GET_INPUT_IDLE_NOTIFICATION {
+        if r.opcode == vein.proto.REQ_EXT_IDLE_NOTIFIER_V1_GET_IDLE_NOTIFICATION {
             s.idle_notifications.push(IdleNotificationRecord {
                 obj_id: r.new_obj_id,
+                client_id: r.client_id,
                 timeout_ms: r.args[1].u,
                 idled: false,
             })
+        } else if r.opcode == vein.proto.REQ_EXT_IDLE_NOTIFIER_V1_GET_INPUT_IDLE_NOTIFICATION {
+            if vein.VeinSys.wl_obj_version(r.obj_id) >= 2u32 {
+                s.idle_notifications.push(IdleNotificationRecord {
+                    obj_id: r.new_obj_id,
+                    client_id: r.client_id,
+                    timeout_ms: r.args[1].u,
+                    idled: false,
+                })
+            }
         } else if r.opcode == vein.proto.REQ_EXT_IDLE_NOTIFIER_V1_DESTROY {
             vein.wl.destroy_resource(r.obj_id)
         }
@@ -406,6 +586,7 @@ pub fn InputExtState.handle_event(
                 obj_id: r.new_obj_id,
                 surface_id: r.args[1].obj_id,
             })
+            s.idle_inhibitor_clients.insert(r.new_obj_id, r.client_id)
         } else if r.opcode == vein.proto.REQ_ZWP_IDLE_INHIBIT_MANAGER_V1_DESTROY {
             vein.wl.destroy_resource(r.obj_id)
         }
@@ -415,6 +596,7 @@ pub fn InputExtState.handle_event(
     if r.iface_idx == vein.proto.IFACE_ZWP_IDLE_INHIBITOR_V1 {
         if r.opcode == vein.proto.REQ_ZWP_IDLE_INHIBITOR_V1_DESTROY {
             s.idle_inhibitors.retain { i => i.obj_id != r.obj_id }
+            let _ = s.idle_inhibitor_clients.remove(r.obj_id)
             vein.wl.destroy_resource(r.obj_id)
         }
         return true
@@ -429,6 +611,7 @@ pub fn InputExtState.handle_event(
                 return true
             }
             s.xw_grabs.push(XwKeyboardGrabRecord { obj_id: r.new_obj_id, surface_id: r.args[1].obj_id })
+            s.xw_grab_clients.insert(r.new_obj_id, r.client_id)
         } else if r.opcode == vein.proto.REQ_ZWP_XWAYLAND_KEYBOARD_GRAB_MANAGER_V1_DESTROY {
             vein.wl.destroy_resource(r.obj_id)
         }
@@ -438,6 +621,7 @@ pub fn InputExtState.handle_event(
     if r.iface_idx == vein.proto.IFACE_ZWP_XWAYLAND_KEYBOARD_GRAB_V1 {
         if r.opcode == vein.proto.REQ_ZWP_XWAYLAND_KEYBOARD_GRAB_V1_DESTROY {
             s.xw_grabs.retain { g => g.obj_id != r.obj_id }
+            let _ = s.xw_grab_clients.remove(r.obj_id)
             vein.wl.destroy_resource(r.obj_id)
         }
         return true
