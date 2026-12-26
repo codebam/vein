@@ -795,7 +795,7 @@ int32_t vein_xw_wm_get_property_u32(uint64_t wm_id, uint32_t win, uint32_t atom_
     xcb_get_property_reply_t *rep = xcb_get_property_reply(wm->conn, ck, NULL);
     if (!rep) return -1;
     int32_t rc = -1;
-    if (xcb_get_property_value_length(rep) >= 4) {
+    if (rep->format == 32 && xcb_get_property_value_length(rep) >= 4) {
         uint32_t val = 0;
         memcpy(&val, xcb_get_property_value(rep), 4);
         *out_val = val;
@@ -813,7 +813,7 @@ int32_t vein_xw_wm_get_property_u64(uint64_t wm_id, uint32_t win, uint32_t atom_
     if (!rep) return -1;
     int32_t rc = -1;
     int len = xcb_get_property_value_length(rep);
-    if (len >= 8) {
+    if (rep->format == 32 && len >= 8) {
         uint32_t parts[2] = { 0, 0 };
         memcpy(parts, xcb_get_property_value(rep), 8);
         *out_val = ((uint64_t)parts[1] << 32) | (uint64_t)parts[0];
@@ -937,7 +937,7 @@ int32_t vein_xw_wm_convert_selection(uint64_t wm_id, uint32_t sel_atom_id, uint3
 
 int32_t vein_xw_wm_change_property_bytes(uint64_t wm_id, uint32_t win, uint32_t prop_atom, uint32_t type_atom, const uint8_t *data, size_t data_len) {
     VeinXwWm *wm = get_wm(wm_id);
-    if (!wm || !wm->conn || !win) return -1;
+    if (!wm || !wm->conn || !win || (!data && data_len > 0) || data_len > (size_t)UINT32_MAX) return -1;
     xcb_change_property(
         wm->conn, XCB_PROP_MODE_REPLACE, win, prop_atom, type_atom, 8, (uint32_t)data_len, data
     );
@@ -946,7 +946,7 @@ int32_t vein_xw_wm_change_property_bytes(uint64_t wm_id, uint32_t win, uint32_t 
 
 int32_t vein_xw_wm_change_property_atoms(uint64_t wm_id, uint32_t win, uint32_t prop_atom, const uint32_t *atoms, size_t count) {
     VeinXwWm *wm = get_wm(wm_id);
-    if (!wm || !wm->conn || !win) return -1;
+    if (!wm || !wm->conn || !win || (!atoms && count > 0) || count > (size_t)UINT32_MAX) return -1;
     xcb_change_property(
         wm->conn, XCB_PROP_MODE_REPLACE, win, prop_atom, XCB_ATOM_ATOM, 32, (uint32_t)count, atoms
     );
@@ -982,6 +982,7 @@ int32_t vein_xw_wm_get_property_bytes(
 ) {
     VeinXwWm *wm = get_wm(wm_id);
     if (!wm || !wm->conn || !win) return -1;
+    if (out_cap > (size_t)UINT32_MAX * 4u) return -1;
     uint32_t long_len = (uint32_t)((out_cap + 3u) / 4u);
     if (long_len == 0u) long_len = 1u;
     xcb_get_property_cookie_t ck = xcb_get_property(
@@ -1004,14 +1005,14 @@ int32_t vein_xw_wm_get_property_bytes(
 
 int32_t vein_xw_wm_get_property_atoms(uint64_t wm_id, uint32_t win, uint32_t prop_atom, uint32_t *out_atoms, size_t max_atoms) {
     VeinXwWm *wm = get_wm(wm_id);
-    if (!wm || !wm->conn || !win || !out_atoms || max_atoms == 0) return -1;
+    if (!wm || !wm->conn || !win || !out_atoms || max_atoms == 0 || max_atoms > (size_t)UINT32_MAX) return -1;
     xcb_get_property_cookie_t ck = xcb_get_property(
         wm->conn, 0, win, prop_atom, XCB_ATOM_ATOM, 0u, (uint32_t)max_atoms
     );
     xcb_get_property_reply_t *rep = xcb_get_property_reply(wm->conn, ck, NULL);
     if (!rep) return -1;
     int len = xcb_get_property_value_length(rep);
-    size_t count = len > 0 ? (size_t)len / 4u : 0u;
+    size_t count = (rep->format == 32 && len > 0) ? (size_t)len / 4u : 0u;
     if (count > max_atoms) count = max_atoms;
     if (count > 0) {
         memcpy(out_atoms, xcb_get_property_value(rep), count * 4u);
@@ -1159,7 +1160,7 @@ int32_t vein_xw_wm_get_fullscreen_monitors(uint64_t wm_id, uint32_t win, uint32_
     xcb_get_property_reply_t *rep = xcb_get_property_reply(wm->conn, ck, NULL);
     if (!rep) return -1;
     int32_t rc = -1;
-    if (xcb_get_property_value_length(rep) >= 16) {
+    if (rep->format == 32 && xcb_get_property_value_length(rep) >= 16) {
         uint32_t vals[4];
         memcpy(vals, xcb_get_property_value(rep), 16);
         if (out_top) *out_top = vals[0];
