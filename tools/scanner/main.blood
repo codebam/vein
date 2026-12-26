@@ -116,7 +116,7 @@ pub fn generate_files(xml_paths: [str], c_header_path: str, c_source_path: str, 
     let all_ifaces = load_interfaces(xml_paths)?
 
     let h = emit_c_header(all_ifaces.view_of())
-    let c = emit_c_source(all_ifaces.view_of())
+    let c = emit_c_source(all_ifaces.view_of())?
     let b = emit_blood_protocols(all_ifaces.view_of())
 
     write_text_atomic(c_header_path, h)?
@@ -150,7 +150,7 @@ pub fn check_files(xml_paths: [str], c_header_path: str, c_source_path: str, blo
     let all_ifaces = load_interfaces(xml_paths)?
 
     let h = emit_c_header(all_ifaces.view_of())
-    let c = emit_c_source(all_ifaces.view_of())
+    let c = emit_c_source(all_ifaces.view_of())?
     let b = emit_blood_protocols(all_ifaces.view_of())
 
     let drift: Vec<str> = []
